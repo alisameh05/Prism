@@ -1,0 +1,12 @@
+# Prism architecture rubric
+
+**Verdict.** Pass after tightening the shared inference and durable run boundaries. All seven PRD requirements and the three selected architecture decisions are represented. The course topology and academic/runtime split are preserved. DESIGN.md and EXPERIENCE.md retain their respective presentation and interaction authority.
+
+| Priority | Location | Finding | Proposed correction |
+| --- | --- | --- | --- |
+| High | AD-2 | A single implementation of extraction, transformation, and prediction “per model” can be read as three feature extraction pipelines. That violates FR-1 and allows training/runtime drift. | State that the extractor and transformation application are shared across all classifiers, with one independent from-scratch prediction function per classifier. |
+| High | AD-5, AD-7, AD-8 | Only successful persisted predictions require committed run-item progress. An independent bulk worker can retain failed and successfully inferred but unsaved item outcomes in memory while the read API restores durable state by run ID. Reconnect can then change counts or the evaluated subset with no explanation. | Give the backend durable ownership of item outcomes and counters. Distinguish successful inference, confirmed record save, and failed item outcomes. Preserve outcomes across reconnect when recorded, and explicitly label unavailable outcome counts if storage prevents recording. |
+| Medium | AD-1 | A host/origin policy “consistent with the configured local origin” cannot be verified by an implementer or reviewer. | Specify acceptance of the configured loopback host and expected browser origin on mutations. Define the forwarding and backend trust boundary for this check. |
+| Medium | AD-3, AD-8 | The generic experiment export covers FR-3 in principle, while the bookend from-scratch training workstream and validation recommendation can remain ambiguous. | Point directly to the required reproducible optimizer, regularization and model-specific mathematical evidence. Make the behavior explicit when evidence fails the current-revision or comparable-validation gate. |
+
+The implementation seed is compatible with the source documents. Dependency pins, wire-level extension schemas and laptop-measured operational limits belong with their named owning contracts and are appropriately deferred. Keep the developer-facing architecture in `docs/ARCHITECTURE.md` to satisfy the course’s document expectations.
