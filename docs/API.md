@@ -1,71 +1,421 @@
-# Prism Prediction and Model Artifact Contract
+# Prism API and artifact contracts
 
-This contract lets the application workstream build against fixtures while the student trains the models. It covers model discovery, single-request inference and the handoff of trained artifacts. Manual, simulation and bulk analysis share the same inference engine. See the [Prism PRD](PRD.md) for the release criteria.
+The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) and [experience specification](EXPERIENCE.md) define the scope. The checked-in TRD is marked `draft`. The two published routes below have exact wire schemas. The required extensions have logical schemas and a [decision register](#decision-register). Names and values in logical JSON examples illustrate the data without defining wire names or enum values.
+
+## Transport and versioning
+
+- The browser uses one Next.js origin and relative `/api/v1/` URLs. Next.js forwards the application API to a fixed local FastAPI upstream. Both servers bind to loopback and validate their host. The browser-facing adapter enforces the configured dashboard origin for mutations. Preserve upstream status and body, and surface an unreachable upstream as a transport failure.
+- FastAPI validates input, owns run state and all SQLite writes, and calls the shared Python/NumPy inference service for Manual Analysis, Automatic Simulation and Bulk Analysis. Install fitted model artifacts and evidence locally before use.
+- Treat request text, parsed methods/endpoints and CSV cells as inert data. Keep supplied request text and CSV content out of URLs, errors and operational logs. Omit absolute local paths from errors. Serve private records and mutable responses without caching.
+- HTTP v1 uses `/api/v1/`. The prediction receipt is additive in v1. Preserve the existing required inputs, prediction fields, successful inference response and inference error mappings. Bundle schema, feature schema, label schema, bundle ID and immutable model revision carry separate version or identity information. The breaking-change and deprecation policy is open under D10.
+- Record analyzed times in UTC. IDs are opaque. Preserve historical model names, revisions and provenance. Keep the inference provider (`trained` or `mock`) separate from the input mode (manual, simulation or bulk).
+
+[AD-1, AD-2, AD-4–AD-9](ARCHITECTURE.md#invariants--rules) · [TR-PLAT-02–04](TRD.md#runtime-platform) · [TR-API-03–05](TRD.md#model-artifacts-and-api)
 
 ## Local prediction API v1
 
-Serve JSON through the local application backend bound to loopback. Request text is classifier input. The backend handles it locally as data.
+| HTTP method and path | Application inputs | Success | Pagination |
+| --- | --- | --- | --- |
+| `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
+| `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
 
 ### List models
 
-`GET /api/v1/models` returns `200` with a `models` array. It lists `logistic_regression`, `decision_tree` and `ann` even when an entry is unavailable. Each entry has `model_id`, `status`, `model_version` and `source`.
+Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavailable entries have `null` for `model_version` and `source`. Ready entries identify an immutable model revision and its provider. A bad model component disables that model. Invalid shared preprocessing or labels disable their dependents. Ready models and independent history or evidence remain usable where available. Mocks require explicit development configuration. The offline demonstration requires all three models ready and trained.
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `model_id` | string | Stable model identifier. |
-| `status` | `ready` or `unavailable` | Whether the selected inference provider can return a prediction. |
-| `model_version` | string or `null` | Immutable revision of the loaded model, or `null` when unavailable. |
-| `source` | `trained`, `mock` or `null` | Provider for a ready model. Unavailable entries use `null`. |
+```json
+{
+  "models": [
+    { "model_id": "logistic_regression", "status": "ready", "model_version": "lr-demo-1", "source": "trained" },
+    { "model_id": "decision_tree", "status": "unavailable", "model_version": null, "source": null },
+    { "model_id": "ann", "status": "ready", "model_version": "ann-demo-1", "source": "trained" }
+  ]
+}
+```
 
 ### Analyze one request
 
-`POST /api/v1/predictions` accepts a JSON object containing `model_id` from the three identifiers above and `request_text`, a nonblank string containing the request to classify. A successful response uses `200`.
+Pass nonblank `request_text` as classifier input. The installed label map supplies `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Confidence is the model’s estimated score for the predicted class. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `model_id` | string | Requested model. |
-| `model_version` | string | Loaded model revision. |
-| `source` | `trained` or `mock` | Inference provider. |
-| `class_id` | string | Stable identifier from the shared label mapping, such as `normal`. |
-| `class_label` | string | Display label from the same mapping. |
-| `classification` | `normal` or `malicious` | `normal` when the predicted class is `normal`, otherwise `malicious`. |
-| `confidence` | number in `[0, 1]` | Model's estimated score for the predicted class. Calibration requires separate evidence. |
-| `inference_time_ms` | nonnegative number | Elapsed preprocessing and inference time, excluding HTTP transport and history storage. |
+Request body
 
-Manual, simulation and CSV callers use the same model IDs, label mapping and prediction result. Reference labels from a CSV are used for evaluation after inference. They are separate from model input.
+```json
+{
+  "model_id": "logistic_regression",
+  "request_text": "GET /demo HTTP/1.1\r\nHost: example.test\r\n\r\n"
+}
+```
+
+Published `200` inference response
+
+```json
+{
+  "model_id": "logistic_regression",
+  "model_version": "lr-demo-1",
+  "source": "trained",
+  "class_id": "normal",
+  "class_label": "Normal",
+  "classification": "normal",
+  "confidence": 0.92,
+  "inference_time_ms": 1.4
+}
+```
+
+### JSON schemas
+
+Use the named `$defs` entry for each body. The runtime verifies class membership and the correspondence between class ID and display label against the ordered label map. Extra input field handling is open under D10.
+
+| Body | Schema pointer |
+| --- | --- |
+| Model discovery response | `#/$defs/ModelDiscovery` |
+| Prediction request | `#/$defs/PredictionRequest` |
+| Prediction response | `#/$defs/Prediction` |
+| Application error | `#/$defs/ApiError` |
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
+    "Provider": { "enum": ["trained", "mock"] },
+    "ModelEntry": {
+      "type": "object",
+      "required": ["model_id", "status", "model_version", "source"],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "status": { "enum": ["ready", "unavailable"] },
+        "model_version": { "type": ["string", "null"] },
+        "source": { "enum": ["trained", "mock", null] }
+      },
+      "if": { "properties": { "status": { "const": "ready" } } },
+      "then": {
+        "properties": {
+          "model_version": { "type": "string" },
+          "source": { "$ref": "#/$defs/Provider" }
+        }
+      },
+      "else": {
+        "properties": {
+          "model_version": { "type": "null" },
+          "source": { "type": "null" }
+        }
+      }
+    },
+    "ModelDiscovery": {
+      "type": "object",
+      "required": ["models"],
+      "properties": {
+        "models": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/ModelEntry" },
+          "allOf": [
+            { "contains": { "properties": { "model_id": { "const": "logistic_regression" } } } },
+            { "contains": { "properties": { "model_id": { "const": "decision_tree" } } } },
+            { "contains": { "properties": { "model_id": { "const": "ann" } } } }
+          ]
+        }
+      }
+    },
+    "PredictionRequest": {
+      "type": "object",
+      "required": ["model_id", "request_text"],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "request_text": { "type": "string", "pattern": "\\S" }
+      }
+    },
+    "Prediction": {
+      "type": "object",
+      "required": [
+        "model_id", "model_version", "source", "class_id", "class_label",
+        "classification", "confidence", "inference_time_ms"
+      ],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "class_id": { "type": "string" },
+        "class_label": { "type": "string" },
+        "classification": { "enum": ["normal", "malicious"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "inference_time_ms": { "type": "number", "minimum": 0 }
+      },
+      "if": { "properties": { "class_id": { "const": "normal" } } },
+      "then": { "properties": { "classification": { "const": "normal" } } },
+      "else": { "properties": { "classification": { "const": "malicious" } } }
+    },
+    "ApiError": {
+      "type": "object",
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
+```
 
 ### Errors and readiness
-
-Errors use `{ "error": { "code": "…", "message": "…" } }`. Messages omit request content and local file paths.
 
 | HTTP status | Code | Condition |
 | --- | --- | --- |
 | `400` | `INVALID_JSON` | The request body cannot be decoded as JSON. |
 | `422` | `INVALID_INPUT` | A required field is absent, has the wrong type or contains blank request text. |
-| `422` | `UNKNOWN_MODEL` | The model identifier is outside the v1 set. |
-| `503` | `MODEL_UNAVAILABLE` | The selected trained model or its required files failed to load. |
-| `500` | `PREDICTION_FAILED` | A ready model failed while processing an otherwise valid input. |
+| `422` | `UNKNOWN_MODEL` | A string model ID is outside the v1 set. |
+| `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load. |
+| `500` | `PREDICTION_FAILED` | A ready model failed while processing otherwise valid input. |
 
-The backend remains available when one or more models fail artifact validation. It lists affected models as unavailable and serves ready models. Mock providers require explicit development configuration and identify themselves as `mock`. The offline demonstration requires all three entries to be `ready` with `source: trained`.
+Unavailable entries remain part of a successful `200` discovery response.
+
+```json
+{
+  "error": {
+    "code": "INVALID_INPUT",
+    "message": "Request text must contain a non-whitespace character."
+  }
+}
+```
+
+## Required API operations with open wire details
+
+The table names capabilities. A route may serve several of them. All route and method assignments below are open except the extension of the published prediction endpoint.
+
+| Operation | Required input concepts | Result or effect | Route and method |
+| --- | --- | --- | --- |
+| Submit and save a manual prediction | Published inputs. For dashboard work, retained operation key, expected revision and expected provider. | Prediction plus save receipt. | Extend `POST /api/v1/predictions`. Placement under D1. |
+| Recover a prediction or run start | Retained operation or start key. | Attempt state, retry eligibility and the original committed prediction or run ID when available. | Open D1. |
+| Read resource readiness or load a manual example | Local setup. Example selection if exposed. | Independent readiness and reasons. Bundled sanitized example loading performs no inference. | Open D2, D6. The example may ship as a static asset. |
+| Start simulation | Start key, selected model, expected identity and requested scheduling speed. | Durable run ID, fixed provenance, state and effective speed. | Open D2. |
+| Read simulation state | Run ID or current/most-recent lookup for unscoped Live Stream. | State, effective speed, saved and failed counts and applicable failure context. | Open D2. |
+| Control simulation | Run ID and pause, resume, stop or speed adjustment. Requested rate for speed adjustment. | Updated state and effective rate. | Open D2. |
+| Validate or stage CSV | CSV content within agreed limits. | Validation summary, record-numbered reasons, and usable input or staging reference. | Open D3, including whether staging has a route. |
+| Start bulk analysis | Start key, selected model, expected identity and validated input source. | Durable run ID and initial state. | Open D3. |
+| Read bulk status and results | Run ID and any pagination input. | Validation, progress, per-record outcomes, aggregates and labeled-subset evaluation. | Open D3, D5. |
+| Search history or read Live Stream | Mode-specific search, scope, sort, page and run context. | Committed rows, history result count and live catch-up or pending count. | Open D4, D5. |
+| Read a saved request or alert | Opaque request or alert ID. | Detail and exact record linkage. | Open D4. |
+| Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
+| Read Threat Analysis | Time, predicted category, endpoint including unknown, applicable provider/run scope and alert page. | Scoped totals, bins, distributions and paginated alerts. | Open D4–D6. |
+| Read benchmark, experiments or a file | Installed evidence and any selected model or indexed entry. | Benchmark and experiment metadata, readiness and indexed local files. | Open D7. |
+
+### Tracked submissions and save receipts
+
+The tracked submission adds an opaque key, expected immutable model revision and expected provider to the selected model and input. The save receipt reports persistence status and carries a request ID only after commit. The linked alert ID applies only to a committed malicious prediction. Recovery distinguishes active, uncertain, confirmed uncommitted and committed attempts, indicates retry eligibility and returns the original committed response or accepted run ID where available. D1 and D10 govern encoding, status tokens and HTTP mappings.
+
+| Situation | Required behavior |
+| --- | --- |
+| First dispatch | The browser retains the key across reloads. FastAPI reserves it against the submitted input and model selection before dispatch. Check expected revision and provider for new work and report a mismatch explicitly. |
+| Replay with unchanged input and selection | Resolve the key before checking current model readiness. Return the original committed prediction and IDs or run ID even if the installed revision changed. An active attempt cannot dispatch again. |
+| Key reused with different input or selection | Reject the conflict and preserve the original operation. |
+| Inference succeeds but save fails or is unresolved | Return the available prediction with its persistence state. Confirmed links require a successful commit. |
+| Response lost | Recover with the original key. Retry with the same key and input only when the attempt is confirmed neither active nor committed. Use a new key for a deliberate new submission. |
+| Backend restart | Reconcile nonterminal submissions as interrupted before admitting new work and preserve committed results. |
+
+Logical receipt examples
+
+```json
+[
+  { "saveStatus": "saved", "requestId": "req_example_1" },
+  { "saveStatus": "unresolved" }
+]
+```
+
+FastAPI stores the request and prediction as one logical record. A malicious prediction creates exactly one linked informational alert. The request/prediction, applicable alert, and saved receipt or successful run-item outcome commit atomically. Legitimate predictions have no alert. Enforce SQLite foreign keys on every connection and uniqueness on tracked operation or run-item identity and on each alert’s request association. Run inference outside the write transaction. Publish links and saved counts after commit. [AD-5–AD-7](ARCHITECTURE.md#invariants--rules) · [TR-API-04–05](TRD.md#model-artifacts-and-api) · [TR-STORE-01–02](TRD.md#analysis-and-persistence)
+
+### Simulation and run recovery
+
+**Run status data.** A run has an opaque ID, mode, fixed input-source provenance, model ID, immutable revision, provider, bundle identity and lifecycle state. Simulation also reports effective requests per second, saved and failed counts, and applicable failure or readiness reasons. A failed sample distinguishes inference from storage failure. Use stable run-item IDs.
+
+- Persist the run ID and bound identity before processing. Recover by run ID after navigation or reconnect, or by the start key when the start response was lost. Restart reconciles nonterminal runs as interrupted before accepting work, preserves committed output and reports incomplete progress when item outcomes cannot be recovered. A new run requires explicit operator action.
+- Simulate bundled legitimate and malicious requests from the frozen held-out test set. Record source and split provenance. An unusable sample pack blocks start with a reason. Admit at most one nonterminal simulation.
+- Pause and stop halt new scheduling and settle the in-flight item. Resume continues the same paused run. Speed changes affect future scheduling. Exhaustion completes the run. Terminal runs reject controls. The scheduling rate is distinct from measured throughput. Display pause only freezes presentation.
+- The UI shows ready, starting, running, pausing/paused, stopping/stopped, completed, interrupted and failed. D2 covers state tokens, transition and control-response shapes, and concurrency of controls. D8 covers measured limits.
+
+Logical simulation status example
+
+```json
+{
+  "runId": "run_example_1",
+  "mode": "simulation",
+  "modelId": "logistic_regression",
+  "modelRevision": "lr-demo-1",
+  "provider": "trained",
+  "bundleId": "bundle-demo-1",
+  "inputSource": { "samplePack": "example-pack", "testSplit": "example-held-out" },
+  "state": "paused",
+  "effectiveRequestsPerSecond": 2,
+  "savedCount": 3,
+  "failedCount": 0
+}
+```
+
+[TR-RUN-02, TR-RUN-05](TRD.md#analysis-and-persistence) · [Simulation behavior](EXPERIENCE.md#automatic-simulation)
+
+### CSV validation and bulk results
+
+Validate locally. Reject unreadable or malformed files, files beyond configured limits, missing request column and zero usable records, including header-only files. Count the header as CSV record 1 and a quoted multiline field as part of one record. Reject blank request rows with their original record number and reason. A missing or unrecognized reference label leaves a usable request eligible for inference. Pass only request text to the inference core. The experience specification proposes `Full_HTTP_Request` and optional `Label`. The import format, staging protocol and limits remain open under D3 and D8.
+
+| Logical record | Required data |
+| --- | --- |
+| Validation summary | Data record count, usable and rejected counts, rejection reasons by original record number, and reference-label coverage. |
+| Bulk run status | Shared run identity, provenance and lifecycle, validation, processing progress, known submitted/predicted/validation-rejected/inference-failed/saved counts and completeness of recovered outcomes. |
+| Bulk item | Stable item ID and original CSV record number, with validation rejection, inference failure or prediction as applicable. Independent save state and confirmed links where stored. Separate reference label, mapped class where valid, and evaluation eligibility or reason. |
+| Observed bulk totals | Verdict and category counts over available successful predictions with that denominator. A successful inference may contribute even if storage failed. |
+| Labeled-subset evaluation | Accuracy, macro F1, classes included in the macro average and per-class reference support over successful predictions with valid mapped references. Report eligible count out of successful predictions. Disclose which outcomes incomplete recovery includes. Undefined values display N/A. Evaluation is unavailable with zero eligible labels. |
+
+Logical example of coverage and counters
+
+```json
+{
+  "dataRecords": 5,
+  "rejectedAtValidation": 1,
+  "submittedForInference": 4,
+  "predicted": 3,
+  "failedAtInference": 1,
+  "saved": 2,
+  "verdictDenominator": 3,
+  "eligibleForEvaluation": 2,
+  "evaluationCoverageDenominator": 3
+}
+```
+
+[TR-RUN-03–05](TRD.md#analysis-and-persistence) · [Bulk behavior](EXPERIENCE.md#bulk-analysis)
+
+### Saved records, scope and pagination
+
+| Logical record or read | Required data or behavior |
+| --- | --- |
+| Request summary | Opaque request ID, analyzed UTC time, parsed HTTP method and endpoint where known, mode, original model name/ID, revision and provider, class and verdict, confidence, inference duration and run link where applicable. |
+| Request detail | Summary, full saved request text when retrievable, separate reference label when available, and linked alert ID when present. Keep metadata visible when text is unavailable. |
+| Alert summary/detail | Opaque alert ID and exact request ID, category, analyzed time, endpoint where known, confidence, mode and original model identity and provider. Detail includes the related request summary where available. Keep the alert visible if its request is unavailable. |
+| Request History | Search saved request text or endpoint. Filter by date/time, mode, model, verdict, attack category and applicable run and provider. Return scoped result count and a page of rows. Newest first by default, with sorts by time, confidence or inference duration. |
+| Live Stream | Read recent saved simulation predictions for an identified run, newest first. Support catch-up and the number of rows waiting during display pause. If incremental, use a commit-ordered cursor separate from analysis-time display ordering so late commits remain visible. |
+| Saved alerts | Filter by time, predicted category and endpoint, including unknown, with applicable provider and run scope. Page newest-first results. |
+| Detail lookup | Resolve by opaque ID independently of current filters and model selection. Distinguish absent records, unavailable evidence and failed reads. |
+
+The backend owns scope, filtering, sorting and pagination. Break ties by a stable ID. Continue a list within its active scope and restart at the first page when filters change. History search must support request text while keeping supplied request content out of URLs. D4 and D5 cover safe search transport, pagination, consistency during inserts and invalid or stale page behavior.
+
+Logical example of an empty history page
+
+```json
+{ "rows": [], "matchingCount": 0 }
+```
+
+[TR-STORE-01–03](TRD.md#analysis-and-persistence) · [Traffic and history](EXPERIENCE.md#live-traffic--request-history) · [Threat Analysis](EXPERIENCE.md#threat-analysis)
+
+### Overview, Threat Analysis and readiness
+
+- **Readiness** reports service, storage, sample pack, model and evidence states independently. Include useful unavailable reasons and active simulation context where applicable. Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
+- **Overview** derives total, normal and malicious prediction counts, malicious share, mean inference time and its contributing count, traffic time bins, attack-category counts and recent alerts from confirmed records. The share denominator is all saved successfully classified predictions in scope. A zero denominator displays N/A. Use the same scope for drill-downs. The independently loaded benchmark snapshot shows matching held-out accuracy and macro F1 for the selected revision and identifies the split.
+- **Threat Analysis** uses the same saved alert population for total alerts, distinct detected categories, time bins, ranked categories, ranked known endpoints, unknown endpoint count and paginated alerts. Bin selection applies the corresponding time scope. Include interval and zone context so drill-downs reproduce the counts. Preserve applicable time, provider and run scope across reads and their drill-downs.
+
+Logical example of Overview counters for a scope with one saved normal prediction
+
+```json
+{
+  "totalPredictions": 1,
+  "normalPredictions": 1,
+  "maliciousPredictions": 0,
+  "maliciousShare": 0,
+  "meanInferenceTimeMs": 1.4,
+  "meanInferenceSampleCount": 1,
+  "recentAlerts": []
+}
+```
+
+[TR-UI-02–04](TRD.md#dashboard-and-accessibility) · [Overview](EXPERIENCE.md#overview)
+
+### Benchmark and evidence access
+
+| Logical record | Required data and behavior |
+| --- | --- |
+| Evidence identity | Dataset revision, bundle ID, model revisions and trained/mock provenance, feature and label schema identities, split IDs and sample counts, protocol and measurement conditions. Check evidence against installed artifacts before presenting it as current. |
+| Validation and recommendation | Comparable validation macro F1, false-positive rate, attack recall and inference latency per model. Rank by validation macro F1 and identify tied leaders. Withhold the current recommendation when comparable matching validation evidence is missing. |
+| Held-out comparison and detail | Accuracy, precision, recall, F1, macro and weighted F1, false-positive and false-negative rates, per-class precision/recall/F1/support, and actual-by-predicted confusion counts and row shares in verified class order. State averaging and undefined-value conventions. |
+| Computational and experiment evidence | Training wall time, inference latency, throughput, model size, applicable peak RAM, units, cohort, conditions, configuration, seed, splits, protocol and results. Include applicable loss and tree-complexity evidence, experiment variable and generalization observations, and dataset cleaning/grouping, label, split and preprocessing provenance. |
+| Evidence index and file access | Installed entries for runnable notebooks or scripts, instructions and exported results. Resolve downloads only through explicit entries confined to the configured root. Missing or unindexed files are unavailable. Keep readable independent evidence with its provenance when current evidence is missing or mismatched. |
+
+False-positive rate uses legitimate reference requests predicted malicious over legitimate reference requests. False-negative rate uses malicious reference requests predicted legitimate over malicious reference requests. Macro F1 weights included classes equally. Weighted F1 uses reference support. Label undefined values N/A in the UI, including confusion row shares with zero support. Preserve evidence for the actual measurement protocol.
+
+Logical example of readable benchmark evidence with a revision mismatch
+
+```json
+{
+  "modelId": "logistic_regression",
+  "installedRevision": "lr-demo-2",
+  "evidenceRevision": "lr-demo-1",
+  "evidenceSplit": "example-held-out",
+  "evidenceIsCurrent": false,
+  "currentRecommendationAvailable": false
+}
+```
+
+[TR-EVAL-01–06](TRD.md#evaluation-and-evidence) · [Model Benchmark](EXPERIENCE.md#model-benchmark)
+
+### Required failure outcomes with unpublished codes
+
+Use the application error envelope for new application errors. Recovery, validation and per-item outcomes can also be data in successful reads. Their exact HTTP statuses, stable codes and state encodings are open.
+
+| Required distinction | Decision |
+| --- | --- |
+| Unreachable upstream, invalid host or unexpected mutation origin versus an application error | D10 |
+| Stale expected revision/provider, conflicting key, active or uncertain attempt, and confirmed uncommitted retry | D1, D10 |
+| Successful inference with failed or unresolved save versus inference failure | D1, D10 |
+| Unusable sample pack, another nonterminal simulation, invalid speed, and control against an incompatible or terminal state | D2, D8, D10 |
+| Unreadable/malformed CSV, limit violation, missing request column, zero usable rows and per-item failures | D3, D8, D10 |
+| Invalid scope, sort or page, missing request/alert/run, storage or query error and unavailable request evidence | D4–D6, D10 |
+| Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
 
 ## Model bundle v1
 
-The student exports one local bundle with a `manifest.json`, shared `preprocessor.json` and `labels.json`, a numeric `.npz` file per model, and a `benchmark.json`. The application loads the installed bundle at startup. `manifest.json` includes `bundle_schema_version: 1`, an immutable `bundle_id`, `feature_schema_version`, `label_schema_version`, dataset revision, split identifiers, each model's ID and immutable revision, and the SHA-256 digest and relative filename of every component. A changed trained model receives a new model revision.
+The student exports one installed local bundle with `manifest.json`, `preprocessor.json`, `labels.json`, one numeric `.npz` per model, and `benchmark.json`. The backend loads fitted state at startup without retraining.
 
-`preprocessor.json` records the ordered feature vector and all fitted transformation settings. `labels.json` is an ordered list of class IDs, display labels and verified source labels. Array class indices follow this order. `benchmark.json` identifies the trained model revisions, the evaluation split for each result, and the protocol and metrics required by the PRD.
+| File | Required contents |
+| --- | --- |
+| `manifest.json` | `bundle_schema_version: 1`, immutable `bundle_id`, `feature_schema_version`, `label_schema_version`, dataset revision, split IDs, each model ID and immutable revision, and relative filename and SHA-256 digest for each component. A changed trained model receives a new revision. |
+| `preprocessor.json` | Ordered features and all fitted transformation settings. Fit on training inputs and reuse the frozen state. |
+| `labels.json` | Ordered class IDs, display labels and verified source labels. Model class indices follow this order. |
+| `benchmark.json` | Trained model revisions, evaluation split for each result, protocol and required metrics. D7 covers the exact evidence schema. |
 
-Let `F` be the feature count, `C` the class count, `N` the tree node count and `H` the ANN hidden-layer width. The v1 model archives contain these arrays.
+Let `F` be feature count, `C` class count, `N` tree node count and `H` ANN hidden-layer width.
 
 | Model | Required arrays |
 | --- | --- |
 | `logistic_regression` | `weights` `[F, C]` and `bias` `[C]`. |
-| `decision_tree` | `feature_index`, `threshold`, `left_child` and `right_child` `[N]`, plus `class_counts` `[N, C]`. Node `0` is the root. A leaf uses `-1` for both child indices. Other nodes route values less than or equal to `threshold` to the left child. |
-| `ann` | `hidden_weights` `[F, H]`, `hidden_bias` `[H]`, `output_weights` `[H, C]` and `output_bias` `[C]`. The hidden activation is ReLU and the output is softmax. |
+| `decision_tree` | `feature_index`, `threshold`, `left_child` and `right_child` `[N]`, plus `class_counts` `[N, C]`. Node `0` is the root. Leaves use `-1` for both child indices. Other nodes route values less than or equal to `threshold` left. |
+| `ann` | `hidden_weights` `[F, H]`, `hidden_bias` `[H]`, `output_weights` `[H, C]` and `output_bias` `[C]`. ReLU hidden activation and softmax output. |
 
-Load the arrays with `allow_pickle=False`. Verify supported schema versions, component digests, class order, array shapes and model revisions before advertising readiness. An incompatible shared preprocessor or label map makes each dependent model unavailable. The bundled benchmark must match the models used in the final demonstration. [NumPy loading reference](https://numpy.org/doc/stable/reference/generated/numpy.load.html)
+Load numeric arrays with `allow_pickle=False`. Verify supported schema versions, component digests, shapes, class order and model revisions before advertising readiness. Shared artifact failure disables the dependent models. The offline demo uses the tested trained bundle and its matching benchmark. D9 covers remaining exporter and loader schema details. [TR-API-01](TRD.md#model-artifacts-and-api) · [NumPy loading reference](https://numpy.org/doc/stable/reference/generated/numpy.load.html)
+
+## Decision register
+
+The application workstream owns wire contracts before independent frontend and backend integration. The exporter owner participates where runtime and training exchange artifacts. Both workstreams confirm measured limits and align proxy and backend settings before enabling affected modes. [TRD contract gates](TRD.md#open-implementation-contracts) · [Architecture deferred decisions](ARCHITECTURE.md#deferred)
+
+| ID | Decision still needed | Gate |
+| --- | --- | --- |
+| D1 | Operation key transport, syntax, retention and input identity comparison. Expected model revision/provider field names and placement. Save receipt and recovery paths, methods, schemas, state tokens, conflict mapping and absent-key retry behavior. | Before prediction and run-start integration. |
+| D2 | Simulation start/read/control paths and methods, current/most-recent lookup, state/action encoding and concurrency of controls. Sample readiness, pack schema, speed precision and default. | Before simulation integration. |
+| D3 | CSV validation/staging workflow, CSV upload media type, and start/status/result paths and methods. Choose staged-input ownership/lifetime, exact validation, progress and result schemas, partial count semantics and access to row results. | Before bulk integration. |
+| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
+| D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
+| D6 | Readiness and aggregate routes/methods, schemas, dependency reasons, scope and freshness semantics, bin bounds/zone, recent-alert limit, drill-down consistency and manual sample distribution. | Before readiness and aggregate integration. |
+| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | Before Benchmark integration and exporter handoff. |
+| D8 | Confirm CSV headers, encoding, dialect, duplicate/extra-column handling and reference label mapping. Measure request, file and row limits, simulation speed bounds, concurrency and timeouts on the demo laptop. Align proxy and backend limits. | Before enabling simulation and import. |
+| D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | Before exporter/loader integration and release parity. |
+| D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | Before publishing v1 additions. |
 
 ## Integration acceptance
 
-The student exports fixture input strings and expected results from the training-side inference path. Fixtures use approved demo text and carry the model revision. For each of the three models, compare feature vectors at the preprocessing boundary and confidence scores at the API within a documented floating-point tolerance. Require exact matches for class IDs, derived classifications and model revisions. Measure inference timings independently.
+Export sanitized fixture input and training-side results for all three model revisions. Compare feature vectors at the preprocessing boundary and confidence at the API within a documented floating-point tolerance. Require exact class ID, classification and model revision matches. Measure inference timings separately.
 
-Run the fixture checks with the network disabled. Verify that a missing model file exposes that model as unavailable while the other ready models still predict. Verify that missing shared preprocessing makes all dependent models unavailable. The final demo uses the tested, trained bundle and its matching benchmark results.
+Exercise the published API for all three models and each documented error through the dashboard origin. Verify a missing model affects only that model and missing shared preprocessing or labels affects its dependents. Test stale model selection, lost-response recovery, replay with exactly one commit, rollback without orphan alerts, and restart during a run with saved results and incomplete progress recoverable. Confirm a restart does not dispatch work again.
+
+With external networking disabled, rehearse all three modes and five page outcomes with the installed trained bundle, samples and matching evidence. Include upload at the agreed CSV limit, receipt recovery, alert-to-exact-request navigation and indexed local evidence downloads. [TRD release verification](TRD.md#verification-and-release) · [PRD success metrics](PRD.md#success-metrics)
