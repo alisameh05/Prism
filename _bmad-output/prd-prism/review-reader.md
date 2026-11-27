@@ -1,0 +1,6 @@
+# Fresh-reader review
+
+The PRD gives the two workstreams a clear product boundary and enough direction to start planning. Two acceptance ambiguities could still cause the team to build and grade against different expectations.
+
+1. **Make the offline acceptance run exercise the pages and alert outcome that are mandatory.** FR-6 requires all five pages, but FR-7 points to a journey that skips Overview and can finish without inspecting Threat Analysis or seeing a malicious alert. Keep the agreed demo order and add a compact acceptance check that visits every required page and follows at least one malicious prediction into its persisted alert and request. This also gives the grader an observable pass condition for FR-5.
+2. **State exactly which model evidence drives the badge and which is reported for comparison.** SM-1 clearly uses validation macro F1 for ranking, but it leaves the basis of the three supporting metrics beside the recommendation implicit. Identify their split in the dashboard and distinguish validation-based recommendation evidence from final held-out results. Explicitly say whether delivery currently has a numeric pass threshold, since “use baseline evidence to set any numeric release target” leaves that decision open to interpretation.
