@@ -7,6 +7,8 @@ import logging
 import time
 from typing import Any, Callable, Literal
 
+import numpy as np
+
 from backend.services.development_mock import predict_mock
 from backend.services.registry import ModelEntry
 
@@ -79,9 +81,10 @@ def run_inference(
         predict = predict_trained
 
     try:
-        started_at = clock()
-        class_index, confidence = predict(request_text)
-        finished_at = clock()
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            started_at = clock()
+            class_index, confidence = predict(request_text)
+            finished_at = clock()
     except Exception as exc:
         logger.error("Inference execution failed for model %s", entry.model_id)
         raise PredictionFailedError("Prediction failed while evaluating the request.") from exc

@@ -79,6 +79,8 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
 
 Pass nonblank `request_text` as classifier input. Trained inference uses the installed label map for `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Trained confidence is the model’s estimated score for the predicted class. Explicit development mocks use deterministic binary fixture classes and synthetic confidence with `source: mock` and a `mock-` revision. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
 
+Manual submissions accept exactly `model_id` and `request_text`. The decoded text must contain a non-whitespace character and encode to at most 65,536 UTF-8 bytes. The parser records request metadata without changing the text passed to inference or storage. Unparseable request lines remain analyzable with method `UNKNOWN` and a null endpoint. A successful inference always returns a save receipt; IDs are populated only after the request and any linked alert commit together. Manual receipts use a null `operation_key` and do not guarantee replay for untracked submissions. A confirmed save rollback returns `save_status: "failed"`; an unconfirmed transaction result returns `"unresolved"`, and both have null IDs.
+
 Request body
 
 ```json
@@ -99,13 +101,19 @@ Published `200` inference response
   "class_label": "Normal",
   "classification": "normal",
   "confidence": 0.92,
-  "inference_time_ms": 1.4
+  "inference_time_ms": 1.4,
+  "save_receipt": {
+    "save_status": "saved",
+    "request_id": "req_opaque_id",
+    "alert_id": null,
+    "operation_key": null
+  }
 }
 ```
 
 ### JSON schemas
 
-Use the named `$defs` entry for each body. The runtime verifies class membership and the correspondence between class ID and display label against the ordered label map. Extra input field handling is open under D10.
+Use the named `$defs` entry for each body. The runtime verifies class membership and the correspondence between class ID and display label against the ordered label map. Prediction request objects reject additional fields. The 64 KiB limit is measured on decoded UTF-8 `request_text` bytes.
 
 | Body | Schema pointer |
 | --- | --- |
@@ -211,6 +219,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
     "PredictionRequest": {
       "type": "object",
       "required": ["model_id", "request_text"],
+      "additionalProperties": false,
       "properties": {
         "model_id": { "$ref": "#/$defs/ModelId" },
         "request_text": { "type": "string", "pattern": "\\S" }
@@ -220,7 +229,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "type": "object",
       "required": [
         "model_id", "model_version", "source", "class_id", "class_label",
-        "classification", "confidence", "inference_time_ms"
+        "classification", "confidence", "inference_time_ms", "save_receipt"
       ],
       "properties": {
         "model_id": { "$ref": "#/$defs/ModelId" },
@@ -230,11 +239,22 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "class_label": { "type": "string" },
         "classification": { "enum": ["normal", "malicious"] },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 }
+        "inference_time_ms": { "type": "number", "minimum": 0 },
+        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
       },
       "if": { "properties": { "class_id": { "const": "normal" } } },
       "then": { "properties": { "classification": { "const": "normal" } } },
       "else": { "properties": { "classification": { "const": "malicious" } } }
+    },
+    "SaveReceipt": {
+      "type": "object",
+      "required": ["save_status", "request_id", "alert_id", "operation_key"],
+      "properties": {
+        "save_status": { "enum": ["saved", "failed", "unresolved"] },
+        "request_id": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] },
+        "operation_key": { "const": null }
+      }
     },
     "ApiError": {
       "type": "object",
@@ -261,6 +281,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `400` | `INVALID_HOST` | The request Host does not match the configured API listener. |
 | `400` | `INVALID_JSON` | The request body cannot be decoded as JSON. |
 | `403` | `ORIGIN_FORBIDDEN` | A mutation supplies an Origin other than the configured dashboard origin. |
+| `413` | `REQUEST_TOO_LARGE` | Decoded request text exceeds 65,536 UTF-8 bytes. |
 | `404` | `RECORD_NOT_FOUND` | The requested API resource or saved record is not found. |
 | `405` | `METHOD_NOT_ALLOWED` | The route does not accept the supplied HTTP method. |
 | `422` | `INVALID_INPUT` | A required field is absent, has the wrong type, contains blank request text, or includes an unknown mutation field. |

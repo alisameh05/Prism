@@ -27,6 +27,8 @@ async def validation_error_handler(_request: Request, exc: RequestValidationErro
     malformed_json = any(error.get("type") == "json_invalid" for error in errors)
     if malformed_json:
         return api_error(400, "INVALID_JSON", "Request body must contain valid JSON.")
+    if any(error.get("type") == "request_too_large" for error in errors):
+        return api_error(413, "REQUEST_TOO_LARGE", "Request text exceeds the 64 KiB UTF-8 limit.")
     return api_error(422, "INVALID_INPUT", "Request input is invalid.")
 
 

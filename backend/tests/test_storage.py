@@ -13,6 +13,41 @@ from backend.storage import StorageError, connect_database, initialize_database
 
 
 class TestDurableStorage(unittest.TestCase):
+    def test_schema_v1_migrates_without_losing_requests_or_commit_cursor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.sqlite3"
+            legacy = sqlite3.connect(path)
+            try:
+                connection = legacy
+                connection.execute(
+                    "CREATE TABLE requests (commit_cursor INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "request_id TEXT NOT NULL UNIQUE, analyzed_at TEXT NOT NULL, mode TEXT NOT NULL, "
+                    "model_id TEXT NOT NULL, model_revision TEXT NOT NULL, provider TEXT NOT NULL, "
+                    "classification TEXT NOT NULL, class_id TEXT NOT NULL, confidence REAL NOT NULL, "
+                    "inference_time_ms REAL NOT NULL, request_text TEXT NOT NULL, parsed_metadata TEXT, "
+                    "reference_label TEXT, run_id TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, "
+                    "provider, classification, class_id, confidence, inference_time_ms, request_text) "
+                    "VALUES ('req_prior_b1', '2026-01-01T00:00:00Z', 'manual', 'ann', 'ann-old', "
+                    "'trained', 'normal', 'normal', 0.9, 2.0, 'GET /prior HTTP/1.1')"
+                )
+                connection.commit()
+                connection.execute("PRAGMA user_version = 1")
+            finally:
+                legacy.close()
+
+            initialize_database(path)
+
+            with connect_database(path) as connection:
+                row = connection.execute(
+                    "SELECT commit_cursor, request_id, class_label FROM requests WHERE request_id = 'req_prior_b1'"
+                ).fetchone()
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+            self.assertEqual(row, (1, "req_prior_b1", None))
+            self.assertEqual(version, 2)
+
     def test_fastapi_startup_reconciles_before_first_request_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "nested" / "prism.sqlite3"
