@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
@@ -82,6 +83,42 @@ CREATE TABLE IF NOT EXISTS alerts (
     FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE SET NULL
 );
 
+CREATE TRIGGER IF NOT EXISTS alerts_match_malicious_request_insert
+BEFORE INSERT ON alerts
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id
+          AND request.classification = 'malicious'
+          AND request.analyzed_at = NEW.analyzed_at
+          AND request.class_id = NEW.category
+          AND request.model_id = NEW.model_id
+          AND request.model_revision = NEW.model_revision
+          AND request.provider = NEW.provider
+          AND request.mode = NEW.mode
+          AND request.confidence = NEW.confidence
+          AND request.run_id IS NEW.run_id
+    ) THEN RAISE(ABORT, 'alert must match a malicious request') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS alerts_match_malicious_request_update
+BEFORE UPDATE OF request_id, analyzed_at, category, confidence, model_id, model_revision, provider, mode, run_id ON alerts
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id
+          AND request.classification = 'malicious'
+          AND request.analyzed_at = NEW.analyzed_at
+          AND request.class_id = NEW.category
+          AND request.model_id = NEW.model_id
+          AND request.model_revision = NEW.model_revision
+          AND request.provider = NEW.provider
+          AND request.mode = NEW.mode
+          AND request.confidence = NEW.confidence
+          AND request.run_id IS NEW.run_id
+    ) THEN RAISE(ABORT, 'alert must match a malicious request') END;
+END;
+
 CREATE TABLE IF NOT EXISTS operation_keys (
     operation_key TEXT PRIMARY KEY,
     input_identity TEXT NOT NULL,
@@ -122,6 +159,54 @@ CREATE TABLE IF NOT EXISTS run_items (
     UNIQUE (run_id, record_number)
 );
 
+CREATE TRIGGER IF NOT EXISTS run_items_match_saved_results_insert
+BEFORE INSERT ON run_items
+BEGIN
+    SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id AND request.run_id = NEW.run_id
+    ) THEN RAISE(ABORT, 'run item request must belong to its run') END;
+    SELECT CASE WHEN NEW.alert_id IS NOT NULL AND (
+        NEW.request_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM alerts AS alert
+            WHERE alert.alert_id = NEW.alert_id
+              AND alert.request_id = NEW.request_id
+              AND alert.run_id = NEW.run_id
+        )
+    ) THEN RAISE(ABORT, 'run item alert must match its request and run') END;
+    SELECT CASE WHEN NEW.request_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id AND request.classification = 'malicious'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM alerts AS alert
+        WHERE alert.request_id = NEW.request_id AND alert.alert_id = NEW.alert_id
+    ) THEN RAISE(ABORT, 'saved malicious request must include its alert') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS run_items_match_saved_results_update
+BEFORE UPDATE OF run_id, request_id, alert_id ON run_items
+BEGIN
+    SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id AND request.run_id = NEW.run_id
+    ) THEN RAISE(ABORT, 'run item request must belong to its run') END;
+    SELECT CASE WHEN NEW.alert_id IS NOT NULL AND (
+        NEW.request_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM alerts AS alert
+            WHERE alert.alert_id = NEW.alert_id
+              AND alert.request_id = NEW.request_id
+              AND alert.run_id = NEW.run_id
+        )
+    ) THEN RAISE(ABORT, 'run item alert must match its request and run') END;
+    SELECT CASE WHEN NEW.request_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id AND request.classification = 'malicious'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM alerts AS alert
+        WHERE alert.request_id = NEW.request_id AND alert.alert_id = NEW.alert_id
+    ) THEN RAISE(ABORT, 'saved malicious request must include its alert') END;
+END;
+
 CREATE INDEX IF NOT EXISTS requests_analyzed_at_idx ON requests(analyzed_at);
 CREATE INDEX IF NOT EXISTS requests_run_cursor_idx ON requests(run_id, commit_cursor);
 CREATE INDEX IF NOT EXISTS alerts_analyzed_at_idx ON alerts(analyzed_at);
@@ -132,17 +217,21 @@ CREATE INDEX IF NOT EXISTS run_items_run_record_idx ON run_items(run_id, record_
 def _open_connection(path: Path) -> sqlite3.Connection:
     try:
         connection = sqlite3.connect(path, timeout=5.0, factory=ManagedConnection)
-        connection.execute("PRAGMA foreign_keys = ON")
-        if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
-            connection.close()
-            raise StorageError("Database foreign-key enforcement is unavailable.")
-        mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
-        if str(mode).lower() != "wal":
-            connection.close()
-            raise StorageError("Database write-ahead logging is unavailable.")
+        _enable_and_verify_pragmas(connection)
         return connection
     except sqlite3.Error as exc:
         raise StorageError("Database connection failed.") from exc
+
+
+def _enable_and_verify_pragmas(connection: sqlite3.Connection) -> None:
+    connection.execute("PRAGMA foreign_keys = ON")
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        connection.close()
+        raise StorageError("Database foreign-key enforcement is unavailable.")
+    mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+    if str(mode).lower() != "wal":
+        connection.close()
+        raise StorageError("Database write-ahead logging is unavailable.")
 
 
 def connect_database(path: Path) -> sqlite3.Connection:
@@ -157,21 +246,25 @@ def initialize_database(path: Path) -> None:
     database_path = Path(path)
     try:
         database_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(database_path, timeout=5.0)
-        try:
-            connection.execute("PRAGMA foreign_keys = ON")
-            if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
-                raise StorageError("Database foreign-key enforcement is unavailable.")
-            journal_mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-            if str(journal_mode).lower() != "wal":
-                raise StorageError("Database write-ahead logging is unavailable.")
+        with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
-            connection.executescript(_SCHEMA)
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            connection.commit()
-        finally:
-            connection.close()
+            connection.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + _SCHEMA
+                + f"\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+            )
+            updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            connection.execute(
+                "UPDATE runs SET state = 'interrupted', updated_at = ? "
+                "WHERE state NOT IN ('stopped', 'completed', 'interrupted', 'failed')",
+                (updated_at,),
+            )
+            connection.execute(
+                "UPDATE operation_keys SET state = 'interrupted', updated_at = ? "
+                "WHERE state IN ('active', 'uncertain')",
+                (updated_at,),
+            )
     except sqlite3.Error as exc:
         raise StorageError("Database initialization failed.") from exc

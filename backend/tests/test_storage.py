@@ -26,13 +26,21 @@ class TestDurableStorage(unittest.TestCase):
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         ("run_1", "simulation", "{}", "ann", "ann-r1", "trained", "b1", "running", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
                     )
+                    connection.execute(
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_revision, expected_provider, state, created_at, updated_at) "
+                        "VALUES ('op_1', 'sha256:input', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                    )
 
             with TestClient(create_app(settings)):
                 with connect_database(path) as connection:
                     row = connection.execute(
                         "SELECT run_id, state FROM runs WHERE run_id = ?", ("run_1",)
                     ).fetchone()
-            self.assertEqual(row, ("run_1", "running"))
+                    operation_state = connection.execute(
+                        "SELECT state FROM operation_keys WHERE operation_key = 'op_1'"
+                    ).fetchone()[0]
+            self.assertEqual(row, ("run_1", "interrupted"))
+            self.assertEqual(operation_state, "interrupted")
 
     def test_fresh_schema_contains_all_phase_b1_storage_records(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -99,6 +107,18 @@ class TestDurableStorage(unittest.TestCase):
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         ("alert_orphan", "missing", values[1], "malicious", values[8], "ann", "ann-r1", "trained", "manual"),
                     )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, confidence, model_id, model_revision, provider, mode) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        ("alert_normal", "req_2", second_values[1], "normal", second_values[8], "ann", "ann-r1", "trained", "manual"),
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, confidence, model_id, model_revision, provider, mode) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        ("alert_mismatched", "req_1", values[1], "malicious", values[8], "decision_tree", "other", "mock", "bulk"),
+                    )
                 connection.execute("DELETE FROM requests WHERE request_id = ?", ("req_1",))
                 self.assertEqual(
                     connection.execute("SELECT COUNT(*) FROM alerts WHERE alert_id = 'alert_1'").fetchone()[0],
@@ -132,6 +152,39 @@ class TestDurableStorage(unittest.TestCase):
                     connection.execute(
                         "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, validation_reason, inference_state, save_state, reference_label, reference_class_id, evaluation_eligible, request_id, alert_id) VALUES "
                         "('item_2', 'run_1', 1, 'valid', NULL, 'succeeded', 'saved', NULL, NULL, NULL, NULL, NULL)"
+                    )
+
+    def test_run_item_links_must_reference_the_same_run_and_alerted_prediction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "prism.sqlite3"
+            initialize_database(path)
+            with connect_database(path) as connection:
+                for run_id in ("run_1", "run_2"):
+                    connection.execute(
+                        "INSERT INTO runs (run_id, mode, input_source, model_id, model_revision, provider, bundle_id, state, created_at, updated_at) "
+                        "VALUES (?, 'bulk', '{}', 'ann', 'ann-r1', 'trained', 'b1', 'running', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                        (run_id,),
+                    )
+                for request_id, run_id in (("req_1", "run_1"), ("req_2", "run_2")):
+                    connection.execute(
+                        "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, classification, class_id, confidence, inference_time_ms, request_text, run_id) "
+                        "VALUES (?, '2026-01-01T00:00:00Z', 'bulk', 'ann', 'ann-r1', 'trained', 'malicious', 'malicious', 0.9, 1.0, 'GET / HTTP/1.1', ?)",
+                        (request_id, run_id),
+                    )
+                    connection.execute(
+                        "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, confidence, model_id, model_revision, provider, mode, run_id) "
+                        "VALUES (?, ?, '2026-01-01T00:00:00Z', 'malicious', 0.9, 'ann', 'ann-r1', 'trained', 'bulk', ?)",
+                        (f"alert_{request_id}", request_id, run_id),
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, inference_state, save_state, request_id) "
+                        "VALUES ('wrong_run', 'run_1', 1, 'valid', 'succeeded', 'saved', 'req_2')"
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, inference_state, save_state, request_id, alert_id) "
+                        "VALUES ('wrong_alert', 'run_1', 1, 'valid', 'succeeded', 'saved', 'req_1', 'alert_req_2')"
                     )
 
     def test_storage_errors_use_sanitized_no_store_api_response(self):
