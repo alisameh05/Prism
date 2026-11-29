@@ -15,7 +15,7 @@ import zipfile
 import numpy as np
 from fastapi.testclient import TestClient
 
-from backend.config import Settings
+from backend.config import load_settings
 from backend.main import create_app
 from backend.storage import connect_database, initialize_database
 from core.features import FEATURE_NAMES, Preprocessor
@@ -168,14 +168,17 @@ def _rewrite_manifest_model_bytes(
 
 
 @contextmanager
-def make_client(bundle_dir: Path, db_path: Path | None = None):
+def make_client(bundle_dir: Path, db_path: Path | None = None, *, allow_mocks: str | None = None):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        settings = Settings(
-            db_path=db_path or (tmp_path / "prism.sqlite3"),
-            bundle_dir=bundle_dir,
-            samples_dir=tmp_path / "samples",
-        )
+        env = {
+            "PRISM_DB_PATH": str(db_path or (tmp_path / "prism.sqlite3")),
+            "PRISM_BUNDLE_DIR": str(bundle_dir),
+            "PRISM_SAMPLES_DIR": str(tmp_path / "samples"),
+        }
+        if allow_mocks is not None:
+            env["PRISM_ALLOW_MOCKS"] = allow_mocks
+        settings = load_settings(env)
         app = create_app(settings)
         with TestClient(
             app,
@@ -186,6 +189,51 @@ def make_client(bundle_dir: Path, db_path: Path | None = None):
 
 
 class TestBundleAndReadiness(unittest.TestCase):
+    def test_explicit_mocks_with_missing_bundle_are_ready_on_both_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_bundle = Path(tmp) / "missing_bundle"
+            with make_client(missing_bundle, allow_mocks="true") as client:
+                discovery = client.get("/api/v1/models")
+                readiness = client.get("/api/v1/readiness")
+
+            self.assertEqual(discovery.status_code, 200)
+            self.assertEqual(readiness.status_code, 200)
+            models = discovery.json()["models"]
+            self.assertEqual([model["model_id"] for model in models], ["logistic_regression", "decision_tree", "ann"])
+            for model in models:
+                self.assertEqual(model["status"], "ready")
+                self.assertEqual(model["source"], "mock")
+                self.assertTrue(model["model_version"].startswith("mock-"))
+            self.assertEqual(readiness.json()["models"], [{**model, "reason": None} for model in models])
+            self.assertEqual(readiness.json()["benchmark_evidence"]["status"], "unavailable")
+
+            with make_client(missing_bundle, allow_mocks="true") as client:
+                self.assertEqual(client.get("/api/v1/models").json()["models"], models)
+
+    def test_explicit_mocks_replace_only_the_invalid_artifact_in_a_mixed_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(bundle_dir, decision_tree=default_decision_tree_arrays(), ann=default_ann_arrays())
+            (bundle_dir / "ann.npz").write_bytes(b"corrupt fixture")
+
+            with make_client(bundle_dir, allow_mocks="true") as client:
+                discovery = client.get("/api/v1/models")
+                readiness = client.get("/api/v1/readiness")
+
+            self.assertEqual(discovery.status_code, 200)
+            self.assertEqual(readiness.status_code, 200)
+            models = discovery.json()["models"]
+            self.assertEqual(
+                [(model["model_id"], model["status"], model["source"], model["model_version"]) for model in models],
+                [
+                    ("logistic_regression", "ready", "trained", "lr-fixture-1"),
+                    ("decision_tree", "ready", "trained", "dt-fixture-1"),
+                    ("ann", "ready", "mock", "mock-ann-v1"),
+                ],
+            )
+            self.assertEqual(readiness.json()["models"], [{**model, "reason": None} for model in models])
+            self.assertEqual(readiness.json()["benchmark_evidence"]["status"], "unavailable")
+
     def test_valid_lr_bundle_serves_discovery_and_readiness_with_no_store(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
