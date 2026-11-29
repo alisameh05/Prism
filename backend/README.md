@@ -2,6 +2,8 @@
 
 The API runs as one Uvicorn worker and binds to loopback. It does not load model or sample files during startup, so it can start before training artifacts are installed.
 
+At FastAPI lifespan startup, the configured SQLite database is initialized idempotently before the app serves requests. Existing rows are retained across restarts. The schema is versioned and includes durable request/prediction, alert, operation-key, run, run-item, and bulk-staging records. Managed connections verify foreign-key enforcement and WAL mode.
+
 From the repository root, install the pinned runtime and test dependencies, then start the API:
 
 ```powershell

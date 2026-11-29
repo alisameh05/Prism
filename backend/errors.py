@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend.storage import StorageError
 
 logger = logging.getLogger("prism.api")
 
@@ -35,3 +36,8 @@ async def http_error_handler(_request: Request, exc: StarletteHTTPException) -> 
     if exc.status_code == 405:
         return api_error(405, "METHOD_NOT_ALLOWED", "The requested method is not allowed.")
     return api_error(exc.status_code, "HTTP_ERROR", "The request could not be completed.")
+
+
+async def storage_error_handler(_request: Request, _exc: StorageError) -> JSONResponse:
+    logger.error("Application storage operation failed")
+    return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
