@@ -168,11 +168,18 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 
 | HTTP status | Code | Condition |
 | --- | --- | --- |
+| `400` | `INVALID_HOST` | The request Host does not match the configured API listener. |
 | `400` | `INVALID_JSON` | The request body cannot be decoded as JSON. |
-| `422` | `INVALID_INPUT` | A required field is absent, has the wrong type or contains blank request text. |
+| `403` | `ORIGIN_FORBIDDEN` | A mutation supplies an Origin other than the configured dashboard origin. |
+| `404` | `RECORD_NOT_FOUND` | The requested API resource or saved record is not found. |
+| `405` | `METHOD_NOT_ALLOWED` | The route does not accept the supplied HTTP method. |
+| `422` | `INVALID_INPUT` | A required field is absent, has the wrong type, contains blank request text, or includes an unknown mutation field. |
 | `422` | `UNKNOWN_MODEL` | A string model ID is outside the v1 set. |
 | `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load. |
 | `500` | `PREDICTION_FAILED` | A ready model failed while processing otherwise valid input. |
+| `500` | `INTERNAL_ERROR` | An unexpected application failure occurred; response and operational log omit request data and exception details. |
+
+Other Starlette HTTP exceptions retain their status and use the generic `HTTP_ERROR` code. For the B1.1 boundary, validate Host first, then a supplied mutation Origin, then JSON decoding and schema/input validation. A missing Origin is accepted. Host and Origin guard responses use the same envelope. Every response under `/api/v1/` carries `Cache-Control: no-store`.
 
 Unavailable entries remain part of a successful `200` discovery response.
 
@@ -410,7 +417,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | Before Benchmark integration and exporter handoff. |
 | D8 | Confirm CSV headers, encoding, dialect, duplicate/extra-column handling and reference label mapping. Measure request, file and row limits, simulation speed bounds, concurrency and timeouts on the demo laptop. Align proxy and backend limits. | Before enabling simulation and import. |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | Before exporter/loader integration and release parity. |
-| D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | Before publishing v1 additions. |
+| D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | B1.1 resolves the Host, mutation-Origin, malformed-JSON, schema/input, and generic HTTP failure mappings in [Errors and readiness](#errors-and-readiness). The applicable precedence is Host → supplied mutation Origin → JSON → schema/input. Endpoint-specific media-type cases and the broader breaking-change/deprecation policy remain open for those affected additions. |
 
 ## Integration acceptance
 
