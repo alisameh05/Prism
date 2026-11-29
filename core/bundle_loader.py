@@ -29,6 +29,11 @@ from core.contracts import (
     require_supported_version,
 )
 from core.features import Preprocessor
+from core.models.ann import (
+    ANNParams,
+    predict_one as predict_ann_one,
+    validate_ann_arrays,
+)
 from core.models.decision_tree import (
     DecisionTreeParams,
     predict_one as predict_decision_tree_one,
@@ -86,6 +91,21 @@ class LoadedDecisionTreeHandle:
         """Run the Decision Tree forward pass on one standardized feature vector."""
 
         return predict_decision_tree_one(features, self.params)
+
+
+@dataclass(frozen=True)
+class LoadedANNHandle:
+    """Validated ANN model handle ready for inference."""
+
+    model_id: Literal["ann"]
+    model_version: str
+    source: Literal["trained"]
+    params: ANNParams
+
+    def predict(self, features: np.ndarray) -> tuple[int, float]:
+        """Run the ANN forward pass on one standardized feature vector."""
+
+        return predict_ann_one(features, self.params)
 
 
 @dataclass(frozen=True)
@@ -465,13 +485,22 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
                 params=params,
             ),
         ),
-        "ann": LoadedModelOutcome(
+        "ann": _load_npz_model(
+            bundle_root,
             model_id="ann",
-            status="unavailable",
-            model_version=None,
-            source=None,
-            reason_code="MODEL_NOT_SUPPORTED",
-            reason_message="ANN inference is not enabled in this build.",
+            display_name="ANN",
+            entry=manifest.models.get("ann"),
+            validator=lambda arrays: validate_ann_arrays(
+                arrays,
+                feature_count=feature_count,
+                class_count=class_count,
+            ),
+            handle_factory=lambda version, params: LoadedANNHandle(
+                model_id="ann",
+                model_version=version,
+                source="trained",
+                params=params,
+            ),
         ),
     }
 

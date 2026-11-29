@@ -316,6 +316,149 @@ class TestInferenceService(unittest.TestCase):
             lr_result = run_inference(degraded_registry.get_model("logistic_regression"), normal_req)
             self.assertEqual(lr_result.model_id, "logistic_regression")
 
+    def test_ann_predicts_classes_with_exact_identity_verdict_and_confidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            feature_count = len(FEATURE_NAMES)
+            quote_idx = FEATURE_NAMES.index("count_single_quote")
+            length_idx = FEATURE_NAMES.index("request_length")
+
+            classes = [
+                {
+                    "index": 0,
+                    "class_id": "normal",
+                    "display_label": "Normal",
+                    "source_labels": ["Normal"],
+                },
+                {
+                    "index": 1,
+                    "class_id": "sql_injection",
+                    "display_label": "SQL Injection",
+                    "source_labels": ["SQL Injection"],
+                },
+                {
+                    "index": 2,
+                    "class_id": "xss",
+                    "display_label": "XSS",
+                    "source_labels": ["XSS"],
+                },
+            ]
+
+            # Hidden unit 0 activates on count_single_quote > 0; unit 1 activates on high request_length
+            hidden_weights = np.zeros((feature_count, 2), dtype=np.float64)
+            hidden_weights[quote_idx, 0] = 2.0
+            hidden_weights[length_idx, 1] = 2.0
+            hidden_bias = np.array([0.0, -2.0], dtype=np.float64)
+            output_weights = np.array(
+                [
+                    [-2.0, 2.5, 0.5],
+                    [-2.0, 0.0, 4.0],
+                ],
+                dtype=np.float64,
+            )
+            output_bias = np.array([1.5, -1.0, -1.5], dtype=np.float64)
+
+            ann_arrays = {
+                "hidden_weights": hidden_weights,
+                "hidden_bias": hidden_bias,
+                "output_weights": output_weights,
+                "output_bias": output_bias,
+            }
+            tree_arrays = {
+                "feature_index": np.array([quote_idx, -1, -1], dtype=np.int64),
+                "threshold": np.array([0.0, 0.0, 0.0], dtype=np.float64),
+                "left_child": np.array([1, -1, -1], dtype=np.int64),
+                "right_child": np.array([2, -1, -1], dtype=np.int64),
+                "class_counts": np.array([[6, 4, 0], [5, 1, 0], [1, 3, 0]], dtype=np.int64),
+            }
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-three-1",
+                weights=np.zeros((feature_count, len(classes)), dtype=np.float64),
+                bias=np.array([1.0, 0.0, 0.0], dtype=np.float64),
+                decision_tree=tree_arrays,
+                tree_version="dt-three-1",
+                ann=ann_arrays,
+                ann_version="ann-smoke-11",
+                classes=classes,
+            )
+
+            registry = build_registry(
+                Settings(
+                    db_path=tmp_path / "prism.sqlite3",
+                    bundle_dir=bundle_dir,
+                    samples_dir=tmp_path / "samples",
+                )
+            )
+            entry = registry.get_model("ann")
+            assert entry.preprocessor is not None
+
+            def expected_ann_confidence(req: str, target_class: int) -> float:
+                x_norm = entry.preprocessor.transform_one(req)
+                h0 = max(0.0, float(x_norm[quote_idx] * 2.0 + hidden_bias[0]))
+                h1 = max(0.0, float(x_norm[length_idx] * 2.0 + hidden_bias[1]))
+                logits = [
+                    float(h0 * output_weights[0, c] + h1 * output_weights[1, c] + output_bias[c])
+                    for c in range(3)
+                ]
+                m = max(logits)
+                exps = [math.exp(v - m) for v in logits]
+                return exps[target_class] / sum(exps)
+
+            normal_req = "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n"
+            normal_ticks = iter([10.0, 10.002])
+            normal_result = run_inference(entry, normal_req, clock=lambda: next(normal_ticks))
+            self.assertEqual(normal_result.model_id, "ann")
+            self.assertEqual(normal_result.model_version, "ann-smoke-11")
+            self.assertEqual(normal_result.source, "trained")
+            self.assertEqual(normal_result.class_id, "normal")
+            self.assertEqual(normal_result.class_label, "Normal")
+            self.assertEqual(normal_result.classification, "normal")
+            self.assertAlmostEqual(normal_result.confidence, expected_ann_confidence(normal_req, 0), places=12)
+            self.assertAlmostEqual(normal_result.inference_time_ms, 2.0, places=9)
+
+            mal_req = "POST /login?user=admin' OR '1'='1 HTTP/1.1\r\nHost: example.test\r\n\r\na=1"
+            mal_ticks = iter([20.0, 20.0035])
+            mal_result = run_inference(entry, mal_req, clock=lambda: next(mal_ticks))
+            self.assertEqual(mal_result.model_id, "ann")
+            self.assertEqual(mal_result.model_version, "ann-smoke-11")
+            self.assertEqual(mal_result.source, "trained")
+            self.assertEqual(mal_result.class_id, "sql_injection")
+            self.assertEqual(mal_result.class_label, "SQL Injection")
+            self.assertEqual(mal_result.classification, "malicious")
+            self.assertAlmostEqual(mal_result.confidence, expected_ann_confidence(mal_req, 1), places=12)
+            self.assertAlmostEqual(mal_result.inference_time_ms, 3.5, places=9)
+
+            xss_req = "GET /search?q=''<script>alert('1')</script>&pad=" + ("a" * 300) + " HTTP/1.1\r\nHost: example.test\r\n\r\n"
+            xss_ticks = iter([30.0, 30.004])
+            xss_result = run_inference(entry, xss_req, clock=lambda: next(xss_ticks))
+            self.assertEqual(xss_result.class_id, "xss")
+            self.assertEqual(xss_result.class_label, "XSS")
+            self.assertEqual(xss_result.classification, "malicious")
+            self.assertAlmostEqual(xss_result.confidence, expected_ann_confidence(xss_req, 2), places=12)
+            self.assertAlmostEqual(xss_result.inference_time_ms, 4.0, places=9)
+
+            # All three ready trained entries work through the shared inference service
+            lr_result = run_inference(registry.get_model("logistic_regression"), normal_req)
+            dt_result = run_inference(registry.get_model("decision_tree"), normal_req)
+            self.assertEqual((lr_result.model_id, lr_result.model_version, lr_result.source), ("logistic_regression", "lr-three-1", "trained"))
+            self.assertEqual((dt_result.model_id, dt_result.model_version, dt_result.source), ("decision_tree", "dt-three-1", "trained"))
+
+            # Verify unavailable ann raises ModelUnavailableError while LR and DT stay usable
+            (bundle_dir / "ann.npz").unlink()
+            degraded_registry = build_registry(
+                Settings(
+                    db_path=tmp_path / "prism.sqlite3",
+                    bundle_dir=bundle_dir,
+                    samples_dir=tmp_path / "samples",
+                )
+            )
+            with self.assertRaises(ModelUnavailableError):
+                run_inference(degraded_registry.get_model("ann"), normal_req)
+            self.assertEqual(run_inference(degraded_registry.get_model("logistic_regression"), normal_req).model_id, "logistic_regression")
+            self.assertEqual(run_inference(degraded_registry.get_model("decision_tree"), normal_req).model_id, "decision_tree")
+
 
 if __name__ == "__main__":
     unittest.main()

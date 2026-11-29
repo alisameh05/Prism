@@ -38,6 +38,7 @@ Place a bundle directory at `artifacts/bundle_v1` (or point `PRISM_BUNDLE_DIR` t
 - `labels.json` (`label_schema_version: 1`, ordered `classes` starting with index `0` as `normal`)
 - `logistic_regression.npz` (`weights` `[F, C]` and `bias` `[C]`, both `float64` with finite values)
 - `decision_tree.npz` (`feature_index`, `left_child`, `right_child` `[N]` as `int64`; `threshold` `[N]` as finite `float64`; `class_counts` `[N, C]` as non-negative `int64` with positive leaf totals; rooted acyclic tree from node `0` with paired `-1` leaf sentinels)
+- `ann.npz` (`hidden_weights` `[F, H]`, `hidden_bias` `[H]`, `output_weights` `[H, C]`, `output_bias` `[C]`, all `float64` with positive `H` and finite values)
 
 Every component path in `manifest.json` must be relative within the bundle directory and match its recorded SHA-256 hex digest.
 
