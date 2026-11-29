@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS runs (
     failure_reason TEXT
 );
 
+CREATE TRIGGER IF NOT EXISTS runs_keep_bound_identity_immutable
+BEFORE UPDATE OF mode, input_source, model_id, model_revision, provider, bundle_id ON runs
+BEGIN
+    SELECT RAISE(ABORT, 'run provenance and model identity are immutable');
+END;
+
 CREATE TABLE IF NOT EXISTS requests (
     commit_cursor INTEGER PRIMARY KEY AUTOINCREMENT,
     request_id TEXT NOT NULL UNIQUE,
@@ -141,6 +147,12 @@ CREATE TABLE IF NOT EXISTS operation_keys (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TRIGGER IF NOT EXISTS operation_keys_keep_bound_identity_immutable
+BEFORE UPDATE OF operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider ON operation_keys
+BEGIN
+    SELECT RAISE(ABORT, 'operation key identity is immutable');
+END;
 
 CREATE TRIGGER IF NOT EXISTS operation_keys_match_result_insert
 BEFORE INSERT ON operation_keys

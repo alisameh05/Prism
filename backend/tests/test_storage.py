@@ -138,10 +138,18 @@ class TestDurableStorage(unittest.TestCase):
                     "INSERT INTO runs (run_id, mode, input_source, model_id, model_revision, provider, bundle_id, state, created_at, updated_at) "
                     "VALUES ('run_1', 'bulk', '{}', 'ann', 'ann-r1', 'trained', 'b1', 'running', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                 )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "UPDATE runs SET model_revision = 'ann-r2' WHERE run_id = 'run_1'"
+                    )
                 connection.execute(
                     "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, created_at, updated_at) "
                     "VALUES ('op_1', 'sha256:input', 'ann', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                 )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "UPDATE operation_keys SET expected_model_revision = 'ann-r2' WHERE operation_key = 'op_1'"
+                    )
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(
                         "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, created_at, updated_at) "
