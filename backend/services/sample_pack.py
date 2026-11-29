@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -58,7 +59,6 @@ def check_sample_pack_readiness(
     if (
         type(payload["schema_version"]) is not int
         or payload["schema_version"] != 1
-        or not _non_empty_string(payload["sample_pack_id"])
         or payload["dataset_revision"] != dataset_revision
         or payload["split"] != "test"
         or payload["split_id"] != expected_test_split
@@ -95,8 +95,28 @@ def check_sample_pack_readiness(
 
     if not has_normal or not has_malicious:
         return SAMPLE_PACK_UNAVAILABLE
+    if payload["sample_pack_id"] != _sample_pack_identity(payload):
+        return SAMPLE_PACK_UNAVAILABLE
     return ComponentReadiness(status="ready")
 
 
 def _non_empty_string(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _sample_pack_identity(payload: Mapping[str, Any]) -> str:
+    """Bind the pack ID to its samples and declared held-out provenance."""
+
+    identity_payload = {
+        "dataset_revision": payload["dataset_revision"],
+        "split": payload["split"],
+        "split_id": payload["split_id"],
+        "samples": payload["samples"],
+    }
+    canonical = json.dumps(
+        identity_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"

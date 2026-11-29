@@ -197,28 +197,34 @@ def make_client(
 def write_valid_sample_pack(samples_dir: Path, manifest: dict[str, object]) -> Path:
     samples_dir.mkdir(parents=True, exist_ok=True)
     pack_path = samples_dir / "sample-pack.json"
-    pack_path.write_text(
-        json.dumps(
+    payload: dict[str, object] = {
+        "schema_version": 1,
+        "dataset_revision": manifest["dataset_revision"],
+        "split": "test",
+        "split_id": manifest["split_ids"]["test"],  # type: ignore[index]
+        "samples": [
             {
-                "schema_version": 1,
-                "sample_pack_id": "wamm-v2-test-fixture-1",
-                "dataset_revision": manifest["dataset_revision"],
-                "split": "test",
-                "split_id": manifest["split_ids"]["test"],  # type: ignore[index]
-                "samples": [
-                    {
-                        "sample_id": "test-normal-1",
-                        "class_id": "normal",
-                        "request_text": "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
-                    },
-                    {
-                        "sample_id": "test-malicious-1",
-                        "class_id": "sql_injection",
-                        "request_text": "GET /search?q=%27%20OR%201%3D1 HTTP/1.1\r\nHost: example.test\r\n\r\n",
-                    },
-                ],
-            }
-        ),
+                "sample_id": "test-normal-1",
+                "class_id": "normal",
+                "request_text": "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            },
+            {
+                "sample_id": "test-malicious-1",
+                "class_id": "sql_injection",
+                "request_text": "GET /search?q=%27%20OR%201%3D1 HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            },
+        ],
+    }
+    identity_payload = {key: payload[key] for key in ("dataset_revision", "split", "split_id", "samples")}
+    canonical = json.dumps(
+        identity_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    payload["sample_pack_id"] = f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+    pack_path.write_text(
+        json.dumps(payload),
         encoding="utf-8",
     )
     return pack_path
@@ -278,6 +284,24 @@ class TestBundleAndReadiness(unittest.TestCase):
                     self.assertEqual(readiness["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
                     self.assertNotIn(str(tmp_path), json.dumps(readiness["sample_pack"]))
                     self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_sample_pack_content_change_invalidates_its_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            samples_dir = tmp_path / "samples"
+            manifest = build_valid_bundle(bundle_dir)
+            pack_path = write_valid_sample_pack(samples_dir, manifest)
+            payload = json.loads(pack_path.read_text(encoding="utf-8"))
+            payload["samples"][0]["request_text"] = "GET /changed HTTP/1.1"
+            pack_path.write_text(json.dumps(payload), encoding="utf-8")
+
+            with make_client(bundle_dir, samples_dir=samples_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["sample_pack"]["status"], "unavailable")
+        self.assertEqual(readiness["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+        self.assertEqual(readiness["models"][0]["status"], "ready")
 
     def test_explicit_mocks_with_missing_bundle_are_ready_on_both_reads(self):
         with tempfile.TemporaryDirectory() as tmp:
