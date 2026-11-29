@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+logger = logging.getLogger("prism.api")
 
 
 def api_error(status_code: int, code: str, message: str) -> JSONResponse:
@@ -16,6 +21,7 @@ def api_error(status_code: int, code: str, message: str) -> JSONResponse:
 
 
 async def validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    logger.warning("Invalid API request")
     errors = exc.errors()
     malformed_json = any(error.get("type") == "json_invalid" for error in errors)
     if malformed_json:
@@ -25,7 +31,7 @@ async def validation_error_handler(_request: Request, exc: RequestValidationErro
 
 async def http_error_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
     if exc.status_code == 404:
-        return api_error(404, "NOT_FOUND", "The requested API resource was not found.")
+        return api_error(404, "RECORD_NOT_FOUND", "The requested API resource was not found.")
     if exc.status_code == 405:
         return api_error(405, "METHOD_NOT_ALLOWED", "The requested method is not allowed.")
     return api_error(exc.status_code, "HTTP_ERROR", "The request could not be completed.")

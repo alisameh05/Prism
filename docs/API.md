@@ -168,11 +168,18 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 
 | HTTP status | Code | Condition |
 | --- | --- | --- |
+| `400` | `INVALID_HOST` | The request Host does not match the configured API listener. |
 | `400` | `INVALID_JSON` | The request body cannot be decoded as JSON. |
-| `422` | `INVALID_INPUT` | A required field is absent, has the wrong type or contains blank request text. |
+| `403` | `ORIGIN_FORBIDDEN` | A mutation supplies an Origin other than the configured dashboard origin. |
+| `404` | `RECORD_NOT_FOUND` | The requested API resource or saved record is not found. |
+| `405` | `METHOD_NOT_ALLOWED` | The route does not accept the supplied HTTP method. |
+| `422` | `INVALID_INPUT` | A required field is absent, has the wrong type, contains blank request text, or includes an unknown mutation field. |
 | `422` | `UNKNOWN_MODEL` | A string model ID is outside the v1 set. |
 | `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load. |
 | `500` | `PREDICTION_FAILED` | A ready model failed while processing otherwise valid input. |
+| `500` | `INTERNAL_ERROR` | An unexpected application failure occurred; response and operational log omit request data and exception details. |
+
+Other Starlette HTTP exceptions retain their status and use the generic `HTTP_ERROR` code. Host and Origin guards run before request decoding and use the same envelope. Every response under `/api/v1/` carries `Cache-Control: no-store`.
 
 Unavailable entries remain part of a successful `200` discovery response.
 

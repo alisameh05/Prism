@@ -87,7 +87,7 @@ class TestApiBoundary(unittest.TestCase):
         with make_client() as client:
             response = client.get("/api/v1/not-installed-yet")
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["error"]["code"], "NOT_FOUND")
+        self.assertEqual(response.json()["error"]["code"], "RECORD_NOT_FOUND")
         self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_http_errors_keep_the_v1_error_envelope(self):
@@ -177,7 +177,7 @@ class TestApiBoundary(unittest.TestCase):
                 )
                 invalid = client.post(
                     "/api/v1/test-mutation",
-                    json={"unexpected_field": " ".join(markers[1:])},
+                    json={"csv_contents": markers[1], "local_path": markers[2]},
                 )
         finally:
             logger.removeHandler(handler)
@@ -191,6 +191,7 @@ class TestApiBoundary(unittest.TestCase):
         self.assertEqual(invalid.headers["cache-control"], "no-store")
         logs = "\n".join(captured)
         self.assertTrue(all(marker not in logs for marker in markers))
+        self.assertIn("Invalid API request", logs)
 
 
     def test_unexpected_exception_is_safe_in_response_and_operational_logs(self):
