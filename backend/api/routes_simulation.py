@@ -20,6 +20,7 @@ from backend.services.simulation import SimulationCoordinator
 from backend.storage import (
     OperationConflict,
     StorageError,
+    control_simulation,
     get_simulation_snapshot,
     resolve_simulation_start,
 )
@@ -71,6 +72,14 @@ class SimulationStartRequest(BaseModel):
         return float(value)
 
 
+class SimulationControlRequest(BaseModel):
+    """Strict input contract for controlling an admitted simulation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["pause", "resume", "stop"]
+
+
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -80,6 +89,7 @@ def _conflict(exc: OperationConflict) -> JSONResponse:
         "OPERATION_KEY_CONFLICT": "The operation key is already bound to another start.",
         "OPERATION_IN_PROGRESS": "The start operation is already in progress.",
         "RUN_ALREADY_ACTIVE": "A simulation is already active.",
+        "INVALID_RUN_TRANSITION": "The requested control is not valid for the current run state.",
     }
     return api_error(409, exc.code, messages[exc.code])
 
@@ -154,4 +164,30 @@ async def read_simulation(run_id: str, request: Request) -> JSONResponse:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     if snapshot is None:
         return api_error(404, "RECORD_NOT_FOUND", "The requested simulation was not found.")
+    return JSONResponse(status_code=200, content=snapshot)
+
+
+@router.patch("/{run_id}")
+async def control_simulation_run(
+    run_id: str,
+    body: SimulationControlRequest,
+    request: Request,
+) -> JSONResponse:
+    registry: ModelRegistry = request.app.state.registry
+    coordinator: SimulationCoordinator = request.app.state.simulation_coordinator
+    try:
+        snapshot = await run_in_threadpool(
+            control_simulation,
+            registry.db_path,
+            run_id,
+            body.action,
+            updated_at=_timestamp(),
+        )
+    except OperationConflict as exc:
+        return _conflict(exc)
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
+    if snapshot is None:
+        return api_error(404, "RECORD_NOT_FOUND", "The requested simulation was not found.")
+    coordinator.notify_control(run_id)
     return JSONResponse(status_code=200, content=snapshot)

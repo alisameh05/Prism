@@ -407,6 +407,296 @@ class TestSimulationApi(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"], "RECORD_NOT_FOUND")
 
+    def control(self, run_id, action, **extra):
+        return self.client.patch(
+            f"/api/v1/runs/simulation/{run_id}",
+            json={"action": action, **extra},
+        )
+
+    def test_pause_settles_in_flight_item_and_resume_continues_same_run(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        entered = Event()
+        release = Event()
+        starts = []
+
+        def held_inference(model, request_text):
+            starts.append(request_text)
+            if len(starts) == 1:
+                entered.set()
+                release.wait(timeout=3)
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=held_inference):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
+            self.assertEqual(started.status_code, 201, started.text)
+            run_id = started.json()["run_id"]
+            self.assertTrue(entered.wait(timeout=2))
+
+            paused = self.control(run_id, "pause")
+            self.assertEqual(paused.status_code, 200, paused.text)
+            self.assertEqual(paused.json()["state"], "pausing")
+            self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json()["state"], "pausing")
+            self.assertEqual(self.control(run_id, "resume").status_code, 409)
+
+            release.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                paused = self.client.get(f"/api/v1/runs/simulation/{run_id}")
+                if paused.json()["state"] == "paused":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(paused.json()["state"], "paused")
+            self.assertEqual(paused.json()["saved_count"], 1)
+            self.assertEqual(len(starts), 1)
+
+            resumed = self.control(run_id, "resume")
+            self.assertEqual(resumed.status_code, 200, resumed.text)
+            self.assertEqual(resumed.json()["state"], "running")
+            settled = self.wait_for_terminal(run_id)
+
+        self.assertEqual(settled["state"], "completed")
+        self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(len(starts), 2)
+
+    def test_stop_settles_in_flight_item_and_terminal_controls_conflict(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        entered = Event()
+        release = Event()
+
+        def held_inference(model, request_text):
+            entered.set()
+            release.wait(timeout=3)
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=held_inference):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
+            run_id = started.json()["run_id"]
+            self.assertTrue(entered.wait(timeout=2))
+            stopping = self.control(run_id, "stop")
+            self.assertEqual(stopping.status_code, 200, stopping.text)
+            self.assertEqual(stopping.json()["state"], "stopping")
+            release.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                stopped = self.client.get(f"/api/v1/runs/simulation/{run_id}")
+                if stopped.json()["state"] == "stopped":
+                    break
+                time.sleep(0.01)
+
+        self.assertEqual(stopped.json()["state"], "stopped")
+        self.assertEqual(stopped.json()["saved_count"], 1)
+        self.assertEqual(self.control(run_id, "resume").status_code, 409)
+        self.assertEqual(self.control(run_id, "stop").json()["error"]["code"], "INVALID_RUN_TRANSITION")
+
+    def test_stop_from_paused_run_is_terminal_without_another_dispatch(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        now = [0.0]
+        coordinator = self.app.state.simulation_coordinator
+        coordinator.clock = lambda: now[0]
+        starts = []
+        first_started = Event()
+
+        def track_inference(model, request_text):
+            starts.append(request_text)
+            first_started.set()
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=track_inference):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=0.5))
+            run_id = started.json()["run_id"]
+            self.assertTrue(first_started.wait(timeout=2))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                snapshot = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+                if snapshot["saved_count"] == 1 and snapshot["state"] == "running":
+                    break
+                time.sleep(0.005)
+            self.assertEqual(self.control(run_id, "pause").json()["state"], "paused")
+            stopped = self.control(run_id, "stop")
+            self.assertEqual(stopped.status_code, 200, stopped.text)
+            self.assertEqual(stopped.json()["state"], "stopped")
+
+        self.assertEqual(len(starts), 1)
+
+    def test_control_validation_unknown_run_and_final_item_pause(self):
+        self.assertEqual(self.client.patch(
+            "/api/v1/runs/simulation/no-such-run", json={"action": "pause"}
+        ).json()["error"]["code"], "RECORD_NOT_FOUND")
+        for body in (
+            {"action": "pause", "requests_per_second": 2},
+            {"action": "teleport"},
+            {"action": "pause", "extra": True},
+            {},
+        ):
+            response = self.client.patch("/api/v1/runs/simulation/no-such-run", json=body)
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertEqual(response.json()["error"]["code"], "INVALID_INPUT")
+
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        entered_last = Event()
+        release_last = Event()
+        starts = []
+
+        def hold_last(model, request_text):
+            starts.append(request_text)
+            if len(starts) == 2:
+                entered_last.set()
+                release_last.wait(timeout=3)
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=hold_last):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
+            run_id = started.json()["run_id"]
+            self.assertTrue(entered_last.wait(timeout=2))
+            paused = self.control(run_id, "pause")
+            self.assertEqual(paused.status_code, 200, paused.text)
+            release_last.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                snapshot = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+                if snapshot["state"] == "paused":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(snapshot["state"], "paused")
+            self.assertEqual(snapshot["saved_count"], 2)
+            self.assertEqual(self.control(run_id, "resume").status_code, 200)
+            settled = self.wait_for_terminal(run_id)
+
+        self.assertEqual(settled["state"], "completed")
+        self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(len(starts), 2)
+
+    def test_pause_without_in_flight_work_wakes_scheduler_wait_and_uses_same_run_on_resume(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        now = [0.0]
+        coordinator = self.app.state.simulation_coordinator
+        coordinator.clock = lambda: now[0]
+        starts = []
+        first_started = Event()
+        second_started = Event()
+
+        def track_inference(model, request_text):
+            starts.append(request_text)
+            if len(starts) == 1:
+                first_started.set()
+            if len(starts) == 2:
+                second_started.set()
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=track_inference):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=0.5))
+            run_id = started.json()["run_id"]
+            self.assertTrue(first_started.wait(timeout=2))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                status = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+                if status["saved_count"] == 1 and status["state"] == "running":
+                    break
+                time.sleep(0.005)
+
+            paused = self.control(run_id, "pause")
+            self.assertEqual(paused.status_code, 200, paused.text)
+            self.assertEqual(paused.json()["state"], "paused")
+            self.assertEqual(len(starts), 1)
+            self.assertEqual(paused.headers["cache-control"], "no-store")
+
+            resumed = self.control(run_id, "resume")
+            self.assertEqual(resumed.status_code, 200, resumed.text)
+            now[0] += 2.0
+            coordinator.notify_control(run_id)
+            self.assertTrue(second_started.wait(timeout=2))
+            settled = self.wait_for_terminal(run_id)
+
+        self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(len(starts), 2)
+
+    def test_overlapping_controls_are_serialized_by_committed_state(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        entered = Event()
+        release = Event()
+        gate = Barrier(3)
+
+        def held_inference(model, request_text):
+            entered.set()
+            release.wait(timeout=3)
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=held_inference):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
+            run_id = started.json()["run_id"]
+            self.assertTrue(entered.wait(timeout=2))
+
+            def send(action):
+                gate.wait(timeout=2)
+                return self.control(run_id, action)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pause = pool.submit(send, "pause")
+                stop = pool.submit(send, "stop")
+                gate.wait(timeout=2)
+                responses = (pause.result(timeout=3), stop.result(timeout=3))
+            release.set()
+
+        accepted = [response for response in responses if response.status_code == 200]
+        rejected = [response for response in responses if response.status_code == 409]
+        self.assertEqual((len(accepted), len(rejected)), (1, 1))
+        self.assertEqual(rejected[0].json()["error"]["code"], "INVALID_RUN_TRANSITION")
+        expected_state = "stopped" if accepted[0].json()["state"] == "stopping" else "paused"
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            terminal = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+            if terminal["state"] == expected_state:
+                break
+            time.sleep(0.01)
+        self.assertEqual(terminal["state"], expected_state)
+
+    def test_control_preserves_origin_json_and_wrong_mode_guards(self):
+        start = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
+        run_id = start.json()["run_id"]
+        rejected = self.client.patch(
+            f"/api/v1/runs/simulation/{run_id}",
+            json={"action": "pause"},
+            headers={"origin": "https://evil.example"},
+        )
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(rejected.json()["error"]["code"], "ORIGIN_FORBIDDEN")
+        self.assertEqual(rejected.headers["cache-control"], "no-store")
+
+        malformed = self.client.patch(
+            f"/api/v1/runs/simulation/{run_id}",
+            content="{",
+            headers={"content-type": "application/json"},
+        )
+        self.assertEqual(malformed.status_code, 400)
+        self.assertEqual(malformed.json()["error"]["code"], "INVALID_JSON")
+        self.assertEqual(malformed.headers["cache-control"], "no-store")
+
+        with connect_database(self.root / "prism.sqlite3") as connection:
+            now = "2026-11-29T00:00:00Z"
+            connection.execute(
+                "INSERT INTO runs (run_id, mode, input_source, model_id, model_revision, provider, bundle_id, "
+                "state, created_at, updated_at) VALUES ('bulk-control-fixture', 'bulk', 'staging', "
+                "'logistic_regression', 'lr-fixture-1', 'trained', 'bundle-fixture-1', 'completed', ?, ?)",
+                (now, now),
+            )
+        wrong_mode = self.client.patch(
+            "/api/v1/runs/simulation/bulk-control-fixture", json={"action": "stop"}
+        )
+        self.assertEqual(wrong_mode.status_code, 404)
+        self.assertEqual(wrong_mode.json()["error"]["code"], "RECORD_NOT_FOUND")
+
     def test_mutation_origin_guard_and_status_response_do_not_expose_sample_text(self):
         rejected = self.client.post(
             "/api/v1/runs/simulation",
