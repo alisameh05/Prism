@@ -62,9 +62,15 @@ CREATE TABLE IF NOT EXISTS requests (
     request_text TEXT NOT NULL,
     parsed_metadata TEXT,
     reference_label TEXT,
-    run_id TEXT REFERENCES runs(run_id) ON DELETE SET NULL,
+    run_id TEXT REFERENCES runs(run_id) ON DELETE RESTRICT,
     UNIQUE (request_id, run_id)
 );
+
+CREATE TRIGGER IF NOT EXISTS requests_are_immutable
+BEFORE UPDATE ON requests
+BEGIN
+    SELECT RAISE(ABORT, 'saved request records are immutable');
+END;
 
 CREATE TABLE IF NOT EXISTS alerts (
     alert_id TEXT PRIMARY KEY,
@@ -80,7 +86,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     run_id TEXT,
     FOREIGN KEY (request_id) REFERENCES requests(request_id) ON DELETE CASCADE,
     FOREIGN KEY (request_id, run_id) REFERENCES requests(request_id, run_id) ON DELETE CASCADE,
-    FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE SET NULL
+    FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE RESTRICT
 );
 
 CREATE TRIGGER IF NOT EXISTS alerts_match_malicious_request_insert
@@ -129,11 +135,45 @@ CREATE TABLE IF NOT EXISTS operation_keys (
     )),
     request_id TEXT REFERENCES requests(request_id) ON DELETE SET NULL,
     alert_id TEXT REFERENCES alerts(alert_id) ON DELETE SET NULL,
-    run_id TEXT REFERENCES runs(run_id) ON DELETE SET NULL,
+    run_id TEXT REFERENCES runs(run_id) ON DELETE RESTRICT,
     receipt_data TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TRIGGER IF NOT EXISTS operation_keys_match_result_insert
+BEFORE INSERT ON operation_keys
+BEGIN
+    SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id AND request.run_id IS NEW.run_id
+    ) THEN RAISE(ABORT, 'operation request must match its run') END;
+    SELECT CASE WHEN NEW.alert_id IS NOT NULL AND (
+        NEW.request_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM alerts AS alert
+            WHERE alert.alert_id = NEW.alert_id
+              AND alert.request_id = NEW.request_id
+              AND alert.run_id IS NEW.run_id
+        )
+    ) THEN RAISE(ABORT, 'operation alert must match its request and run') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS operation_keys_match_result_update
+BEFORE UPDATE OF request_id, alert_id, run_id ON operation_keys
+BEGIN
+    SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM requests AS request
+        WHERE request.request_id = NEW.request_id AND request.run_id IS NEW.run_id
+    ) THEN RAISE(ABORT, 'operation request must match its run') END;
+    SELECT CASE WHEN NEW.alert_id IS NOT NULL AND (
+        NEW.request_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM alerts AS alert
+            WHERE alert.alert_id = NEW.alert_id
+              AND alert.request_id = NEW.request_id
+              AND alert.run_id IS NEW.run_id
+        )
+    ) THEN RAISE(ABORT, 'operation alert must match its request and run') END;
+END;
 
 CREATE TABLE IF NOT EXISTS bulk_staging (
     staging_id TEXT PRIMARY KEY,
