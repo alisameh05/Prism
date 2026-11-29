@@ -58,9 +58,10 @@ curl.exe -i http://127.0.0.1:8000/api/v1/readiness
 
 ## Enable development mocks
 
-Set the switch before starting the API in PowerShell.
+In a dedicated PowerShell terminal, set the switch and use a separate development database.
 
 ```powershell
+$env:PRISM_DB_PATH = Join-Path ([System.IO.Path]::GetTempPath()) "prism-dev-$([guid]::NewGuid()).sqlite3"
 $env:PRISM_ALLOW_MOCKS = 'true'
 python -m backend
 ```
@@ -69,7 +70,7 @@ In another terminal, run the discovery and readiness commands above. Each unavai
 
 The shared inference service uses the same deterministic binary fixture for each mock model. It returns `normal` or `malicious` with a fixed confidence for that outcome and records the selected mock revision and source. The scores are synthetic. Use `ModelRegistry.trained_model_versions()` for trained demo and benchmark revision checks. It lists only ready trained revisions.
 
-To disable mocks, stop the API, run `Remove-Item Env:PRISM_ALLOW_MOCKS` in the startup terminal, and restart it.
+To disable mocks, stop the API, run `Remove-Item Env:PRISM_ALLOW_MOCKS` in the startup terminal, and restart it. Close the dedicated terminal when you finish using the development settings.
 
 ## Restart to reload
 

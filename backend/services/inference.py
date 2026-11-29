@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from hashlib import sha256
 import logging
 import time
 from typing import Any, Callable, Literal
 
+from backend.services.development_mock import predict_mock
 from backend.services.registry import ModelEntry
 
 logger = logging.getLogger("prism.inference")
@@ -47,13 +47,6 @@ class InferenceResult:
         }
 
 
-def _predict_mock(request_text: str) -> tuple[int, float]:
-    """Produce a repeatable fixture outcome from inert request text."""
-    digest = sha256(request_text.encode("utf-8", errors="surrogatepass")).digest()
-    class_index = digest[0] % 2
-    return class_index, (0.88, 0.91)[class_index]
-
-
 def run_inference(
     entry: ModelEntry,
     request_text: str,
@@ -74,7 +67,7 @@ def run_inference(
         raise ModelUnavailableError("Selected model is currently unavailable.")
 
     if entry.source == "mock":
-        predict = _predict_mock
+        predict = predict_mock
     else:
         preprocessor, handle = entry.preprocessor, entry.handle
         if preprocessor is None or handle is None:

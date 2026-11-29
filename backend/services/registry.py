@@ -8,19 +8,11 @@ import sqlite3
 from typing import Any, Literal, Mapping
 
 from backend.config import Settings
+from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
 from backend.storage import SCHEMA_VERSION
 from core.bundle_loader import ModelHandle, load_bundle
-from core.contracts import MODEL_IDS, ClassDefinition, LabelMap
+from core.contracts import MODEL_IDS, LabelMap
 from core.features import Preprocessor
-
-
-_MOCK_LABEL_MAP = LabelMap(
-    label_schema_version=1,
-    classes=(
-        ClassDefinition(0, "normal", "Normal", ("Normal",)),
-        ClassDefinition(1, "malicious", "Malicious", ("Malicious",)),
-    ),
-)
 
 
 @dataclass(frozen=True)
@@ -189,10 +181,10 @@ def build_registry(settings: Settings) -> ModelRegistry:
             entries[model_id] = ModelEntry(
                 model_id=model_id,
                 status="ready",
-                model_version=f"mock-{model_id}-v1",
+                model_version=f"mock-{model_id}-{MOCK_FIXTURE_VERSION}",
                 source="mock",
                 reason=None,
-                label_map=_MOCK_LABEL_MAP,
+                label_map=MOCK_LABEL_MAP,
             )
             continue
         reason = (
