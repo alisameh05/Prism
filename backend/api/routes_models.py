@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
-from typing import Any
+import re
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, field_validator
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, model_validator, field_validator
 from pydantic_core import PydanticCustomError
 
 from backend.errors import api_error
 from backend.services.inference import ModelUnavailableError, PredictionFailedError, run_inference
 from backend.services.registry import ModelRegistry
-from backend.storage import PredictionSaveError, save_prediction
+from backend.storage import (
+    OperationConflict,
+    PredictionSaveError,
+    StorageError,
+    get_operation,
+    mark_operation_uncommitted,
+    resolve_prediction_operation,
+    reserve_operation,
+    save_prediction,
+    save_tracked_prediction,
+)
 from core.contracts import MODEL_IDS
 from core.request_parser import parse_http_request
 
@@ -31,6 +44,22 @@ class PredictionRequest(BaseModel):
 
     model_id: str
     request_text: str
+    operation_key: str | None = None
+    expected_model_version: str | None = None
+    expected_source: Literal["trained", "mock"] | None = None
+
+    @model_validator(mode="after")
+    def require_complete_tracking_fields(self) -> "PredictionRequest":
+        tracking_values = (self.operation_key, self.expected_model_version, self.expected_source)
+        if any(value is not None for value in tracking_values) and not all(
+            value is not None for value in tracking_values
+        ):
+            raise ValueError("tracked prediction fields must be supplied together")
+        if self.operation_key is not None and not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", self.operation_key):
+            raise ValueError("operation_key must contain 8 to 128 ASCII letters, digits, underscores, or hyphens")
+        if self.expected_model_version is not None and not self.expected_model_version.strip():
+            raise ValueError("expected_model_version must be nonblank")
+        return self
 
     @field_validator("model_id")
     @classmethod
@@ -61,6 +90,14 @@ def _get_registry(request: Request) -> ModelRegistry:
     return request.app.state.registry
 
 
+def _operation_conflict_response(exc: OperationConflict) -> JSONResponse:
+    messages = {
+        "OPERATION_KEY_CONFLICT": "The operation key is already bound to another prediction.",
+        "OPERATION_IN_PROGRESS": "The prediction operation is still active.",
+    }
+    return api_error(409, exc.code, messages[exc.code])
+
+
 @router.get("/models")
 async def list_models(request: Request) -> dict[str, object]:
     registry = _get_registry(request)
@@ -79,15 +116,66 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
     if body.model_id not in MODEL_IDS:
         return api_error(422, "UNKNOWN_MODEL", "The selected model is not supported.")
 
+    tracked = body.operation_key is not None
+    input_identity = hashlib.sha256(
+        json.dumps([body.model_id, body.request_text], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if tracked:
+        try:
+            replay = resolve_prediction_operation(
+                registry.db_path, operation_key=body.operation_key, input_identity=input_identity,
+                model_id=body.model_id, model_revision=body.expected_model_version,
+                provider=body.expected_source,
+            )
+        except OperationConflict as exc:
+            return _operation_conflict_response(exc)
+        except StorageError:
+            return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
+        if replay is not None:
+            return JSONResponse(status_code=200, content=replay)
+
     try:
         entry = registry.get_model(body.model_id)
-        result = run_inference(entry, body.request_text)
+        if entry.status != "ready" or entry.model_version is None or entry.source is None:
+            raise ModelUnavailableError("Selected model is currently unavailable.")
+        if tracked and (entry.model_version != body.expected_model_version or entry.source != body.expected_source):
+            return api_error(409, "MODEL_REVISION_MISMATCH", "The selected model revision or provider has changed.")
+        if tracked:
+            reserved = reserve_operation(
+                registry.db_path, operation_key=body.operation_key, input_identity=input_identity,
+                model_id=body.model_id, model_revision=body.expected_model_version,
+                provider=body.expected_source,
+                created_at=datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            )
+            if reserved is not None:
+                return JSONResponse(status_code=200, content=reserved)
+        result = await run_in_threadpool(run_inference, entry, body.request_text)
     except ModelUnavailableError:
         return api_error(503, "MODEL_UNAVAILABLE", "The selected model is currently unavailable.")
     except PredictionFailedError:
+        if tracked:
+            try:
+                mark_operation_uncommitted(
+                    registry.db_path, body.operation_key,
+                    datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                )
+            except StorageError:
+                return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
         return api_error(500, "PREDICTION_FAILED", "Prediction failed while evaluating the request.")
+    except OperationConflict as exc:
+        return _operation_conflict_response(exc)
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     except Exception:
         logger.error("Prediction execution failed")
+        if tracked:
+            try:
+                mark_operation_uncommitted(
+                    registry.db_path, body.operation_key,
+                    datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                )
+            except StorageError:
+                return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
         return api_error(500, "INTERNAL_ERROR", "The request could not be completed.")
 
     parsed = parse_http_request(body.request_text)
@@ -100,6 +188,22 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
     }
     analyzed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     try:
+        if tracked:
+            payload = {**result.to_prediction_dict(), "save_receipt": {
+                "save_status": "saved", "request_id": None, "alert_id": None,
+                "operation_key": body.operation_key,
+            }}
+            saved = save_tracked_prediction(
+                registry.db_path, operation_key=body.operation_key, response=payload,
+                analyzed_at=analyzed_at, model_id=result.model_id,
+                model_revision=result.model_version, provider=result.source,
+                classification=result.classification, class_id=result.class_id,
+                class_label=result.class_label, confidence=result.confidence,
+                inference_time_ms=result.inference_time_ms, request_text=body.request_text,
+                parsed_metadata=json.dumps(parsed_metadata, ensure_ascii=False, separators=(",", ":")),
+            )
+            payload["save_receipt"].update({"request_id": saved["request_id"], "alert_id": saved["alert_id"]})
+            return JSONResponse(status_code=200, content=payload)
         saved = save_prediction(
             registry.db_path,
             analyzed_at=analyzed_at,
@@ -128,8 +232,20 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
             "alert_id": None,
             "operation_key": None,
         }
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
 
     return JSONResponse(
         status_code=200,
         content={**result.to_prediction_dict(), "save_receipt": receipt},
     )
+
+
+@router.get("/operations/{operation_key}")
+async def get_operation_state(operation_key: str, request: Request) -> JSONResponse:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", operation_key):
+        return api_error(422, "INVALID_INPUT", "Request input is invalid.")
+    operation = get_operation(_get_registry(request).db_path, operation_key)
+    if operation is None:
+        return api_error(404, "RECORD_NOT_FOUND", "The requested operation was not found.")
+    return JSONResponse(status_code=200, content=operation)

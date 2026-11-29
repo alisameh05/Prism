@@ -79,7 +79,11 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
 
 Pass nonblank `request_text` as classifier input. Trained inference uses the installed label map for `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Trained confidence is the model’s estimated score for the predicted class. Explicit development mocks use deterministic binary fixture classes and synthetic confidence with `source: mock` and a `mock-` revision. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
 
-Manual submissions accept exactly `model_id` and `request_text`. The decoded text must contain a non-whitespace character and encode to at most 65,536 UTF-8 bytes. The parser records request metadata without changing the text passed to inference or storage. Unparseable request lines remain analyzable with method `UNKNOWN` and a null endpoint. A successful inference always returns a save receipt; IDs are populated only after the request and any linked alert commit together. Manual receipts use a null `operation_key` and do not guarantee replay for untracked submissions. A confirmed save rollback returns `save_status: "failed"`; an unconfirmed transaction result returns `"unresolved"`, and both have null IDs.
+Manual submissions require `model_id` and `request_text`; the B3.1 two-field form remains valid. The decoded text must contain a non-whitespace character and encode to at most 65,536 UTF-8 bytes. The parser records request metadata without changing the text passed to inference or storage. Unparseable request lines remain analyzable with method `UNKNOWN` and a null endpoint. A successful inference always returns a save receipt; IDs are populated only after the request and any linked alert commit together. Untracked submissions use a null `operation_key` and do not guarantee replay. Dashboard submissions may add all three fields `operation_key`, `expected_model_version`, and `expected_source`; partial tracking fields are invalid. Keys contain 8–128 ASCII letters, digits, underscores, or hyphens, the expected revision is nonblank, and the source is `trained` or `mock`.
+
+The first tracked submission verifies that the selected runnable entry matches the expected immutable revision and provider, then durably reserves the key before dispatch. A different runnable identity returns `409 MODEL_REVISION_MISMATCH`; an unavailable model returns `503 MODEL_UNAVAILABLE`. Reusing a key with a different prediction kind, model ID, exact decoded request text, expected revision, or provider returns `409 OPERATION_KEY_CONFLICT`. An identical submission while the operation is active returns `409 OPERATION_IN_PROGRESS`. An identical committed replay returns the original prediction and receipt, including the original saved IDs, before consulting current model readiness. A fresh key permits a deliberate new analysis of the same text.
+
+`GET /api/v1/operations/{operation_key}` validates the same key syntax and never dispatches inference. It returns `operation_key`, `kind`, `state`, `retry_eligible`, and `result`. Active operations have a null result and disallow retry. Committed operations include the original prediction and receipt and disallow retry. Interrupted or confirmed uncommitted attempts have a null result and allow a retry with the same binding; the next admission atomically reclaims the key, while an active attempt still blocks dispatch. An absent key returns `404 RECORD_NOT_FOUND`; lookup storage errors return `500 STORAGE_FAILED`. Operation reservation failures are sanitized as `500 STORAGE_FAILED`. Operation lookup and prediction responses inherit the API's `Cache-Control: no-store` boundary.
 
 Request body
 
@@ -220,9 +224,17 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "type": "object",
       "required": ["model_id", "request_text"],
       "additionalProperties": false,
+      "dependentRequired": {
+        "operation_key": ["expected_model_version", "expected_source"],
+        "expected_model_version": ["operation_key", "expected_source"],
+        "expected_source": ["operation_key", "expected_model_version"]
+      },
       "properties": {
         "model_id": { "$ref": "#/$defs/ModelId" },
-        "request_text": { "type": "string", "pattern": "\\S" }
+        "request_text": { "type": "string", "pattern": "\\S" },
+        "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
+        "expected_model_version": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" }
       }
     },
     "Prediction": {
