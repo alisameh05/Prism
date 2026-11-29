@@ -10,6 +10,7 @@ from uuid import uuid4
 
 
 SCHEMA_VERSION = 4
+TERMINAL_SIMULATION_STATES = ("stopped", "completed", "interrupted", "failed")
 
 
 class StorageError(RuntimeError):
@@ -375,6 +376,44 @@ def get_operation(path: Path, operation_key: str) -> dict[str, object] | None:
                 "WHERE operation_key = ?", (operation_key,),
             ).fetchone()
         return _operation_from_row(row)
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise StorageError("Operation lookup failed.") from exc
+
+
+def get_simulation_start_operation(path: Path, operation_key: str) -> dict[str, object] | None:
+    """Read a start operation and its linked simulation without dispatching work."""
+    try:
+        with connect_database(path) as connection:
+            row = connection.execute(
+                "SELECT operation_keys.operation_key, operation_keys.kind, operation_keys.state, "
+                "operation_keys.request_id, operation_keys.alert_id, operation_keys.receipt_data, "
+                "operation_keys.run_id, runs.mode "
+                "FROM operation_keys LEFT JOIN runs ON runs.run_id = operation_keys.run_id "
+                "WHERE operation_keys.operation_key = ?",
+                (operation_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            operation = _operation_from_row(row[:6])
+            if operation is None or row[1] != "run":
+                return operation
+            if row[6] is None and row[2] != "committed":
+                return {**operation, "kind": "simulation_start"}
+            if row[2] == "committed" and (row[6] is None or row[7] is None):
+                raise StorageError("Committed simulation could not be loaded.")
+            if row[7] != "simulation":
+                return operation
+            snapshot = _simulation_snapshot(connection, row[6]) if row[6] is not None else None
+            if snapshot is None:
+                raise StorageError("Committed simulation could not be loaded.")
+            return {
+                **operation,
+                "kind": "simulation_start",
+                "retry_eligible": False,
+                "result": snapshot if row[2] == "committed" else None,
+            }
+    except StorageError:
+        raise
     except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Operation lookup failed.") from exc
 
@@ -779,7 +818,7 @@ def initialize_database(path: Path) -> None:
         raise StorageError("Database initialization failed.") from exc
 
 
-_TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
+_TERMINAL_RUN_STATES = TERMINAL_SIMULATION_STATES
 
 
 def _simulation_snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] | None:
@@ -839,7 +878,8 @@ def _resolve_simulation_key(
 ) -> dict[str, object] | None:
     row = connection.execute(
         "SELECT kind, input_identity, expected_model_id, expected_model_revision, expected_provider, "
-        "state, run_id FROM operation_keys WHERE operation_key = ?",
+        "state, run_id, receipt_data, request_id, alert_id "
+        "FROM operation_keys WHERE operation_key = ?",
         (operation_key,),
     ).fetchone()
     if row is None:
@@ -851,6 +891,10 @@ def _resolve_simulation_key(
         if snapshot is not None:
             return snapshot
         raise StorageError("Committed simulation could not be loaded.")
+    if row[5] == "committed":
+        raise StorageError("Committed simulation could not be loaded.")
+    if row[5] in ("interrupted", "uncommitted") and row[6:] == (None, None, None, None):
+        return None
     raise OperationConflict("OPERATION_IN_PROGRESS")
 
 
@@ -890,6 +934,22 @@ def get_simulation_snapshot(path: Path, run_id: str) -> dict[str, object] | None
         raise StorageError("Simulation status lookup failed.") from exc
 
 
+def get_current_simulation_snapshot(path: Path) -> dict[str, object] | None:
+    """Return the active simulation, or the newest simulation when all are terminal."""
+    placeholders = ",".join("?" for _ in _TERMINAL_RUN_STATES)
+    try:
+        with connect_database(path) as connection:
+            row = connection.execute(
+                "SELECT run_id FROM runs WHERE mode = 'simulation' "
+                f"ORDER BY CASE WHEN state NOT IN ({placeholders}) THEN 0 ELSE 1 END, "
+                "created_at DESC, run_id ASC LIMIT 1",
+                _TERMINAL_RUN_STATES,
+            ).fetchone()
+            return _simulation_snapshot(connection, row[0]) if row is not None else None
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise StorageError("Current simulation lookup failed.") from exc
+
+
 def admit_simulation(
     path: Path,
     *,
@@ -927,17 +987,28 @@ def admit_simulation(
                 (run_id, sample_pack_id, model_id, model_revision, provider, bundle_id,
                  created_at, created_at, requests_per_second, dataset_revision, split, split_id, sample_count),
             )
-            connection.execute(
-                "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
-                "expected_model_revision, expected_provider, state, run_id, receipt_data, created_at, updated_at) "
-                "VALUES (?, 'run', ?, ?, ?, ?, 'committed', ?, NULL, ?, ?)",
-                (operation_key, input_identity, model_id, model_revision, provider, run_id, created_at, created_at),
-            )
             snapshot = _simulation_snapshot(connection, run_id)
-            connection.execute(
-                "UPDATE operation_keys SET receipt_data = ? WHERE operation_key = ?",
-                (json.dumps(snapshot, separators=(",", ":")), operation_key),
-            )
+            receipt_data = json.dumps(snapshot, separators=(",", ":"))
+            existing = connection.execute(
+                "SELECT 1 FROM operation_keys WHERE operation_key = ?", (operation_key,)
+            ).fetchone()
+            if existing is None:
+                connection.execute(
+                    "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
+                    "expected_model_revision, expected_provider, state, run_id, receipt_data, created_at, updated_at) "
+                    "VALUES (?, 'run', ?, ?, ?, ?, 'committed', ?, ?, ?, ?)",
+                    (operation_key, input_identity, model_id, model_revision, provider, run_id,
+                     receipt_data, created_at, created_at),
+                )
+            else:
+                updated = connection.execute(
+                    "UPDATE operation_keys SET state = 'committed', run_id = ?, receipt_data = ?, updated_at = ? "
+                    "WHERE operation_key = ? AND kind = 'run' AND state IN ('interrupted', 'uncommitted') "
+                    "AND run_id IS NULL AND request_id IS NULL AND alert_id IS NULL AND receipt_data IS NULL",
+                    (run_id, receipt_data, created_at, operation_key),
+                )
+                if updated.rowcount != 1:
+                    raise OperationConflict("OPERATION_IN_PROGRESS")
             return snapshot, True  # type: ignore[return-value]
     except OperationConflict:
         raise

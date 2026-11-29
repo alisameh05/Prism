@@ -20,6 +20,7 @@ from backend.services.simulation import SimulationCoordinator
 from backend.storage import (
     OperationConflict,
     StorageError,
+    get_current_simulation_snapshot,
     get_simulation_snapshot,
     resolve_simulation_start,
 )
@@ -142,6 +143,16 @@ async def start_simulation(body: SimulationStartRequest, request: Request) -> JS
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     if admitted:
         return JSONResponse(status_code=201, content=snapshot)
+    return JSONResponse(status_code=200, content=snapshot)
+
+
+@router.get("/current")
+async def read_current_simulation(request: Request) -> JSONResponse:
+    registry: ModelRegistry = request.app.state.registry
+    try:
+        snapshot = await run_in_threadpool(get_current_simulation_snapshot, registry.db_path)
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     return JSONResponse(status_code=200, content=snapshot)
 
 

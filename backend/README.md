@@ -54,7 +54,7 @@ curl.exe -i http://127.0.0.1:8000/api/v1/readiness
 ```
 
 - `GET /api/v1/models` returns `200` with `logistic_regression`, `decision_tree`, and `ann` in order. Valid models report `"status": "ready"`, their `model_version`, and `"source": "trained"`; unavailable models report `"model_version": null` and `"source": null`.
-- `GET /api/v1/readiness` returns `200` with independent `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation` (`null` until B4) states.
+- `GET /api/v1/readiness` returns `200` with independent `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation` states. `active_simulation` contains the common snapshot for a nonterminal run or `null`; an unreadable active-run lookup marks storage unavailable while retaining other readiness components.
 - The sample pack is read from `PRISM_SAMPLES_DIR/sample-pack.json`. Its version 1 JSON shape, 65,536-byte UTF-8 per-sample ceiling, and held-out provenance checks are defined in [API.md](../docs/API.md#d2-sample-pack-readiness-b25). Pack readiness is checked at startup and rechecked on every `GET /api/v1/readiness` call (and on simulation start) so restoring or replacing the file takes effect without restarting.
 
 ## Enable development mocks
