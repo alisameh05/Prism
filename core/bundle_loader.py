@@ -8,7 +8,7 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping, Protocol, TypeVar
 import zipfile
 
 import numpy as np
@@ -29,11 +29,33 @@ from core.contracts import (
     require_supported_version,
 )
 from core.features import Preprocessor
+from core.models.decision_tree import (
+    DecisionTreeParams,
+    predict_one as predict_decision_tree_one,
+    validate_decision_tree_arrays,
+)
 from core.models.logistic_regression import (
     LogisticRegressionParams,
     predict_one as predict_logistic_regression_one,
     validate_logistic_regression_arrays,
 )
+
+_ParamsT = TypeVar("_ParamsT")
+
+
+class ModelHandle(Protocol):
+    """Protocol implemented by validated runtime model inference handles."""
+
+    @property
+    def model_id(self) -> str: ...
+
+    @property
+    def model_version(self) -> str: ...
+
+    @property
+    def source(self) -> Literal["trained", "mock"]: ...
+
+    def predict(self, features: np.ndarray) -> tuple[int, float]: ...
 
 
 @dataclass(frozen=True)
@@ -52,6 +74,21 @@ class LoadedLogisticRegressionHandle:
 
 
 @dataclass(frozen=True)
+class LoadedDecisionTreeHandle:
+    """Validated Decision Tree model handle ready for inference."""
+
+    model_id: Literal["decision_tree"]
+    model_version: str
+    source: Literal["trained"]
+    params: DecisionTreeParams
+
+    def predict(self, features: np.ndarray) -> tuple[int, float]:
+        """Run the Decision Tree forward pass on one standardized feature vector."""
+
+        return predict_decision_tree_one(features, self.params)
+
+
+@dataclass(frozen=True)
 class LoadedModelOutcome:
     """Per-model outcome from loading bundle v1."""
 
@@ -61,7 +98,7 @@ class LoadedModelOutcome:
     source: Literal["trained", "mock"] | None
     reason_code: str | None
     reason_message: str | None
-    handle: LoadedLogisticRegressionHandle | None = None
+    handle: ModelHandle | None = None
 
 
 @dataclass(frozen=True)
@@ -257,25 +294,27 @@ def _decode_json_object(raw_bytes: bytes, *, invalid_message: str) -> Any:
         raise ArtifactValidationError("SHARED_ARTIFACT_INVALID", invalid_message) from exc
 
 
-def _load_logistic_regression(
+def _load_npz_model(
     bundle_root: Path,
-    entry: ModelComponentRef | ArtifactValidationError | None,
     *,
-    feature_count: int,
-    class_count: int,
+    model_id: str,
+    display_name: str,
+    entry: ModelComponentRef | ArtifactValidationError | None,
+    validator: Callable[[Mapping[str, np.ndarray]], _ParamsT],
+    handle_factory: Callable[[str, _ParamsT], ModelHandle],
 ) -> LoadedModelOutcome:
     if entry is None:
         return LoadedModelOutcome(
-            model_id="logistic_regression",
+            model_id=model_id,
             status="unavailable",
             model_version=None,
             source=None,
             reason_code="MODEL_ARTIFACT_MISSING",
-            reason_message="Logistic Regression is not configured in the installed bundle.",
+            reason_message=f"{display_name} is not configured in the installed bundle.",
         )
     if isinstance(entry, ArtifactValidationError):
         return LoadedModelOutcome(
-            model_id="logistic_regression",
+            model_id=model_id,
             status="unavailable",
             model_version=None,
             source=None,
@@ -295,7 +334,7 @@ def _load_logistic_regression(
             if not isinstance(archive, NpzFile):
                 raise ArtifactValidationError(
                     "MODEL_ARTIFACT_INVALID",
-                    "Logistic Regression artifact must be a NumPy .npz archive.",
+                    f"{display_name} artifact must be a NumPy .npz archive.",
                 )
             arrays = {name: archive[name] for name in archive.files}
         except ArtifactValidationError:
@@ -303,16 +342,16 @@ def _load_logistic_regression(
         except (OSError, ValueError, TypeError, zipfile.BadZipFile, EOFError, KeyError) as exc:
             raise ArtifactValidationError(
                 "MODEL_ARTIFACT_INVALID",
-                "Logistic Regression parameter archive is unreadable or invalid.",
+                f"{display_name} parameter archive is unreadable or invalid.",
             ) from exc
         finally:
             if hasattr(archive, "close"):
                 archive.close()
 
-        params = validate_logistic_regression_arrays(arrays, feature_count=feature_count, class_count=class_count)
+        params = validator(arrays)
     except ArtifactValidationError as exc:
         return LoadedModelOutcome(
-            model_id="logistic_regression",
+            model_id=model_id,
             status="unavailable",
             model_version=None,
             source=None,
@@ -321,18 +360,13 @@ def _load_logistic_regression(
         )
 
     return LoadedModelOutcome(
-        model_id="logistic_regression",
+        model_id=model_id,
         status="ready",
         model_version=entry.model_version,
         source="trained",
         reason_code=None,
         reason_message=None,
-        handle=LoadedLogisticRegressionHandle(
-            model_id="logistic_regression",
-            model_version=entry.model_version,
-            source="trained",
-            params=params,
-        ),
+        handle=handle_factory(entry.model_version, params),
     )
 
 
@@ -397,19 +431,39 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
     feature_count = len(preprocessor.feature_names)
     class_count = len(label_map.classes)
     outcomes = {
-        "logistic_regression": _load_logistic_regression(
+        "logistic_regression": _load_npz_model(
             bundle_root,
-            manifest.models.get("logistic_regression"),
-            feature_count=feature_count,
-            class_count=class_count,
+            model_id="logistic_regression",
+            display_name="Logistic Regression",
+            entry=manifest.models.get("logistic_regression"),
+            validator=lambda arrays: validate_logistic_regression_arrays(
+                arrays,
+                feature_count=feature_count,
+                class_count=class_count,
+            ),
+            handle_factory=lambda version, params: LoadedLogisticRegressionHandle(
+                model_id="logistic_regression",
+                model_version=version,
+                source="trained",
+                params=params,
+            ),
         ),
-        "decision_tree": LoadedModelOutcome(
+        "decision_tree": _load_npz_model(
+            bundle_root,
             model_id="decision_tree",
-            status="unavailable",
-            model_version=None,
-            source=None,
-            reason_code="MODEL_NOT_SUPPORTED",
-            reason_message="Decision Tree inference is not enabled in this build.",
+            display_name="Decision Tree",
+            entry=manifest.models.get("decision_tree"),
+            validator=lambda arrays: validate_decision_tree_arrays(
+                arrays,
+                feature_count=feature_count,
+                class_count=class_count,
+            ),
+            handle_factory=lambda version, params: LoadedDecisionTreeHandle(
+                model_id="decision_tree",
+                model_version=version,
+                source="trained",
+                params=params,
+            ),
         ),
         "ann": LoadedModelOutcome(
             model_id="ann",

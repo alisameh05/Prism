@@ -33,10 +33,11 @@ The default listener is `http://127.0.0.1:8000`. Set these variables before star
 
 Place a bundle directory at `artifacts/bundle_v1` (or point `PRISM_BUNDLE_DIR` to your fixture directory) containing:
 
-- `manifest.json` (`bundle_schema_version: 1`, `feature_schema_version: 1`, `label_schema_version: 1`, `bundle_id`, `dataset_revision`, `split_ids`, `shared` references, and `models.logistic_regression`)
+- `manifest.json` (`bundle_schema_version: 1`, `feature_schema_version: 1`, `label_schema_version: 1`, `bundle_id`, `dataset_revision`, `split_ids`, `shared` references, and model entries under `models`)
 - `preprocessor.json` (`feature_schema_version: 1`, ordered `feature_names` matching `core.features.FEATURE_NAMES`, `mean`, and positive finite `std`)
 - `labels.json` (`label_schema_version: 1`, ordered `classes` starting with index `0` as `normal`)
 - `logistic_regression.npz` (`weights` `[F, C]` and `bias` `[C]`, both `float64` with finite values)
+- `decision_tree.npz` (`feature_index`, `left_child`, `right_child` `[N]` as `int64`; `threshold` `[N]` as finite `float64`; `class_counts` `[N, C]` as non-negative `int64` with positive leaf totals; rooted acyclic tree from node `0` with paired `-1` leaf sentinels)
 
 Every component path in `manifest.json` must be relative within the bundle directory and match its recorded SHA-256 hex digest.
 
