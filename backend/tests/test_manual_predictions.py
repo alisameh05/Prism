@@ -359,7 +359,7 @@ class TestManualPredictions(unittest.TestCase):
         def fail_first_lookup(*args, **kwargs):
             nonlocal lookup_calls
             lookup_calls += 1
-            if lookup_calls == 1:
+            if lookup_calls <= 2:
                 raise StorageError("temporary read failure")
             return original_get(*args, **kwargs)
 
@@ -382,6 +382,51 @@ class TestManualPredictions(unittest.TestCase):
         with connect_database(self.db_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+
+    def test_unreadable_rolled_back_outcome_becomes_uncertain_and_stays_blocked(self):
+        from backend.api import routes_models
+
+        body = {
+            "model_id": "logistic_regression", "request_text": "POST /read-failure-rollback HTTP/1.1\r\n\r\n",
+            "operation_key": "operation_read_blocked", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        with connect_database(self.db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_read_blocked_save BEFORE INSERT ON alerts "
+                "BEGIN SELECT RAISE(ABORT, 'injected rollback'); END"
+            )
+        original_get = routes_models.get_operation
+        lookup_calls = 0
+
+        def fail_first_lookup(*args, **kwargs):
+            nonlocal lookup_calls
+            lookup_calls += 1
+            if lookup_calls == 1:
+                raise StorageError("temporary read failure")
+            return original_get(*args, **kwargs)
+
+        from backend.services.inference import run_inference
+        with patch("backend.api.routes_models.get_operation", side_effect=fail_first_lookup):
+            with patch("backend.api.routes_models.run_inference", wraps=run_inference) as inference:
+                unresolved = self.client.post("/api/v1/predictions", json=body)
+                self.assertEqual(unresolved.status_code, 200, unresolved.text)
+                self.assertEqual(unresolved.json()["save_receipt"], {
+                    "save_status": "unresolved", "request_id": None, "alert_id": None,
+                    "operation_key": body["operation_key"],
+                })
+                state = self.client.get("/api/v1/operations/operation_read_blocked")
+                self.assertEqual(state.json(), {
+                    "operation_key": body["operation_key"], "kind": "prediction", "state": "uncertain",
+                    "retry_eligible": False, "result": None,
+                })
+                blocked = self.client.post("/api/v1/predictions", json=body)
+                self.assertEqual(blocked.status_code, 409)
+                self.assertEqual(blocked.json()["error"]["code"], "OPERATION_IN_PROGRESS")
+                inference.assert_called_once()
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
 
 
     def test_tracked_prediction_rejects_partial_tracking_and_key_conflicts(self):

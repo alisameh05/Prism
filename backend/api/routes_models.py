@@ -223,7 +223,18 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
                                 pass
                         operation = get_operation(registry.db_path, body.operation_key)
                 except StorageError:
-                    operation = None
+                    updated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                    try:
+                        mark_operation_uncertain(registry.db_path, body.operation_key, updated_at)
+                    except StorageError:
+                        pass
+                    try:
+                        operation = get_operation(registry.db_path, body.operation_key)
+                        if operation is not None and operation["state"] == "committed":
+                            if isinstance(operation["result"], dict):
+                                return JSONResponse(status_code=200, content=operation["result"])
+                    except StorageError:
+                        operation = None
                 save_status = "failed" if (
                     operation is not None
                     and operation["state"] == "failed_uncommitted"
