@@ -160,7 +160,7 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
                     datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                 )
             except StorageError:
-                return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
+                logger.error("Failed prediction retry state could not be confirmed")
         return api_error(500, "PREDICTION_FAILED", "Prediction failed while evaluating the request.")
     except OperationConflict as exc:
         return _operation_conflict_response(exc)
@@ -193,15 +193,45 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
                 "save_status": "saved", "request_id": None, "alert_id": None,
                 "operation_key": body.operation_key,
             }}
-            saved = save_tracked_prediction(
-                registry.db_path, operation_key=body.operation_key, response=payload,
-                analyzed_at=analyzed_at, model_id=result.model_id,
-                model_revision=result.model_version, provider=result.source,
-                classification=result.classification, class_id=result.class_id,
-                class_label=result.class_label, confidence=result.confidence,
-                inference_time_ms=result.inference_time_ms, request_text=body.request_text,
-                parsed_metadata=json.dumps(parsed_metadata, ensure_ascii=False, separators=(",", ":")),
-            )
+            try:
+                saved = save_tracked_prediction(
+                    registry.db_path, operation_key=body.operation_key, response=payload,
+                    analyzed_at=analyzed_at, model_id=result.model_id,
+                    model_revision=result.model_version, provider=result.source,
+                    classification=result.classification, class_id=result.class_id,
+                    class_label=result.class_label, confidence=result.confidence,
+                    inference_time_ms=result.inference_time_ms, request_text=body.request_text,
+                    parsed_metadata=json.dumps(parsed_metadata, ensure_ascii=False, separators=(",", ":")),
+                )
+            except StorageError:
+                operation = None
+                try:
+                    operation = get_operation(registry.db_path, body.operation_key)
+                    if operation is not None and operation["state"] == "committed":
+                        if isinstance(operation["result"], dict):
+                            return JSONResponse(status_code=200, content=operation["result"])
+                        operation = None
+                    elif operation is not None and operation["state"] == "active":
+                        mark_operation_uncommitted(
+                            registry.db_path, body.operation_key,
+                            datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                        )
+                        operation = get_operation(registry.db_path, body.operation_key)
+                except StorageError:
+                    operation = None
+                save_status = "failed" if (
+                    operation is not None
+                    and operation["state"] == "failed_uncommitted"
+                    and operation["retry_eligible"]
+                ) else "unresolved"
+                receipt = {
+                    "save_status": save_status, "request_id": None, "alert_id": None,
+                    "operation_key": body.operation_key,
+                }
+                return JSONResponse(
+                    status_code=200,
+                    content={**result.to_prediction_dict(), "save_receipt": receipt},
+                )
             payload["save_receipt"].update({"request_id": saved["request_id"], "alert_id": saved["alert_id"]})
             return JSONResponse(status_code=200, content=payload)
         saved = save_prediction(
