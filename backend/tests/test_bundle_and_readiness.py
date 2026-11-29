@@ -230,7 +230,195 @@ def write_valid_sample_pack(samples_dir: Path, manifest: dict[str, object]) -> P
     return pack_path
 
 
+def write_valid_benchmark_evidence(
+    bundle_dir: Path,
+    manifest: dict[str, object],
+    *,
+    overrides: dict[str, object] | None = None,
+) -> Path:
+    models = manifest["models"]
+    evidence: dict[str, object] = {
+        "benchmark_schema_version": 1,
+        "bundle_id": manifest["bundle_id"],
+        "dataset_revision": manifest["dataset_revision"],
+        "feature_schema_version": manifest["feature_schema_version"],
+        "feature_names": json.loads((bundle_dir / "preprocessor.json").read_text(encoding="utf-8"))["feature_names"],
+        "label_schema_version": manifest["label_schema_version"],
+        "classes": json.loads((bundle_dir / "labels.json").read_text(encoding="utf-8"))["classes"],
+        "evaluation_split": "test",
+        "split_id": manifest["split_ids"]["test"],  # type: ignore[index]
+        "models": {
+            model_id: {"model_version": entry["model_version"], "source": "trained"}
+            for model_id, entry in models.items()  # type: ignore[union-attr]
+        },
+    }
+    evidence.update(overrides or {})
+    evidence_path = bundle_dir / "benchmark.json"
+    evidence_bytes = json.dumps(evidence).encode("utf-8")
+    evidence_path.write_bytes(evidence_bytes)
+    manifest_path = bundle_dir / "manifest.json"
+    current_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    current_manifest["benchmark"] = {
+        "path": evidence_path.name,
+        "sha256": sha256_bytes(evidence_bytes),
+    }
+    manifest_path.write_text(json.dumps(current_manifest), encoding="utf-8")
+    return evidence_path
+
+
+def update_benchmark_digest(bundle_dir: Path) -> None:
+    evidence_path = bundle_dir / "benchmark.json"
+    manifest_path = bundle_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["benchmark"]["sha256"] = sha256_bytes(evidence_path.read_bytes())
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
 class TestBundleAndReadiness(unittest.TestCase):
+    def test_matching_benchmark_evidence_is_current_in_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_bundle(
+                bundle_dir,
+                decision_tree=default_decision_tree_arrays(),
+                ann=default_ann_arrays(),
+            )
+            write_valid_benchmark_evidence(bundle_dir, manifest)
+
+            with make_client(bundle_dir) as client:
+                response = client.get("/api/v1/readiness")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        readiness = response.json()
+        self.assertEqual(readiness["benchmark_evidence"], {"status": "ready", "reason": None})
+        self.assertTrue(all(model["status"] == "ready" for model in readiness["models"]))
+
+    def test_missing_benchmark_evidence_leaves_inference_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(bundle_dir)
+
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+        self.assertEqual(readiness["benchmark_evidence"]["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+        self.assertEqual(readiness["service"]["status"], "ready")
+        self.assertEqual(readiness["storage"]["status"], "ready")
+        self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_malformed_benchmark_evidence_leaves_inference_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_bundle(bundle_dir)
+            write_valid_benchmark_evidence(bundle_dir, manifest)
+            (bundle_dir / "benchmark.json").write_text("{invalid", encoding="utf-8")
+            update_benchmark_digest(bundle_dir)
+
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+        self.assertEqual(readiness["benchmark_evidence"]["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+        self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_benchmark_digest_mismatch_leaves_inference_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_bundle(bundle_dir)
+            evidence_path = write_valid_benchmark_evidence(bundle_dir, manifest)
+            evidence_path.write_text(evidence_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+        self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_malformed_benchmark_reference_leaves_inference_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_bundle(bundle_dir)
+            write_valid_benchmark_evidence(bundle_dir, manifest)
+            manifest_path = bundle_dir / "manifest.json"
+            manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest_payload["benchmark"]["sha256"] = "invalid-digest"
+            manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+        self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_mismatched_benchmark_identity_and_model_revision_are_not_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_bundle(
+                bundle_dir,
+                decision_tree=default_decision_tree_arrays(),
+                ann=default_ann_arrays(),
+            )
+            write_valid_benchmark_evidence(
+                bundle_dir,
+                manifest,
+                overrides={
+                    "dataset_revision": "other-dataset",
+                    "models": {
+                        "logistic_regression": {"model_version": "lr-previous", "source": "trained"},
+                        "decision_tree": {"model_version": "dt-fixture-1", "source": "trained"},
+                        "ann": {"model_version": "ann-fixture-1", "source": "trained"},
+                    },
+                },
+            )
+
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+        self.assertEqual(readiness["benchmark_evidence"]["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+        self.assertTrue(all(model["status"] == "ready" for model in readiness["models"]))
+
+    def test_mismatched_feature_label_schema_or_test_split_is_not_current(self):
+        for override in (
+            {"feature_names": ["different_feature"]},
+            {"classes": []},
+            {"split_id": "different-test-split"},
+        ):
+            with self.subTest(override=override), tempfile.TemporaryDirectory() as tmp:
+                bundle_dir = Path(tmp) / "bundle_v1"
+                manifest = build_valid_bundle(
+                    bundle_dir,
+                    decision_tree=default_decision_tree_arrays(),
+                    ann=default_ann_arrays(),
+                )
+                write_valid_benchmark_evidence(bundle_dir, manifest, overrides=override)
+
+                with make_client(bundle_dir) as client:
+                    readiness = client.get("/api/v1/readiness").json()
+
+                self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+                self.assertTrue(all(model["status"] == "ready" for model in readiness["models"]))
+
+    def test_enabled_mock_never_makes_benchmark_evidence_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_bundle(
+                bundle_dir,
+                decision_tree=default_decision_tree_arrays(),
+                ann=default_ann_arrays(),
+            )
+            write_valid_benchmark_evidence(bundle_dir, manifest)
+            (bundle_dir / "ann.npz").write_bytes(b"invalid model fixture")
+
+            with make_client(bundle_dir, allow_mocks="true") as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["models"][2]["source"], "mock")
+        self.assertEqual(readiness["benchmark_evidence"]["status"], "unavailable")
+        self.assertEqual(readiness["benchmark_evidence"]["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+
     def test_verified_held_out_sample_pack_is_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

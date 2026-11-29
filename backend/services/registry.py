@@ -9,6 +9,7 @@ from typing import Any, Literal, Mapping
 from urllib.parse import quote
 
 from backend.config import Settings
+from backend.services.benchmark_evidence import check_benchmark_evidence_readiness
 from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
 from backend.services.readiness import ComponentReadiness, ReadinessReason
 from backend.services.sample_pack import check_sample_pack_readiness
@@ -191,12 +192,16 @@ def build_registry(settings: Settings) -> ModelRegistry:
         split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
         label_map=sample_pack_label_map,
     )
-    benchmark_evidence_state = ComponentReadiness(
-        status="unavailable",
-        reason=ReadinessReason(
-            code="EVIDENCE_UNAVAILABLE",
-            message="Benchmark evidence readiness is not verified.",
-        ),
+    benchmark_evidence_state = check_benchmark_evidence_readiness(
+        settings.bundle_dir,
+        manifest=loaded.manifest,
+        preprocessor=loaded.preprocessor,
+        label_map=loaded.label_map,
+        trained_model_versions={
+            model_id: entry.model_version
+            for model_id, entry in entries.items()
+            if entry.status == "ready" and entry.source == "trained" and entry.model_version is not None
+        },
     )
 
     return ModelRegistry(

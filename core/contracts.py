@@ -188,4 +188,4 @@ class BundleManifest:
     preprocessor: ComponentRef
     labels: ComponentRef
     models: Mapping[str, ModelComponentRef | ArtifactValidationError]
-    benchmark: ComponentRef | None = None
+    benchmark: ComponentRef | ArtifactValidationError | None = None

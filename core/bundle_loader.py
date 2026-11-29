@@ -178,7 +178,8 @@ def _resolve_contained_file(bundle_root: Path, raw_path: str, *, missing_code: s
     return resolved
 
 
-def _read_verified_component(bundle_root: Path, ref: ComponentRef, *, missing_code: str) -> bytes:
+def read_verified_component(bundle_root: Path, ref: ComponentRef, *, missing_code: str) -> bytes:
+    """Read one bundle component after containment and digest verification."""
     resolved = _resolve_contained_file(bundle_root, ref.path, missing_code=missing_code)
     try:
         data = resolved.read_bytes()
@@ -293,6 +294,17 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
         except ArtifactValidationError as exc:
             parsed_models[model_id] = exc
 
+    raw_benchmark = payload.get("benchmark")
+    benchmark: ComponentRef | ArtifactValidationError | None = None
+    if raw_benchmark is not None:
+        try:
+            if not isinstance(raw_benchmark, Mapping) or set(raw_benchmark) != {"path", "sha256"}:
+                raise ArtifactValidationError("BUNDLE_INVALID", "Benchmark reference must contain path and sha256.")
+            benchmark = _parse_component_ref(raw_benchmark, code="BUNDLE_INVALID", label="Benchmark")
+        except ArtifactValidationError as exc:
+            # Benchmark evidence is optional and cannot disable inference readiness.
+            benchmark = exc
+
     return BundleManifest(
         bundle_schema_version=bundle_version,
         bundle_id=bundle_id,
@@ -303,7 +315,7 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
         preprocessor=preprocessor_ref,
         labels=labels_ref,
         models=parsed_models,
-        benchmark=None,
+        benchmark=benchmark,
     )
 
 
@@ -343,7 +355,7 @@ def _load_npz_model(
         )
 
     try:
-        raw_bytes = _read_verified_component(
+        raw_bytes = read_verified_component(
             bundle_root,
             ComponentRef(path=entry.path, sha256=entry.sha256),
             missing_code="MODEL_ARTIFACT_MISSING",
@@ -434,13 +446,13 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
 
         manifest = _parse_manifest(manifest_bytes)
 
-        pre_bytes = _read_verified_component(bundle_root, manifest.preprocessor, missing_code="COMPONENT_MISSING")
+        pre_bytes = read_verified_component(bundle_root, manifest.preprocessor, missing_code="COMPONENT_MISSING")
         pre_payload = _decode_json_object(pre_bytes, invalid_message="Preprocessor artifact is not valid UTF-8 JSON.")
         preprocessor = Preprocessor.from_dict(pre_payload)
         if preprocessor.feature_schema_version != manifest.feature_schema_version:
             raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Preprocessor schema version does not match manifest.")
 
-        labels_bytes = _read_verified_component(bundle_root, manifest.labels, missing_code="COMPONENT_MISSING")
+        labels_bytes = read_verified_component(bundle_root, manifest.labels, missing_code="COMPONENT_MISSING")
         labels_payload = _decode_json_object(labels_bytes, invalid_message="Labels artifact is not valid UTF-8 JSON.")
         label_map = LabelMap.from_dict(labels_payload)
         if label_map.label_schema_version != manifest.label_schema_version:
