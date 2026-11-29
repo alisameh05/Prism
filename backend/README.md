@@ -1,10 +1,14 @@
 # Start the local Prism API
 
-The API runs as one Uvicorn worker and binds to loopback. It does not load model or sample files during startup, so it can start before training artifacts are installed.
+The API runs as one Uvicorn worker and binds to loopback. It loads the installed bundle registry during startup after SQLite initialization and recovery, and still starts when no bundle or sample artifacts are installed yet.
 
 At FastAPI lifespan startup, the configured SQLite database is initialized idempotently before the app serves requests. Existing rows are retained across restarts. The schema is versioned and includes durable request/prediction, alert, operation-key, run, run-item, and bulk-staging records. Managed connections verify foreign-key enforcement and WAL mode.
 
-From the repository root, install the pinned runtime and test dependencies, then start the API:
+After SQLite initialization and reconciliation, startup validates the configured `PRISM_BUNDLE_DIR` read-only (`manifest.json`, `preprocessor.json`, `labels.json`, and supported `.npz` model archives with `allow_pickle=False`) and populates the process model registry.
+
+## Local setup and startup
+
+From the repository root, install the pinned runtime (including `core` and `numpy`) and test dependencies, then start the API:
 
 ```powershell
 python -m venv .venv
@@ -25,10 +29,40 @@ The default listener is `http://127.0.0.1:8000`. Set these variables before star
 | `PRISM_SAMPLES_DIR` | `artifacts/samples` | Installed sample directory. |
 | `PRISM_ALLOW_MOCKS` | `false` | Explicit development-only mock inference switch. |
 
-Versioned `/api/v1/` responses are marked `Cache-Control: no-store`. Host and mutation-origin rejections use the v1 JSON error envelope. Request validation errors do not include submitted values; unexpected failures use a generic response and a generic operational log message.
+## Installing a bundle v1 fixture
 
-Run the in-process boundary tests with:
+Place a bundle directory at `artifacts/bundle_v1` (or point `PRISM_BUNDLE_DIR` to your fixture directory) containing:
+
+- `manifest.json` (`bundle_schema_version: 1`, `feature_schema_version: 1`, `label_schema_version: 1`, `bundle_id`, `dataset_revision`, `split_ids`, `shared` references, and `models.logistic_regression`)
+- `preprocessor.json` (`feature_schema_version: 1`, ordered `feature_names` matching `core.features.FEATURE_NAMES`, `mean`, and positive finite `std`)
+- `labels.json` (`label_schema_version: 1`, ordered `classes` starting with index `0` as `normal`)
+- `logistic_regression.npz` (`weights` `[F, C]` and `bias` `[C]`, both `float64` with finite values)
+
+Every component path in `manifest.json` must be relative within the bundle directory and match its recorded SHA-256 hex digest.
+
+## Checking discovery and readiness
+
+Versioned `/api/v1/` responses are marked `Cache-Control: no-store`. Host and mutation-origin rejections use the v1 JSON error envelope. Request validation errors do not include submitted values; unexpected failures and readiness reasons omit raw request text, absolute paths, and exception details.
+
+With the API running on `http://127.0.0.1:8000`, inspect model discovery and component readiness:
 
 ```powershell
+curl.exe -i http://127.0.0.1:8000/api/v1/models
+curl.exe -i http://127.0.0.1:8000/api/v1/readiness
+```
+
+- `GET /api/v1/models` returns `200` with `logistic_regression`, `decision_tree`, and `ann` in order. Valid models report `"status": "ready"`, their `model_version`, and `"source": "trained"`; unavailable models report `"model_version": null` and `"source": null`.
+- `GET /api/v1/readiness` returns `200` with independent `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation` (`null` until B4) states.
+
+## Restart to reload
+
+The registry captures one read-only snapshot at startup. If you install, replace, or repair files under `PRISM_BUNDLE_DIR`, stop the `python -m backend` process (`Ctrl+C`) and start it again so the new bundle is verified and loaded into the registry.
+
+## Verification
+
+Run the shared core and backend test suites from the repository root:
+
+```powershell
+python -m unittest discover -s core/tests -v
 python -m unittest discover -s backend/tests -v
 ```

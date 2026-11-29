@@ -17,6 +17,7 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | HTTP method and path | Application inputs | Success | Pagination |
 | --- | --- | --- | --- |
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
+| `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
 | `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
 
 ### List models
@@ -30,6 +31,47 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
     { "model_id": "decision_tree", "status": "unavailable", "model_version": null, "source": null },
     { "model_id": "ann", "status": "ready", "model_version": "ann-demo-1", "source": "trained" }
   ]
+}
+```
+
+### Read component readiness (D6 B2)
+
+`GET /api/v1/readiness` returns `200` with `Cache-Control: no-store` and independent status objects for `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation`. Every component status has `status` (`"ready"` or `"unavailable"`) and `reason` (`null` when ready, or `{ "code", "message" }` when unavailable). Each entry in `models` matches `ModelDiscovery` ordering (`logistic_regression`, `decision_tree`, `ann`), preserves `model_version` and `source` nullability, and adds `reason`. `active_simulation` is `null` until B4 supplies active simulation context. Safe reason codes and messages never expose raw request text, local filesystem paths, or exception details.
+
+| Scope | Reason code | Meaning |
+| --- | --- | --- |
+| Bundle / shared | `BUNDLE_MISSING` | Configured bundle directory or `manifest.json` was not found. |
+| Bundle / shared | `BUNDLE_INVALID` | Bundle manifest is malformed or failed identity/split/provenance checks. |
+| Bundle / shared | `UNSUPPORTED_SCHEMA_VERSION` | Bundle, feature, or label schema version is unsupported. |
+| Bundle / shared | `COMPONENT_PATH_INVALID` | Component path is invalid or escapes the configured bundle root. |
+| Bundle / shared | `COMPONENT_MISSING` | A required shared or model component file is missing. |
+| Bundle / shared | `COMPONENT_DIGEST_MISMATCH` | A component file failed SHA-256 verification before decoding. |
+| Bundle / shared | `SHARED_ARTIFACT_INVALID` | `preprocessor.json` or `labels.json` failed schema or value validation. |
+| Model | `MODEL_ARTIFACT_MISSING` | No entry or file is installed for that model in the bundle. |
+| Model | `MODEL_ARTIFACT_INVALID` | Model `.npz` archive failed array, shape, dtype, or value checks. |
+| Model | `MODEL_NOT_SUPPORTED` | Runtime loader/inference for that model ID is not enabled in this build. |
+| Storage | `STORAGE_UNAVAILABLE` | Application database is inaccessible or failed a non-mutating check. |
+| Sample pack | `SAMPLE_PACK_UNAVAILABLE` | No verified simulation sample pack is installed or checked yet. |
+| Evidence | `EVIDENCE_UNAVAILABLE` | No verified current-bundle benchmark evidence is installed or checked yet. |
+
+```json
+{
+  "service": { "status": "ready", "reason": null },
+  "storage": { "status": "ready", "reason": null },
+  "sample_pack": {
+    "status": "unavailable",
+    "reason": { "code": "SAMPLE_PACK_UNAVAILABLE", "message": "Sample pack readiness is not verified." }
+  },
+  "models": [
+    { "model_id": "logistic_regression", "status": "ready", "model_version": "lr-demo-1", "source": "trained", "reason": null },
+    { "model_id": "decision_tree", "status": "unavailable", "model_version": null, "source": null, "reason": { "code": "MODEL_NOT_SUPPORTED", "message": "Decision Tree inference is not enabled in this build." } },
+    { "model_id": "ann", "status": "unavailable", "model_version": null, "source": null, "reason": { "code": "MODEL_NOT_SUPPORTED", "message": "ANN inference is not enabled in this build." } }
+  ],
+  "benchmark_evidence": {
+    "status": "unavailable",
+    "reason": { "code": "EVIDENCE_UNAVAILABLE", "message": "Benchmark evidence readiness is not verified." }
+  },
+  "active_simulation": null
 }
 ```
 
@@ -68,6 +110,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Body | Schema pointer |
 | --- | --- |
 | Model discovery response | `#/$defs/ModelDiscovery` |
+| Readiness response (B2 D6) | `#/$defs/ReadinessResponse` |
 | Prediction request | `#/$defs/PredictionRequest` |
 | Prediction response | `#/$defs/Prediction` |
 | Application error | `#/$defs/ApiError` |
@@ -116,6 +159,53 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             { "contains": { "properties": { "model_id": { "const": "ann" } } } }
           ]
         }
+      }
+    },
+    "ReadinessReason": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "ComponentReadiness": {
+      "type": "object",
+      "required": ["status", "reason"],
+      "properties": {
+        "status": { "enum": ["ready", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] }
+      },
+      "if": { "properties": { "status": { "const": "ready" } } },
+      "then": { "properties": { "reason": { "type": "null" } } },
+      "else": { "properties": { "reason": { "$ref": "#/$defs/ReadinessReason" } } }
+    },
+    "ModelReadinessEntry": {
+      "allOf": [
+        { "$ref": "#/$defs/ModelEntry" },
+        { "$ref": "#/$defs/ComponentReadiness" }
+      ]
+    },
+    "ReadinessResponse": {
+      "type": "object",
+      "required": ["service", "storage", "sample_pack", "models", "benchmark_evidence", "active_simulation"],
+      "properties": {
+        "service": { "$ref": "#/$defs/ComponentReadiness" },
+        "storage": { "$ref": "#/$defs/ComponentReadiness" },
+        "sample_pack": { "$ref": "#/$defs/ComponentReadiness" },
+        "models": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/ModelReadinessEntry" },
+          "allOf": [
+            { "contains": { "properties": { "model_id": { "const": "logistic_regression" } } } },
+            { "contains": { "properties": { "model_id": { "const": "decision_tree" } } } },
+            { "contains": { "properties": { "model_id": { "const": "ann" } } } }
+          ]
+        },
+        "benchmark_evidence": { "$ref": "#/$defs/ComponentReadiness" },
+        "active_simulation": { "type": ["object", "null"] }
       }
     },
     "PredictionRequest": {
@@ -320,7 +410,7 @@ Logical example of an empty history page
 
 ### Overview, Threat Analysis and readiness
 
-- **Readiness** reports service, storage, sample pack, model and evidence states independently. Include useful unavailable reasons and active simulation context where applicable. Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
+- **Readiness** (`GET /api/v1/readiness`) reports `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence` and `active_simulation` independently using the [B2 readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
 - **Overview** derives total, normal and malicious prediction counts, malicious share, mean inference time and its contributing count, traffic time bins, attack-category counts and recent alerts from confirmed records. The share denominator is all saved successfully classified predictions in scope. A zero denominator displays N/A. Use the same scope for drill-downs. The independently loaded benchmark snapshot shows matching held-out accuracy and macro F1 for the selected revision and identifies the split.
 - **Threat Analysis** uses the same saved alert population for total alerts, distinct detected categories, time bins, ranked categories, ranked known endpoints, unknown endpoint count and paginated alerts. Bin selection applies the corresponding time scope. Include interval and zone context so drill-downs reproduce the counts. Preserve applicable time, provider and run scope across reads and their drill-downs.
 
@@ -394,13 +484,19 @@ The student exports one installed local bundle with `manifest.json`, `preprocess
 
 Let `F` be feature count, `C` class count, `N` tree node count and `H` ANN hidden-layer width.
 
+### Frozen D9 bundle schemas and validation
+
+- **`manifest.json`**: Requires `bundle_schema_version` (`1`), `feature_schema_version` (`1`), `label_schema_version` (`1`), non-empty strings `bundle_id` and `dataset_revision`, `split_ids` (`{ "train": string, "validation": string, "test": string }`, all non-empty), `shared` (`{ "preprocessor": ComponentRef, "labels": ComponentRef }`), and `models` (object keyed by recognized model IDs `logistic_regression`, `decision_tree`, `ann`, each entry `{ "model_version": string, "path": string, "sha256": string }`). Optional `benchmark` (`ComponentRef`) is allowed. Each `ComponentRef` has a relative `path` that resolves strictly within the bundle root (including after symlink resolution) and a lowercase 64-hex `sha256` verified against the exact file bytes before decoding.
+- **`preprocessor.json`**: Requires `feature_schema_version` (`1`), `feature_names` (ordered list matching `core.features.FEATURE_NAMES` of length `F > 0`), `mean` (list of `F` finite numbers), and `std` (list of `F` finite numbers strictly greater than `0`).
+- **`labels.json`**: Requires `label_schema_version` (`1`) and `classes` (ordered list of length `C >= 2`). Each entry has `index` (integer matching its `0..C-1` position), unique non-empty `class_id` (with index `0` equal to `"normal"`), unique non-empty `display_label`, and non-empty `source_labels` (unique non-empty strings, disjoint case-insensitively across classes).
+
 | Model | Required arrays |
 | --- | --- |
-| `logistic_regression` | `weights` `[F, C]` and `bias` `[C]`. |
+| `logistic_regression` | `weights` `[F, C]` (`float64`, finite) and `bias` `[C]` (`float64`, finite). |
 | `decision_tree` | `feature_index`, `threshold`, `left_child` and `right_child` `[N]`, plus `class_counts` `[N, C]`. Node `0` is the root. Leaves use `-1` for both child indices. Other nodes route values less than or equal to `threshold` left. |
 | `ann` | `hidden_weights` `[F, H]`, `hidden_bias` `[H]`, `output_weights` `[H, C]` and `output_bias` `[C]`. ReLU hidden activation and softmax output. |
 
-Load numeric arrays with `allow_pickle=False`. Verify supported schema versions, component digests, shapes, class order and model revisions before advertising readiness. Shared artifact failure disables the dependent models. The offline demo uses the tested trained bundle and its matching benchmark. D9 covers remaining exporter and loader schema details. [TR-API-01](TRD.md#model-artifacts-and-api) · [NumPy loading reference](https://numpy.org/doc/stable/reference/generated/numpy.load.html)
+Load numeric arrays with `allow_pickle=False`. Verify supported schema versions, component digests, shapes, dtypes, finite values, class order and model revisions before advertising readiness. Shared artifact failure disables the dependent models. The offline demo uses the tested trained bundle and its matching benchmark. D9 covers remaining exporter and loader schema details for Decision Tree and ANN. [TR-API-01](TRD.md#model-artifacts-and-api) · [NumPy loading reference](https://numpy.org/doc/stable/reference/generated/numpy.load.html)
 
 ## Decision register
 
@@ -413,10 +509,10 @@ The application workstream owns wire contracts before independent frontend and b
 | D3 | CSV validation/staging workflow, CSV upload media type, and start/status/result paths and methods. Choose staged-input ownership/lifetime, exact validation, progress and result schemas, partial count semantics and access to row results. | Before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
 | D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
-| D6 | Readiness and aggregate routes/methods, schemas, dependency reasons, scope and freshness semantics, bin bounds/zone, recent-alert limit, drill-down consistency and manual sample distribution. | Before readiness and aggregate integration. |
+| D6 | Readiness and aggregate routes/methods, schemas, dependency reasons, scope and freshness semantics, bin bounds/zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2.1 resolves `GET /api/v1/readiness`, its component/model readiness shape, and safe reason codes. Overview and Threat Analysis aggregate routes remain open for B6. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | Before Benchmark integration and exporter handoff. |
 | D8 | Confirm CSV headers, encoding, dialect, duplicate/extra-column handling and reference label mapping. Measure request, file and row limits, simulation speed bounds, concurrency and timeouts on the demo laptop. Align proxy and backend limits. | Before enabling simulation and import. |
-| D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | Before exporter/loader integration and release parity. |
+| D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. Tree/ANN array checks and parity tolerance remain for B2.2/B2.3/I1. |
 | D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | B1.1 resolves the Host, mutation-Origin, malformed-JSON, schema/input, and generic HTTP failure mappings in [Errors and readiness](#errors-and-readiness). The applicable precedence is Host → supplied mutation Origin → JSON → schema/input. Endpoint-specific media-type cases and the broader breaking-change/deprecation policy remain open for those affected additions. |
 
 ## Integration acceptance
