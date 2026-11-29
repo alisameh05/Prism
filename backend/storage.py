@@ -9,7 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class StorageError(RuntimeError):
@@ -22,6 +22,14 @@ class PredictionSaveError(StorageError):
     def __init__(self, save_status: str) -> None:
         super().__init__("Prediction save outcome could not be confirmed.")
         self.save_status = save_status
+
+
+class OperationConflict(RuntimeError):
+    """A tracked key is already bound to another input or active attempt."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class ManagedConnection(sqlite3.Connection):
@@ -146,6 +154,7 @@ END;
 
 CREATE TABLE IF NOT EXISTS operation_keys (
     operation_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'run' CHECK (kind IN ('prediction', 'run')),
     input_identity TEXT NOT NULL,
     expected_model_id TEXT NOT NULL CHECK (expected_model_id IN ('logistic_regression', 'decision_tree', 'ann')),
     expected_model_revision TEXT NOT NULL,
@@ -170,6 +179,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS operation_keys_match_result_insert
 BEFORE INSERT ON operation_keys
 BEGIN
+    SELECT CASE WHEN NEW.kind = 'prediction' AND NEW.run_id IS NOT NULL
+        THEN RAISE(ABORT, 'prediction operation cannot reference a run') END;
     SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM requests AS request
         WHERE request.request_id = NEW.request_id
@@ -198,6 +209,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS operation_keys_match_result_update
 BEFORE UPDATE OF request_id, alert_id, run_id ON operation_keys
 BEGIN
+    SELECT CASE WHEN NEW.kind = 'prediction' AND NEW.run_id IS NOT NULL
+        THEN RAISE(ABORT, 'prediction operation cannot reference a run') END;
     SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM requests AS request
         WHERE request.request_id = NEW.request_id
@@ -328,6 +341,209 @@ def connect_database(path: Path) -> sqlite3.Connection:
     return _open_connection(Path(path))
 
 
+def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | None:
+    if row is None:
+        return None
+    operation_key, kind, state, receipt_data = row
+    return {
+        "operation_key": operation_key,
+        "kind": kind,
+        "state": state,
+        "retry_eligible": False,
+        "result": json.loads(receipt_data) if state == "committed" and receipt_data else None,
+    }
+
+
+def get_operation(path: Path, operation_key: str) -> dict[str, object] | None:
+    """Read a tracked operation without dispatching work or creating storage state."""
+
+    try:
+        with connect_database(path) as connection:
+            row = connection.execute(
+                "SELECT operation_key, kind, state, receipt_data FROM operation_keys "
+                "WHERE operation_key = ?", (operation_key,),
+            ).fetchone()
+        return _operation_from_row(row)
+    except sqlite3.Error as exc:
+        raise StorageError("Operation lookup failed.") from exc
+
+
+def _existing_operation(
+    connection: sqlite3.Connection,
+    operation_key: str,
+    *,
+    kind: str,
+    input_identity: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+) -> dict[str, object] | None:
+    row = connection.execute(
+        "SELECT kind, input_identity, expected_model_id, expected_model_revision, "
+        "expected_provider, state, receipt_data FROM operation_keys WHERE operation_key = ?",
+        (operation_key,),
+    ).fetchone()
+    if row is None:
+        return None
+    if row[:5] != (kind, input_identity, model_id, model_revision, provider):
+        raise OperationConflict("OPERATION_KEY_CONFLICT")
+    if row[5] == "committed":
+        return json.loads(row[6])
+    raise OperationConflict("OPERATION_IN_PROGRESS")
+
+
+def resolve_prediction_operation(
+    path: Path,
+    *,
+    operation_key: str,
+    input_identity: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+) -> dict[str, object] | None:
+    """Resolve a known prediction key before callers inspect current readiness."""
+
+    try:
+        with connect_database(path) as connection:
+            return _existing_operation(
+                connection, operation_key, kind="prediction", input_identity=input_identity,
+                model_id=model_id, model_revision=model_revision, provider=provider,
+            )
+    except OperationConflict:
+        raise
+    except sqlite3.Error as exc:
+        raise StorageError("Operation lookup failed.") from exc
+
+
+def reserve_operation(
+    path: Path,
+    *,
+    operation_key: str,
+    input_identity: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+    created_at: str,
+) -> dict[str, object] | None:
+    """Durably reserve a prediction key or resolve its original committed result."""
+
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = _existing_operation(
+                connection, operation_key, kind="prediction", input_identity=input_identity,
+                model_id=model_id, model_revision=model_revision, provider=provider,
+            )
+            if existing is not None:
+                connection.commit()
+                return existing
+            connection.execute(
+                "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
+                "expected_model_revision, expected_provider, state, created_at, updated_at) "
+                "VALUES (?, 'prediction', ?, ?, ?, ?, 'active', ?, ?)",
+                (operation_key, input_identity, model_id, model_revision, provider, created_at, created_at),
+            )
+            connection.commit()
+        return None
+    except OperationConflict:
+        raise
+    except sqlite3.Error as exc:
+        raise StorageError("Operation reservation failed.") from exc
+
+
+def save_tracked_prediction(
+    path: Path,
+    *,
+    operation_key: str,
+    response: dict[str, object],
+    analyzed_at: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+    classification: str,
+    class_id: str,
+    class_label: str,
+    confidence: float,
+    inference_time_ms: float,
+    request_text: str,
+    parsed_metadata: str,
+) -> dict[str, str | None]:
+    """Commit the request, alert, original response and operation IDs atomically."""
+
+    request_id = str(uuid4())
+    alert_id = str(uuid4()) if classification == "malicious" else None
+    serialized_response = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state FROM operation_keys WHERE operation_key = ? AND kind = 'prediction'",
+                (operation_key,),
+            ).fetchone()
+            if row is None or row[0] != "active":
+                raise StorageError("Reserved prediction operation is unavailable.")
+            _insert_prediction_records(
+                connection, request_id=request_id, alert_id=alert_id, analyzed_at=analyzed_at,
+                model_id=model_id, model_revision=model_revision, provider=provider,
+                classification=classification, class_id=class_id, class_label=class_label,
+                confidence=confidence, inference_time_ms=inference_time_ms,
+                request_text=request_text, parsed_metadata=parsed_metadata,
+            )
+            receipt = response["save_receipt"]
+            if not isinstance(receipt, dict):
+                raise StorageError("Prediction receipt is invalid.")
+            receipt.update({"save_status": "saved", "request_id": request_id,
+                            "alert_id": alert_id, "operation_key": operation_key})
+            serialized_response = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
+            connection.execute(
+                "UPDATE operation_keys SET state = 'committed', request_id = ?, alert_id = ?, "
+                "receipt_data = ?, updated_at = ? WHERE operation_key = ? AND state = 'active'",
+                (request_id, alert_id, serialized_response, analyzed_at, operation_key),
+            )
+            connection.commit()
+        return {"request_id": request_id, "alert_id": alert_id}
+    except StorageError:
+        raise
+    except sqlite3.Error as exc:
+        raise StorageError("Tracked prediction save failed.") from exc
+
+
+def _insert_prediction_records(
+    connection: sqlite3.Connection,
+    *,
+    request_id: str,
+    alert_id: str | None,
+    analyzed_at: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+    classification: str,
+    class_id: str,
+    class_label: str,
+    confidence: float,
+    inference_time_ms: float,
+    request_text: str,
+    parsed_metadata: str,
+) -> None:
+    connection.execute(
+        "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
+        "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
+        "parsed_metadata, reference_label, run_id) "
+        "VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+        (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
+         class_label, confidence, inference_time_ms, request_text, parsed_metadata),
+    )
+    if alert_id is not None:
+        endpoint = json.loads(parsed_metadata).get("endpoint")
+        connection.execute(
+            "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
+            "model_id, model_revision, provider, mode, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', NULL)",
+            (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
+             model_revision, provider),
+        )
+
+
 def save_prediction(
     path: Path,
     *,
@@ -357,23 +573,13 @@ def save_prediction(
         connection = connect_database(path)
         connection.execute("BEGIN IMMEDIATE")
         transaction_started = True
-        connection.execute(
-            "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
-            "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
-            "parsed_metadata, reference_label, run_id) "
-            "VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-            (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
-             class_label, confidence, inference_time_ms, request_text, parsed_metadata),
+        _insert_prediction_records(
+            connection, request_id=request_id, alert_id=alert_id, analyzed_at=analyzed_at,
+            model_id=model_id, model_revision=model_revision, provider=provider,
+            classification=classification, class_id=class_id, class_label=class_label,
+            confidence=confidence, inference_time_ms=inference_time_ms,
+            request_text=request_text, parsed_metadata=parsed_metadata,
         )
-        if alert_id is not None:
-            endpoint = json.loads(parsed_metadata).get("endpoint")
-            connection.execute(
-                "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
-                "model_id, model_revision, provider, mode, run_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', NULL)",
-                (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
-                 model_revision, provider),
-            )
         connection.commit()
         return {"request_id": request_id, "alert_id": alert_id}
     except Exception as exc:
@@ -423,7 +629,7 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, SCHEMA_VERSION):
+            if version not in (0, 1, 2, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
             migration = (
                 "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"
@@ -432,6 +638,8 @@ def initialize_database(path: Path) -> None:
                 if version == 1
                 else ""
             )
+            if version == 2:
+                migration += "ALTER TABLE operation_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'run' CHECK (kind IN ('prediction', 'run'));\n"
             connection.executescript(
                 "BEGIN IMMEDIATE;\n"
                 + migration

@@ -4,7 +4,10 @@ import json
 import logging
 from pathlib import Path
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -54,7 +57,8 @@ class TestManualPredictions(unittest.TestCase):
         self.client = self.client_context.__enter__()
 
     def tearDown(self):
-        self.client_context.__exit__(None, None, None)
+        if self.client_context is not None:
+            self.client_context.__exit__(None, None, None)
         self.temporary_directory.cleanup()
 
     def test_manual_prediction_persists_model_identity_and_exact_malicious_alert(self):
@@ -252,6 +256,176 @@ class TestManualPredictions(unittest.TestCase):
                             (result["save_receipt"]["request_id"],),
                         ).fetchone()
                     self.assertEqual(row, (model_id, f"mock-{model_id}-v1", "mock"))
+
+    def test_tracked_prediction_is_recovered_and_replayed_with_original_ids(self):
+        body = {
+            "model_id": "logistic_regression",
+            "request_text": "POST /tracked HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            "operation_key": "operation_123",
+            "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        first = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        original = first.json()
+        receipt = original["save_receipt"]
+        self.assertEqual(receipt["operation_key"], body["operation_key"])
+
+        lookup = self.client.get(f"/api/v1/operations/{body['operation_key']}")
+        self.assertEqual(lookup.status_code, 200, lookup.text)
+        self.assertEqual(lookup.json(), {
+            "operation_key": body["operation_key"],
+            "kind": "prediction",
+            "state": "committed",
+            "retry_eligible": False,
+            "result": original,
+        })
+
+        replay = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json(), original)
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+
+    def test_tracked_prediction_rejects_partial_tracking_and_key_conflicts(self):
+        base = {"model_id": "logistic_regression", "request_text": "GET /tracked HTTP/1.1"}
+        partial = self.client.post("/api/v1/predictions", json={**base, "operation_key": "operation_123"})
+        self.assertEqual(partial.status_code, 422)
+        self.assertEqual(partial.json()["error"]["code"], "INVALID_INPUT")
+
+        body = {
+            **base,
+            "operation_key": "operation_123",
+            "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        first = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        changed = self.client.post("/api/v1/predictions", json={**body, "request_text": "GET /tracked HTTP/1.1 "})
+        self.assertEqual(changed.status_code, 409)
+        self.assertEqual(changed.json()["error"]["code"], "OPERATION_KEY_CONFLICT")
+
+    def test_operation_lookup_validates_key_and_reports_authoritative_absence(self):
+        invalid = self.client.get("/api/v1/operations/short")
+        missing = self.client.get("/api/v1/operations/operation_missing")
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["error"]["code"], "INVALID_INPUT")
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["error"]["code"], "RECORD_NOT_FOUND")
+
+    def test_overlapping_identical_submissions_dispatch_once(self):
+        entered_inference = threading.Event()
+        finish_inference = threading.Event()
+        from backend.api import routes_models
+
+        original_inference = routes_models.run_inference
+
+        def slow_inference(entry, request_text):
+            entered_inference.set()
+            self.assertTrue(finish_inference.wait(timeout=5))
+            return original_inference(entry, request_text)
+
+        body = {
+            "model_id": "logistic_regression", "request_text": "POST /overlap HTTP/1.1",
+            "operation_key": "operation_overlap", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        with patch("backend.api.routes_models.run_inference", side_effect=slow_inference) as dispatch:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_future = executor.submit(self.client.post, "/api/v1/predictions", json=body)
+                self.assertTrue(entered_inference.wait(timeout=5))
+                active = self.client.get("/api/v1/operations/operation_overlap")
+                second = self.client.post("/api/v1/predictions", json=body)
+                finish_inference.set()
+                first = first_future.result(timeout=5)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(active.status_code, 200, active.text)
+        self.assertEqual(active.json(), {
+            "operation_key": "operation_overlap", "kind": "prediction", "state": "active",
+            "retry_eligible": False, "result": None,
+        })
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(second.json()["error"]["code"], "OPERATION_IN_PROGRESS")
+        self.assertEqual(dispatch.call_count, 1)
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+
+    def test_committed_replay_survives_restart_with_changed_model_revision(self):
+        body = {
+            "model_id": "logistic_regression", "request_text": "GET /restart HTTP/1.1\r\n\r\n",
+            "operation_key": "operation_restart", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        original = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(original.status_code, 200, original.text)
+        original_payload = original.json()
+        self.client_context.__exit__(None, None, None)
+        self.client_context = None
+
+        changed_bundle = self.root / "changed-bundle"
+        build_valid_bundle(changed_bundle, model_version="lr-manual-7")
+        settings = load_settings({
+            "PRISM_DB_PATH": str(self.db_path), "PRISM_BUNDLE_DIR": str(changed_bundle),
+            "PRISM_SAMPLES_DIR": str(self.root / "samples"),
+        })
+        with TestClient(create_app(settings), base_url=f"http://{settings.host}:{settings.port}") as client:
+            lookup = client.get("/api/v1/operations/operation_restart")
+            replay = client.post("/api/v1/predictions", json=body)
+        self.assertEqual(lookup.status_code, 200, lookup.text)
+        self.assertEqual(lookup.json()["result"], original_payload)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json(), original_payload)
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+
+    def test_tracked_reservation_storage_failure_is_sanitized(self):
+        with connect_database(self.db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_operation_reservation BEFORE INSERT ON operation_keys "
+                "BEGIN SELECT RAISE(ABORT, 'private reservation failure'); END"
+            )
+        response = self.client.post("/api/v1/predictions", json={
+            "model_id": "logistic_regression", "request_text": "GET /reserve HTTP/1.1",
+            "operation_key": "operation_failure", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        })
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["error"]["code"], "STORAGE_FAILED")
+        self.assertNotIn("private reservation failure", response.text)
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
+
+    def test_tracked_admission_checks_expected_revision_and_atomic_commit(self):
+        stale = self.client.post("/api/v1/predictions", json={
+            "model_id": "logistic_regression", "request_text": "GET /stale HTTP/1.1",
+            "operation_key": "operation_stale", "expected_model_version": "old-revision",
+            "expected_source": "trained",
+        })
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["error"]["code"], "MODEL_REVISION_MISMATCH")
+
+        with connect_database(self.db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_tracked_alert BEFORE INSERT ON alerts "
+                "BEGIN SELECT RAISE(ABORT, 'private injected failure'); END"
+            )
+        failed = self.client.post("/api/v1/predictions", json={
+            "model_id": "logistic_regression",
+            "request_text": "POST /atomic HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            "operation_key": "operation_atomic", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        })
+        self.assertEqual(failed.status_code, 500)
+        self.assertEqual(failed.json()["error"]["code"], "STORAGE_FAILED")
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
+            state = connection.execute(
+                "SELECT state FROM operation_keys WHERE operation_key = 'operation_atomic'"
+            ).fetchone()[0]
+        self.assertEqual(state, "active")
 
 
 if __name__ == "__main__":
