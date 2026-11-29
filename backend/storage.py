@@ -518,6 +518,38 @@ def mark_operation_uncommitted(path: Path, operation_key: str, updated_at: str) 
         raise StorageError("Operation update could not be verified.")
 
 
+def mark_operation_uncertain(path: Path, operation_key: str, updated_at: str) -> None:
+    """Keep an attempt explicitly blocked when its retryable transition is unverified."""
+
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE operation_keys SET state = 'uncertain', updated_at = ? "
+                "WHERE operation_key = ? AND kind = 'prediction' AND state = 'active' "
+                "AND request_id IS NULL AND alert_id IS NULL AND receipt_data IS NULL",
+                (updated_at, operation_key),
+            )
+            if cursor.rowcount != 1:
+                raise StorageError("Operation uncertainty could not be confirmed.")
+            connection.commit()
+    except (sqlite3.Error, StorageError) as exc:
+        try:
+            operation = get_operation(path, operation_key)
+        except StorageError:
+            operation = None
+        if operation is not None and operation["state"] == "uncertain" and not operation["retry_eligible"]:
+            return
+        raise StorageError("Operation uncertainty could not be stored.") from exc
+
+    try:
+        operation = get_operation(path, operation_key)
+    except StorageError as exc:
+        raise StorageError("Operation uncertainty could not be verified.") from exc
+    if operation is None or operation["state"] != "uncertain" or operation["retry_eligible"]:
+        raise StorageError("Operation uncertainty could not be verified.")
+
+
 def save_tracked_prediction(
     path: Path,
     *,
