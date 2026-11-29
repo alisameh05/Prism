@@ -23,6 +23,7 @@ from backend.storage import (
     PredictionSaveError,
     StorageError,
     get_operation,
+    mark_operation_uncommitted,
     resolve_prediction_operation,
     reserve_operation,
     save_prediction,
@@ -89,6 +90,14 @@ def _get_registry(request: Request) -> ModelRegistry:
     return request.app.state.registry
 
 
+def _operation_conflict_response(exc: OperationConflict) -> JSONResponse:
+    messages = {
+        "OPERATION_KEY_CONFLICT": "The operation key is already bound to another prediction.",
+        "OPERATION_IN_PROGRESS": "The prediction operation is still active.",
+    }
+    return api_error(409, exc.code, messages[exc.code])
+
+
 @router.get("/models")
 async def list_models(request: Request) -> dict[str, object]:
     registry = _get_registry(request)
@@ -119,8 +128,7 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
                 provider=body.expected_source,
             )
         except OperationConflict as exc:
-            message = "The operation key is already bound to another prediction." if exc.code == "OPERATION_KEY_CONFLICT" else "The prediction operation is still active."
-            return api_error(409, exc.code, message)
+            return _operation_conflict_response(exc)
         except StorageError:
             return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
         if replay is not None:
@@ -145,14 +153,29 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
     except ModelUnavailableError:
         return api_error(503, "MODEL_UNAVAILABLE", "The selected model is currently unavailable.")
     except PredictionFailedError:
+        if tracked:
+            try:
+                mark_operation_uncommitted(
+                    registry.db_path, body.operation_key,
+                    datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                )
+            except StorageError:
+                return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
         return api_error(500, "PREDICTION_FAILED", "Prediction failed while evaluating the request.")
     except OperationConflict as exc:
-        message = "The operation key is already bound to another prediction." if exc.code == "OPERATION_KEY_CONFLICT" else "The prediction operation is still active."
-        return api_error(409, exc.code, message)
+        return _operation_conflict_response(exc)
     except StorageError:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     except Exception:
         logger.error("Prediction execution failed")
+        if tracked:
+            try:
+                mark_operation_uncommitted(
+                    registry.db_path, body.operation_key,
+                    datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                )
+            except StorageError:
+                return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
         return api_error(500, "INTERNAL_ERROR", "The request could not be completed.")
 
     parsed = parse_http_request(body.request_text)

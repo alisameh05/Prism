@@ -349,7 +349,7 @@ def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | 
         "operation_key": operation_key,
         "kind": kind,
         "state": state,
-        "retry_eligible": False,
+        "retry_eligible": state in ("interrupted", "uncommitted"),
         "result": json.loads(receipt_data) if state == "committed" and receipt_data else None,
     }
 
@@ -364,7 +364,7 @@ def get_operation(path: Path, operation_key: str) -> dict[str, object] | None:
                 "WHERE operation_key = ?", (operation_key,),
             ).fetchone()
         return _operation_from_row(row)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Operation lookup failed.") from exc
 
 
@@ -389,6 +389,10 @@ def _existing_operation(
         raise OperationConflict("OPERATION_KEY_CONFLICT")
     if row[5] == "committed":
         return json.loads(row[6])
+    if row[5] == "active":
+        raise OperationConflict("OPERATION_IN_PROGRESS")
+    if row[5] in ("interrupted", "uncommitted"):
+        return None
     raise OperationConflict("OPERATION_IN_PROGRESS")
 
 
@@ -411,7 +415,7 @@ def resolve_prediction_operation(
             )
     except OperationConflict:
         raise
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Operation lookup failed.") from exc
 
 
@@ -430,25 +434,53 @@ def reserve_operation(
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            existing = _existing_operation(
-                connection, operation_key, kind="prediction", input_identity=input_identity,
-                model_id=model_id, model_revision=model_revision, provider=provider,
-            )
-            if existing is not None:
-                connection.commit()
-                return existing
-            connection.execute(
-                "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
-                "expected_model_revision, expected_provider, state, created_at, updated_at) "
-                "VALUES (?, 'prediction', ?, ?, ?, ?, 'active', ?, ?)",
-                (operation_key, input_identity, model_id, model_revision, provider, created_at, created_at),
-            )
+            row = connection.execute(
+                "SELECT kind, input_identity, expected_model_id, expected_model_revision, "
+                "expected_provider, state, receipt_data FROM operation_keys WHERE operation_key = ?",
+                (operation_key,),
+            ).fetchone()
+            if row is not None:
+                if row[:5] != ("prediction", input_identity, model_id, model_revision, provider):
+                    raise OperationConflict("OPERATION_KEY_CONFLICT")
+                if row[5] == "committed":
+                    connection.commit()
+                    return json.loads(row[6])
+                if row[5] == "active":
+                    raise OperationConflict("OPERATION_IN_PROGRESS")
+                if row[5] not in ("interrupted", "uncommitted"):
+                    raise OperationConflict("OPERATION_IN_PROGRESS")
+                connection.execute(
+                    "UPDATE operation_keys SET state = 'active', updated_at = ? "
+                    "WHERE operation_key = ? AND state IN ('interrupted', 'uncommitted')",
+                    (created_at, operation_key),
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
+                    "expected_model_revision, expected_provider, state, created_at, updated_at) "
+                    "VALUES (?, 'prediction', ?, ?, ?, ?, 'active', ?, ?)",
+                    (operation_key, input_identity, model_id, model_revision, provider, created_at, created_at),
+                )
             connection.commit()
         return None
     except OperationConflict:
         raise
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Operation reservation failed.") from exc
+
+
+def mark_operation_uncommitted(path: Path, operation_key: str, updated_at: str) -> None:
+    """Record that inference finished without committing a prediction result."""
+
+    try:
+        with connect_database(path) as connection:
+            connection.execute(
+                "UPDATE operation_keys SET state = 'uncommitted', updated_at = ? "
+                "WHERE operation_key = ? AND kind = 'prediction' AND state = 'active'",
+                (updated_at, operation_key),
+            )
+    except sqlite3.Error as exc:
+        raise StorageError("Operation update failed.") from exc
 
 
 def save_tracked_prediction(

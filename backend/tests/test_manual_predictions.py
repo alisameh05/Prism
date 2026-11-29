@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 from pathlib import Path
 import tempfile
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import load_settings
 from backend.main import create_app
-from backend.storage import connect_database
+from backend.storage import connect_database, reserve_operation
 from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays
 from core.features import FEATURE_NAMES
 
@@ -48,6 +49,7 @@ class TestManualPredictions(unittest.TestCase):
             "PRISM_BUNDLE_DIR": str(self.bundle_dir),
             "PRISM_SAMPLES_DIR": str(self.root / "samples"),
         })
+        self.settings = settings
         self.app = create_app(settings)
         self.client_context = TestClient(
             self.app,
@@ -284,9 +286,12 @@ class TestManualPredictions(unittest.TestCase):
         replay = self.client.post("/api/v1/predictions", json=body)
         self.assertEqual(replay.status_code, 200, replay.text)
         self.assertEqual(replay.json(), original)
+        fresh = self.client.post("/api/v1/predictions", json={**body, "operation_key": "operation_fresh"})
+        self.assertEqual(fresh.status_code, 200, fresh.text)
+        self.assertNotEqual(fresh.json()["save_receipt"]["request_id"], receipt["request_id"])
         with connect_database(self.db_path) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 2)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 2)
 
     def test_tracked_prediction_rejects_partial_tracking_and_key_conflicts(self):
         base = {"model_id": "logistic_regression", "request_text": "GET /tracked HTTP/1.1"}
@@ -305,6 +310,13 @@ class TestManualPredictions(unittest.TestCase):
         changed = self.client.post("/api/v1/predictions", json={**body, "request_text": "GET /tracked HTTP/1.1 "})
         self.assertEqual(changed.status_code, 409)
         self.assertEqual(changed.json()["error"]["code"], "OPERATION_KEY_CONFLICT")
+        different_model = self.client.post("/api/v1/predictions", json={
+            **body, "model_id": "decision_tree", "expected_model_version": "dt-manual-5",
+        })
+        different_source = self.client.post("/api/v1/predictions", json={**body, "expected_source": "mock"})
+        for response in (different_model, different_source):
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["error"]["code"], "OPERATION_KEY_CONFLICT")
 
     def test_operation_lookup_validates_key_and_reports_authoritative_absence(self):
         invalid = self.client.get("/api/v1/operations/short")
@@ -379,6 +391,51 @@ class TestManualPredictions(unittest.TestCase):
         self.assertEqual(replay.json(), original_payload)
         with connect_database(self.db_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+
+    def test_interrupted_operation_can_retry_after_restart(self):
+        request_text = "GET /interrupted HTTP/1.1"
+        identity = hashlib.sha256(
+            json.dumps(["logistic_regression", request_text], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        reserve_operation(
+            self.db_path, operation_key="operation_retry", input_identity=identity,
+            model_id="logistic_regression", model_revision="lr-manual-4", provider="trained",
+            created_at="2026-01-01T00:00:00Z",
+        )
+        self.client_context.__exit__(None, None, None)
+        self.client_context = None
+        settings = self.settings
+        with TestClient(create_app(settings), base_url=f"http://{settings.host}:{settings.port}") as client:
+            recovered = client.get("/api/v1/operations/operation_retry")
+            retried = client.post("/api/v1/predictions", json={
+                "model_id": "logistic_regression", "request_text": request_text,
+                "operation_key": "operation_retry", "expected_model_version": "lr-manual-4",
+                "expected_source": "trained",
+            })
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertEqual(recovered.json()["state"], "interrupted")
+        self.assertTrue(recovered.json()["retry_eligible"])
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["save_receipt"]["save_status"], "saved")
+
+    def test_failed_inference_marks_operation_retryable(self):
+        from backend.api import routes_models
+        from backend.services.inference import PredictionFailedError
+
+        body = {
+            "model_id": "logistic_regression", "request_text": "GET /retry HTTP/1.1",
+            "operation_key": "operation_uncommitted", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        with patch("backend.api.routes_models.run_inference", side_effect=PredictionFailedError()):
+            failed = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(failed.status_code, 500)
+        self.assertEqual(failed.json()["error"]["code"], "PREDICTION_FAILED")
+        state = self.client.get("/api/v1/operations/operation_uncommitted")
+        self.assertEqual(state.json()["state"], "uncommitted")
+        self.assertTrue(state.json()["retry_eligible"])
+        retried = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(retried.status_code, 200, retried.text)
 
     def test_tracked_reservation_storage_failure_is_sanitized(self):
         with connect_database(self.db_path) as connection:
