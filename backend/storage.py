@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
+from uuid import uuid4
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class StorageError(RuntimeError):
     """A database operation failed without exposing SQLite diagnostics."""
+
+
+class PredictionSaveError(StorageError):
+    """A prediction save failed with a known or uncertain transaction outcome."""
+
+    def __init__(self, save_status: str) -> None:
+        super().__init__("Prediction save outcome could not be confirmed.")
+        self.save_status = save_status
 
 
 class ManagedConnection(sqlite3.Connection):
@@ -63,6 +73,7 @@ CREATE TABLE IF NOT EXISTS requests (
     provider TEXT NOT NULL CHECK (provider IN ('trained', 'mock')),
     classification TEXT NOT NULL CHECK (classification IN ('normal', 'malicious')),
     class_id TEXT NOT NULL,
+    class_label TEXT,
     confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
     inference_time_ms REAL NOT NULL CHECK (inference_time_ms >= 0),
     request_text TEXT NOT NULL,
@@ -104,6 +115,7 @@ BEGIN
           AND request.classification = 'malicious'
           AND request.analyzed_at = NEW.analyzed_at
           AND request.class_id = NEW.category
+          AND json_extract(request.parsed_metadata, '$.endpoint') IS NEW.endpoint
           AND request.model_id = NEW.model_id
           AND request.model_revision = NEW.model_revision
           AND request.provider = NEW.provider
@@ -122,6 +134,7 @@ BEGIN
           AND request.classification = 'malicious'
           AND request.analyzed_at = NEW.analyzed_at
           AND request.class_id = NEW.category
+          AND json_extract(request.parsed_metadata, '$.endpoint') IS NEW.endpoint
           AND request.model_id = NEW.model_id
           AND request.model_revision = NEW.model_revision
           AND request.provider = NEW.provider
@@ -315,6 +328,93 @@ def connect_database(path: Path) -> sqlite3.Connection:
     return _open_connection(Path(path))
 
 
+def save_prediction(
+    path: Path,
+    *,
+    analyzed_at: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+    classification: str,
+    class_id: str,
+    class_label: str,
+    confidence: float,
+    inference_time_ms: float,
+    request_text: str,
+    parsed_metadata: str,
+) -> dict[str, str | None]:
+    """Atomically save one prediction and its conditional alert.
+
+    The boundary accepts the same provenance and outcome fields used by each
+    analysis mode so later run writers can share its transaction semantics.
+    """
+
+    request_id = str(uuid4())
+    alert_id = str(uuid4()) if classification == "malicious" else None
+    connection: sqlite3.Connection | None = None
+    transaction_started = False
+    try:
+        connection = connect_database(path)
+        connection.execute("BEGIN IMMEDIATE")
+        transaction_started = True
+        connection.execute(
+            "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
+            "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
+            "parsed_metadata, reference_label, run_id) "
+            "VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+            (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
+             class_label, confidence, inference_time_ms, request_text, parsed_metadata),
+        )
+        if alert_id is not None:
+            endpoint = json.loads(parsed_metadata).get("endpoint")
+            connection.execute(
+                "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
+                "model_id, model_revision, provider, mode, run_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', NULL)",
+                (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
+                 model_revision, provider),
+            )
+        connection.commit()
+        return {"request_id": request_id, "alert_id": alert_id}
+    except Exception as exc:
+        if not transaction_started or connection is None:
+            raise PredictionSaveError("failed") from exc
+        try:
+            connection.rollback()
+            request_exists = connection.execute(
+                "SELECT 1 FROM requests WHERE request_id = ?", (request_id,)
+            ).fetchone() is not None
+            saved_alert = (
+                connection.execute(
+                    "SELECT 1 FROM alerts WHERE alert_id = ? AND request_id = ?",
+                    (alert_id, request_id),
+                ).fetchone() is not None
+                if alert_id is not None
+                else True
+            )
+            orphan_alert = (
+                connection.execute("SELECT 1 FROM alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+                is not None
+                if alert_id is not None
+                else False
+            )
+            if request_exists and saved_alert and not orphan_alert:
+                return {"request_id": request_id, "alert_id": alert_id}
+            if not request_exists and not orphan_alert:
+                raise PredictionSaveError("failed") from exc
+        except PredictionSaveError:
+            raise
+        except sqlite3.Error:
+            pass
+        raise PredictionSaveError("unresolved") from exc
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+
 def initialize_database(path: Path) -> None:
     """Create the durable schema or reopen its current version without data loss."""
 
@@ -323,10 +423,18 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, SCHEMA_VERSION):
+            if version not in (0, 1, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
+            migration = (
+                "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"
+                "DROP TRIGGER IF EXISTS alerts_match_malicious_request_insert;\n"
+                "DROP TRIGGER IF EXISTS alerts_match_malicious_request_update;\n"
+                if version == 1
+                else ""
+            )
             connection.executescript(
                 "BEGIN IMMEDIATE;\n"
+                + migration
                 + _SCHEMA
                 + f"\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
             )
