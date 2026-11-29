@@ -13,34 +13,157 @@ from backend.storage import StorageError, connect_database, initialize_database
 
 
 class TestDurableStorage(unittest.TestCase):
-    def test_fastapi_lifespan_initializes_and_reopens_durable_database(self):
+    def test_fastapi_startup_reconciles_before_first_request_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "nested" / "prism.sqlite3"
             settings = Settings(db_path=path)
+            initialize_database(path)
+            active_states = ("starting", "running", "pausing", "paused", "stopping")
+            terminal_states = ("stopped", "completed", "interrupted", "failed")
+            timestamp = "2026-01-01T00:00:00Z"
 
-            with TestClient(create_app(settings)):
-                with connect_database(path) as connection:
+            with connect_database(path) as connection:
+                for state in active_states + terminal_states:
+                    run_id = f"run_{state}"
+                    saved_count = int(state == "paused")
                     connection.execute(
                         "INSERT INTO runs (run_id, mode, input_source, model_id, model_revision, "
-                        "provider, bundle_id, state, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        ("run_1", "simulation", "{}", "ann", "ann-r1", "trained", "b1", "running", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
-                    )
-                    connection.execute(
-                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, created_at, updated_at) "
-                        "VALUES ('op_1', 'sha256:input', 'ann', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                        "provider, bundle_id, state, saved_count, created_at, updated_at) "
+                        "VALUES (?, 'simulation', '{\"source\":\"held-out\"}', 'ann', 'ann-r1', "
+                        "'trained', 'bundle-r1', ?, ?, ?, ?)",
+                        (run_id, state, saved_count, timestamp, timestamp),
                     )
 
-            with TestClient(create_app(settings)):
-                with connect_database(path) as connection:
-                    row = connection.execute(
-                        "SELECT run_id, state FROM runs WHERE run_id = ?", ("run_1",)
-                    ).fetchone()
-                    operation_state = connection.execute(
-                        "SELECT state FROM operation_keys WHERE operation_key = 'op_1'"
-                    ).fetchone()[0]
-            self.assertEqual(row, ("run_1", "interrupted"))
-            self.assertEqual(operation_state, "interrupted")
+                connection.execute(
+                    "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, "
+                    "provider, classification, class_id, confidence, inference_time_ms, request_text, run_id) "
+                    "VALUES ('req_saved', ?, 'simulation', 'ann', 'ann-r1', 'trained', 'malicious', "
+                    "'malicious', 0.9, 2.5, 'GET /saved HTTP/1.1', 'run_paused')",
+                    (timestamp,),
+                )
+                connection.execute(
+                    "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, confidence, "
+                    "model_id, model_revision, provider, mode, run_id) "
+                    "VALUES ('alert_saved', 'req_saved', ?, 'malicious', 0.9, 'ann', 'ann-r1', "
+                    "'trained', 'simulation', 'run_paused')",
+                    (timestamp,),
+                )
+                connection.execute(
+                    "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, "
+                    "inference_state, save_state, reference_label, reference_class_id, "
+                    "evaluation_eligible, request_id, alert_id) "
+                    "VALUES ('item_saved', 'run_paused', 1, 'valid', 'succeeded', 'saved', "
+                    "'malicious', 'malicious', 1, 'req_saved', 'alert_saved')"
+                )
+                connection.execute(
+                    "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, "
+                    "expected_model_revision, expected_provider, state, request_id, alert_id, run_id, "
+                    "receipt_data, created_at, updated_at) VALUES "
+                    "('op_active', 'sha256:active', 'ann', 'ann-r1', 'trained', 'active', NULL, NULL, NULL, NULL, ?, ?), "
+                    "('op_committed', 'sha256:saved', 'ann', 'ann-r1', 'trained', 'committed', "
+                    "'req_saved', 'alert_saved', 'run_paused', '{\"saveStatus\":\"saved\"}', ?, ?), "
+                    "('op_interrupted', 'sha256:old', 'ann', 'ann-r1', 'trained', 'interrupted', NULL, NULL, NULL, NULL, ?, ?)",
+                    (timestamp, timestamp, timestamp, timestamp, timestamp, timestamp),
+                )
+
+            def recovery_app():
+                app = create_app(settings)
+
+                @app.get("/api/v1/recovery-observation")
+                async def recovery_observation():
+                    with connect_database(path) as connection:
+                        runs = connection.execute(
+                            "SELECT run_id, state, updated_at, saved_count, input_source, model_id, "
+                            "model_revision, provider, bundle_id "
+                            "FROM runs ORDER BY run_id"
+                        ).fetchall()
+                        operations = connection.execute(
+                            "SELECT operation_key, state, request_id, alert_id, run_id, receipt_data, "
+                            "updated_at, expected_model_id, expected_model_revision, expected_provider "
+                            "FROM operation_keys ORDER BY operation_key"
+                        ).fetchall()
+                        saved_records = connection.execute(
+                            "SELECT request.request_id, request.mode, request.model_id, "
+                            "request.model_revision, request.provider, request.classification, "
+                            "request.class_id, request.run_id, request.request_text, alert.alert_id, "
+                            "item.run_item_id, item.run_id, item.record_number, item.save_state "
+                            "FROM requests AS request JOIN alerts AS alert USING (request_id) "
+                            "JOIN run_items AS item ON item.request_id = request.request_id "
+                            "WHERE request.request_id = 'req_saved'"
+                        ).fetchall()
+                        return {
+                            "runs": [list(row) for row in runs],
+                            "operations": [list(row) for row in operations],
+                            "saved_records": [list(row) for row in saved_records],
+                        }
+
+                return app
+
+            with TestClient(
+                recovery_app(), base_url=f"http://{settings.host}:{settings.port}"
+            ) as client:
+                first_request = client.get("/api/v1/recovery-observation")
+            self.assertEqual(first_request.status_code, 200)
+            first_observation = first_request.json()
+
+            expected_states = {
+                **{f"run_{state}": "interrupted" for state in active_states},
+                **{f"run_{state}": state for state in terminal_states},
+            }
+            self.assertEqual(
+                {run[0]: run[1] for run in first_observation["runs"]}, expected_states
+            )
+            self.assertTrue(
+                all(run[2] != timestamp for run in first_observation["runs"] if run[0] in {
+                    f"run_{state}" for state in active_states
+                })
+            )
+            self.assertTrue(
+                all(
+                    run[4:] == ['{"source":"held-out"}', "ann", "ann-r1", "trained", "bundle-r1"]
+                    for run in first_observation["runs"]
+                )
+            )
+            self.assertTrue(
+                all(
+                    run[2] == timestamp for run in first_observation["runs"]
+                    if run[0] in {f"run_{state}" for state in terminal_states}
+                )
+            )
+            self.assertEqual(
+                {operation[0]: operation[1] for operation in first_observation["operations"]},
+                {"op_active": "interrupted", "op_committed": "committed", "op_interrupted": "interrupted"},
+            )
+            self.assertEqual(
+                first_observation["saved_records"], [[
+                    "req_saved", "simulation", "ann", "ann-r1", "trained", "malicious",
+                    "malicious", "run_paused", "GET /saved HTTP/1.1", "alert_saved",
+                    "item_saved", "run_paused", 1, "saved",
+                ]]
+            )
+            committed = next(
+                operation for operation in first_observation["operations"]
+                if operation[0] == "op_committed"
+            )
+            self.assertEqual(
+                committed[2:6], ["req_saved", "alert_saved", "run_paused", '{"saveStatus":"saved"}']
+            )
+            self.assertEqual(committed[7:10], ["ann", "ann-r1", "trained"])
+            self.assertEqual(committed[6], timestamp)
+            active_operation = next(
+                operation for operation in first_observation["operations"]
+                if operation[0] == "op_active"
+            )
+            self.assertNotEqual(active_operation[6], timestamp)
+            paused_run = next(run for run in first_observation["runs"] if run[0] == "run_paused")
+            self.assertEqual(paused_run[3], 1)
+
+            with TestClient(
+                recovery_app(), base_url=f"http://{settings.host}:{settings.port}"
+            ) as client:
+                second_request = client.get("/api/v1/recovery-observation")
+            self.assertEqual(second_request.status_code, 200)
+            self.assertEqual(second_request.json(), first_observation)
 
     def test_fresh_schema_contains_all_phase_b1_storage_records(self):
         with tempfile.TemporaryDirectory() as directory:
