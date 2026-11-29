@@ -574,6 +574,69 @@ class TestSimulationApi(unittest.TestCase):
         self.assertEqual(settled["saved_count"], 2)
         self.assertEqual(len(starts), 2)
 
+    def test_stop_wins_over_exhaustion_when_final_item_is_in_flight(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        entered_last = Event()
+        release_last = Event()
+        starts = []
+
+        def hold_last(model, request_text):
+            starts.append(request_text)
+            if len(starts) == 2:
+                entered_last.set()
+                release_last.wait(timeout=3)
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=hold_last):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
+            run_id = started.json()["run_id"]
+            self.assertTrue(entered_last.wait(timeout=2))
+            stopping = self.control(run_id, "stop")
+            self.assertEqual(stopping.status_code, 200, stopping.text)
+            self.assertEqual(stopping.json()["state"], "stopping")
+            release_last.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                snapshot = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+                if snapshot["state"] == "stopped":
+                    break
+                time.sleep(0.01)
+
+        self.assertEqual(snapshot["state"], "stopped")
+        self.assertEqual(snapshot["saved_count"], 2)
+        self.assertEqual(len(starts), 2)
+
+    def test_shutdown_wakes_paced_scheduler_and_marks_run_interrupted(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        now = [0.0]
+        coordinator = self.app.state.simulation_coordinator
+        coordinator.clock = lambda: now[0]
+        started_inference = Event()
+
+        def track_inference(model, request_text):
+            started_inference.set()
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=track_inference):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=0.5))
+            run_id = started.json()["run_id"]
+            self.assertTrue(started_inference.wait(timeout=2))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                snapshot = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+                if snapshot["saved_count"] == 1 and snapshot["state"] == "running":
+                    break
+                time.sleep(0.005)
+            self.client.portal.call(coordinator.shutdown)
+            snapshot = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+
+        self.assertEqual(snapshot["state"], "interrupted")
+        self.assertEqual(snapshot["saved_count"], 1)
+
     def test_pause_without_in_flight_work_wakes_scheduler_wait_and_uses_same_run_on_resume(self):
         from backend.services import simulation
         from backend.services.inference import run_inference as actual_inference
