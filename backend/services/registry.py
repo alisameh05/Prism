@@ -6,38 +6,16 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from typing import Any, Literal, Mapping
+from urllib.parse import quote
 
 from backend.config import Settings
 from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
+from backend.services.readiness import ComponentReadiness, ReadinessReason
+from backend.services.sample_pack import check_sample_pack_readiness
 from backend.storage import SCHEMA_VERSION
 from core.bundle_loader import ModelHandle, load_bundle
 from core.contracts import MODEL_IDS, LabelMap
 from core.features import Preprocessor
-
-
-@dataclass(frozen=True)
-class ReadinessReason:
-    """Safe, structured unavailable reason exposed in readiness payloads."""
-
-    code: str
-    message: str
-
-    def to_dict(self) -> dict[str, str]:
-        return {"code": self.code, "message": self.message}
-
-
-@dataclass(frozen=True)
-class ComponentReadiness:
-    """Independent readiness state for a non-model subsystem."""
-
-    status: Literal["ready", "unavailable"]
-    reason: ReadinessReason | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "reason": self.reason.to_dict() if self.reason is not None else None,
-        }
 
 
 @dataclass(frozen=True)
@@ -120,7 +98,8 @@ class ModelRegistry:
                     message="Application storage is currently unavailable.",
                 ),
             )
-        uri = f"file:{self.db_path.resolve().as_posix()}?mode=ro"
+        uri_path = quote(self.db_path.resolve().as_posix(), safe="/:")
+        uri = f"file:{uri_path}?mode=ro"
         connection: sqlite3.Connection | None = None
         try:
             connection = sqlite3.connect(uri, uri=True, timeout=1.0)
@@ -203,12 +182,14 @@ def build_registry(settings: Settings) -> ModelRegistry:
             handle=outcome.handle if outcome.status == "ready" else None,
         )
 
-    sample_pack_state = ComponentReadiness(
-        status="unavailable",
-        reason=ReadinessReason(
-            code="SAMPLE_PACK_UNAVAILABLE",
-            message="Sample pack readiness is not verified.",
-        ),
+    sample_pack_label_map = loaded.label_map
+    if sample_pack_label_map is None and settings.allow_mocks:
+        sample_pack_label_map = MOCK_LABEL_MAP
+    sample_pack_state = check_sample_pack_readiness(
+        settings.samples_dir,
+        dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
+        split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
+        label_map=sample_pack_label_map,
     )
     benchmark_evidence_state = ComponentReadiness(
         status="unavailable",
