@@ -25,13 +25,16 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def build_valid_lr_bundle(
+def build_valid_bundle(
     bundle_dir: Path,
     *,
     model_version: str = "lr-fixture-1",
     bundle_id: str = "bundle-fixture-1",
     weights: np.ndarray | None = None,
     bias: np.ndarray | None = None,
+    decision_tree: dict[str, np.ndarray] | None = None,
+    tree_version: str = "dt-fixture-1",
+    classes: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     bundle_dir.mkdir(parents=True, exist_ok=True)
     preprocessor = Preprocessor.fit(
@@ -45,7 +48,8 @@ def build_valid_lr_bundle(
 
     labels_payload = {
         "label_schema_version": 1,
-        "classes": [
+        "classes": classes
+        or [
             {
                 "index": 0,
                 "class_id": "normal",
@@ -71,6 +75,23 @@ def build_valid_lr_bundle(
     np.savez(lr_path, weights=lr_weights, bias=lr_bias)
     lr_bytes = lr_path.read_bytes()
 
+    models_manifest: dict[str, object] = {
+        "logistic_regression": {
+            "model_version": model_version,
+            "path": "logistic_regression.npz",
+            "sha256": sha256_bytes(lr_bytes),
+        }
+    }
+    if decision_tree is not None:
+        dt_path = bundle_dir / "decision_tree.npz"
+        np.savez(dt_path, **decision_tree)
+        dt_bytes = dt_path.read_bytes()
+        models_manifest["decision_tree"] = {
+            "model_version": tree_version,
+            "path": "decision_tree.npz",
+            "sha256": sha256_bytes(dt_bytes),
+        }
+
     manifest: dict[str, object] = {
         "bundle_schema_version": 1,
         "bundle_id": bundle_id,
@@ -86,27 +107,38 @@ def build_valid_lr_bundle(
             "preprocessor": {"path": "preprocessor.json", "sha256": sha256_bytes(pre_bytes)},
             "labels": {"path": "labels.json", "sha256": sha256_bytes(labels_bytes)},
         },
-        "models": {
-            "logistic_regression": {
-                "model_version": model_version,
-                "path": "logistic_regression.npz",
-                "sha256": sha256_bytes(lr_bytes),
-            }
-        },
+        "models": models_manifest,
     }
     (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return manifest
 
 
-def _rewrite_manifest_with_lr_bytes(bundle_dir: Path, lr_bytes: bytes, *, model_version: str = "lr-fixture-1") -> None:
-    lr_path = bundle_dir / "logistic_regression.npz"
-    lr_path.write_bytes(lr_bytes)
+def default_decision_tree_arrays(feature_idx: int = 0) -> dict[str, np.ndarray]:
+    return {
+        "feature_index": np.array([feature_idx, -1, -1], dtype=np.int64),
+        "threshold": np.array([0.0, 0.0, 0.0], dtype=np.float64),
+        "left_child": np.array([1, -1, -1], dtype=np.int64),
+        "right_child": np.array([2, -1, -1], dtype=np.int64),
+        "class_counts": np.array([[5, 5], [4, 1], [1, 4]], dtype=np.int64),
+    }
+
+
+def _rewrite_manifest_model_bytes(
+    bundle_dir: Path,
+    model_id: str,
+    filename: str,
+    payload: bytes,
+    *,
+    model_version: str,
+) -> None:
+    model_path = bundle_dir / filename
+    model_path.write_bytes(payload)
     manifest_path = bundle_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["models"]["logistic_regression"] = {
+    manifest["models"][model_id] = {
         "model_version": model_version,
-        "path": "logistic_regression.npz",
-        "sha256": sha256_bytes(lr_bytes),
+        "path": filename,
+        "sha256": sha256_bytes(payload),
     }
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -133,7 +165,7 @@ class TestBundleAndReadiness(unittest.TestCase):
     def test_valid_lr_bundle_serves_discovery_and_readiness_with_no_store(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            build_valid_lr_bundle(bundle_dir, model_version="lr-fixture-1")
+            build_valid_bundle(bundle_dir, model_version="lr-fixture-1")
 
             with make_client(bundle_dir) as client:
                 models_res = client.get("/api/v1/models")
@@ -177,7 +209,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             self.assertIsNone(readiness["active_simulation"])
             self.assertEqual([m["model_id"] for m in readiness["models"]], ["logistic_regression", "decision_tree", "ann"])
             self.assertIsNone(readiness["models"][0]["reason"])
-            self.assertEqual(readiness["models"][1]["reason"]["code"], "MODEL_NOT_SUPPORTED")
+            self.assertEqual(readiness["models"][1]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
             self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_NOT_SUPPORTED")
 
     def test_no_bundle_keeps_discovery_up_and_preserves_b1_startup_recovery(self):
@@ -239,7 +271,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             with self.subTest(field=field):
                 with tempfile.TemporaryDirectory() as tmp:
                     bundle_dir = Path(tmp) / "bundle_v1"
-                    manifest = build_valid_lr_bundle(bundle_dir)
+                    manifest = build_valid_bundle(bundle_dir)
                     manifest[field] = 2
                     (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -256,7 +288,7 @@ class TestBundleAndReadiness(unittest.TestCase):
     def test_invalid_manifest_and_missing_or_invalid_shared_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            build_valid_lr_bundle(bundle_dir)
+            build_valid_bundle(bundle_dir)
             (bundle_dir / "manifest.json").write_text("{not-json", encoding="utf-8")
             with make_client(bundle_dir) as client:
                 readiness = client.get("/api/v1/readiness").json()
@@ -264,7 +296,7 @@ class TestBundleAndReadiness(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            manifest = build_valid_lr_bundle(bundle_dir)
+            manifest = build_valid_bundle(bundle_dir)
             del manifest["split_ids"]
             (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with make_client(bundle_dir) as client:
@@ -273,7 +305,7 @@ class TestBundleAndReadiness(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            build_valid_lr_bundle(bundle_dir)
+            build_valid_bundle(bundle_dir)
             (bundle_dir / "preprocessor.json").unlink()
             with make_client(bundle_dir) as client:
                 readiness = client.get("/api/v1/readiness").json()
@@ -281,7 +313,7 @@ class TestBundleAndReadiness(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            manifest = build_valid_lr_bundle(bundle_dir)
+            manifest = build_valid_bundle(bundle_dir)
             bad_labels = {
                 "label_schema_version": 1,
                 "classes": [
@@ -301,7 +333,7 @@ class TestBundleAndReadiness(unittest.TestCase):
         # Tampered preprocessor with unparseable bytes must fail SHA-256 BEFORE decoding JSON
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            build_valid_lr_bundle(bundle_dir)
+            build_valid_bundle(bundle_dir)
             (bundle_dir / "preprocessor.json").write_bytes(b"corrupt non-json bytes")
             with make_client(bundle_dir) as client:
                 readiness = client.get("/api/v1/readiness").json()
@@ -310,7 +342,7 @@ class TestBundleAndReadiness(unittest.TestCase):
         # Tampered LR digest only disables LR
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            build_valid_lr_bundle(bundle_dir)
+            build_valid_bundle(bundle_dir)
             (bundle_dir / "logistic_regression.npz").write_bytes(b"not an npz")
             with make_client(bundle_dir) as client:
                 readiness = client.get("/api/v1/readiness").json()
@@ -324,7 +356,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             with self.subTest(bad_path=bad_path):
                 with tempfile.TemporaryDirectory() as tmp:
                     bundle_dir = Path(tmp) / "bundle_v1"
-                    manifest = build_valid_lr_bundle(bundle_dir)
+                    manifest = build_valid_bundle(bundle_dir)
                     manifest["models"]["logistic_regression"]["path"] = bad_path  # type: ignore[index]
                     (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
                     with make_client(bundle_dir) as client:
@@ -339,7 +371,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             outside = outside_dir / "outside.npz"
             outside.write_bytes(b"outside secret")
             bundle_dir = tmp_path / "bundle_v1"
-            manifest = build_valid_lr_bundle(bundle_dir)
+            manifest = build_valid_bundle(bundle_dir)
             link_target = bundle_dir / "logistic_regression.npz"
             link_target.unlink()
             try:
@@ -366,7 +398,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             tmp_path = Path(tmp)
             bundle_dir = tmp_path / "bundle_v1"
             db_path = tmp_path / "prism.sqlite3"
-            build_valid_lr_bundle(bundle_dir, model_version="lr-fixture-1")
+            build_valid_bundle(bundle_dir, model_version="lr-fixture-1")
 
             with make_client(bundle_dir, db_path=db_path) as client:
                 db_path.unlink()
@@ -384,7 +416,7 @@ class TestBundleAndReadiness(unittest.TestCase):
         # Missing logistic_regression.npz file on disk
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            build_valid_lr_bundle(bundle_dir)
+            build_valid_bundle(bundle_dir)
             (bundle_dir / "logistic_regression.npz").unlink()
             with make_client(bundle_dir) as client:
                 models_res = client.get("/api/v1/models")
@@ -402,7 +434,7 @@ class TestBundleAndReadiness(unittest.TestCase):
         # Omitted logistic_regression entry in manifest.models
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "bundle_v1"
-            manifest = build_valid_lr_bundle(bundle_dir)
+            manifest = build_valid_bundle(bundle_dir)
             manifest["models"] = {}
             (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with make_client(bundle_dir) as client:
@@ -480,8 +512,14 @@ class TestBundleAndReadiness(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     tmp_path = Path(tmp)
                     bundle_dir = tmp_path / "bundle_v1"
-                    build_valid_lr_bundle(bundle_dir)
-                    _rewrite_manifest_with_lr_bytes(bundle_dir, payload_bytes)
+                    build_valid_bundle(bundle_dir)
+                    _rewrite_manifest_model_bytes(
+                        bundle_dir,
+                        "logistic_regression",
+                        "logistic_regression.npz",
+                        payload_bytes,
+                        model_version="lr-fixture-1",
+                    )
                     with make_client(bundle_dir) as client:
                         models_res = client.get("/api/v1/models")
                         readiness_res = client.get("/api/v1/readiness")
@@ -502,11 +540,11 @@ class TestBundleAndReadiness(unittest.TestCase):
             tmp_path = Path(tmp)
             bundle_dir = tmp_path / "bundle_v1"
             db_path = tmp_path / "prism.sqlite3"
-            build_valid_lr_bundle(bundle_dir, model_version="lr-rev-1")
+            build_valid_bundle(bundle_dir, model_version="lr-rev-1")
 
             with make_client(bundle_dir, db_path=db_path) as client:
                 first = client.get("/api/v1/models").json()
-                build_valid_lr_bundle(bundle_dir, model_version="lr-rev-2")
+                build_valid_bundle(bundle_dir, model_version="lr-rev-2")
                 still_first = client.get("/api/v1/models").json()
 
             self.assertEqual(first["models"][0]["model_version"], "lr-rev-1")
@@ -530,14 +568,215 @@ class TestBundleAndReadiness(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
                 bundle_dir = tmp_path / "bundle_v1"
-                build_valid_lr_bundle(bundle_dir)
-                _rewrite_manifest_with_lr_bytes(bundle_dir, b"corrupt-zip")
+                build_valid_bundle(bundle_dir)
+                _rewrite_manifest_model_bytes(
+                    bundle_dir,
+                    "logistic_regression",
+                    "logistic_regression.npz",
+                    b"corrupt-zip",
+                    model_version="lr-fixture-1",
+                )
                 with make_client(bundle_dir) as client:
                     readiness = client.get("/api/v1/readiness").json()
                 self.assertNotIn(str(tmp_path), json.dumps(readiness))
         finally:
             logger.removeHandler(handler)
         self.assertNotIn(str(tmp_path), "\n".join(captured))
+
+    def test_valid_decision_tree_fixture_is_ready_in_discovery_and_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-fixture-1",
+                decision_tree=default_decision_tree_arrays(),
+                tree_version="dt-fixture-9",
+            )
+
+            with make_client(bundle_dir) as client:
+                models_res = client.get("/api/v1/models")
+                readiness_res = client.get("/api/v1/readiness")
+
+            self.assertEqual(models_res.status_code, 200)
+            self.assertEqual(models_res.headers["cache-control"], "no-store")
+            self.assertEqual(
+                models_res.json(),
+                {
+                    "models": [
+                        {
+                            "model_id": "logistic_regression",
+                            "status": "ready",
+                            "model_version": "lr-fixture-1",
+                            "source": "trained",
+                        },
+                        {
+                            "model_id": "decision_tree",
+                            "status": "ready",
+                            "model_version": "dt-fixture-9",
+                            "source": "trained",
+                        },
+                        {
+                            "model_id": "ann",
+                            "status": "unavailable",
+                            "model_version": None,
+                            "source": None,
+                        },
+                    ]
+                },
+            )
+
+            self.assertEqual(readiness_res.status_code, 200)
+            self.assertEqual(readiness_res.headers["cache-control"], "no-store")
+            readiness = readiness_res.json()
+            self.assertEqual(readiness["service"], {"status": "ready", "reason": None})
+            self.assertEqual(readiness["storage"], {"status": "ready", "reason": None})
+            self.assertEqual(readiness["models"][1]["status"], "ready")
+            self.assertEqual(readiness["models"][1]["model_version"], "dt-fixture-9")
+            self.assertEqual(readiness["models"][1]["source"], "trained")
+            self.assertIsNone(readiness["models"][1]["reason"])
+            self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_NOT_SUPPORTED")
+
+    def test_malformed_decision_tree_only_disables_decision_tree_while_lr_stays_ready(self):
+        feature_count = len(FEATURE_NAMES)
+
+        def npz_bytes(**arrays: np.ndarray) -> bytes:
+            buf = io.BytesIO()
+            np.savez(buf, **arrays)
+            return buf.getvalue()
+
+        valid = default_decision_tree_arrays()
+
+        # Missing required array
+        missing_arr = {k: v for k, v in valid.items() if k != "class_counts"}
+        # Wrong dtype on threshold
+        bad_dtype = {**valid, "threshold": valid["threshold"].astype(np.float32)}
+        # Non-finite threshold
+        nan_threshold = {**valid, "threshold": np.array([np.inf, 0.0, 0.0], dtype=np.float64)}
+        # Unpaired leaf sentinel
+        unpaired_leaf = {**valid, "right_child": np.array([2, 0, -1], dtype=np.int64)}
+        # Out-of-bounds child index
+        oob_child = {**valid, "right_child": np.array([9, -1, -1], dtype=np.int64)}
+        # Out-of-bounds internal feature index
+        oob_feature = {**valid, "feature_index": np.array([feature_count, -1, -1], dtype=np.int64)}
+        # Cycle in tree graph
+        cycle = {
+            **valid,
+            "feature_index": np.array([0, 0, -1], dtype=np.int64),
+            "left_child": np.array([1, 0, -1], dtype=np.int64),
+            "right_child": np.array([2, 2, -1], dtype=np.int64),
+        }
+        # Unreachable node
+        unreachable = {
+            "feature_index": np.array([0, -1, -1, -1], dtype=np.int64),
+            "threshold": np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float64),
+            "left_child": np.array([1, -1, -1, -1], dtype=np.int64),
+            "right_child": np.array([2, -1, -1, -1], dtype=np.int64),
+            "class_counts": np.array([[5, 5], [4, 1], [1, 4], [2, 2]], dtype=np.int64),
+        }
+        # Zero leaf class distribution
+        zero_leaf = {
+            **valid,
+            "class_counts": np.array([[5, 5], [0, 0], [1, 4]], dtype=np.int64),
+        }
+        # Pickled object array
+        obj_thresh = np.empty((3,), dtype=object)
+        obj_thresh.fill("bad")
+        pickled = {**valid, "threshold": obj_thresh}
+
+        cases = [
+            ("missing_array", npz_bytes(**missing_arr)),
+            ("bad_dtype", npz_bytes(**bad_dtype)),
+            ("inf_threshold", npz_bytes(**nan_threshold)),
+            ("unpaired_leaf", npz_bytes(**unpaired_leaf)),
+            ("oob_child", npz_bytes(**oob_child)),
+            ("oob_feature", npz_bytes(**oob_feature)),
+            ("cycle", npz_bytes(**cycle)),
+            ("unreachable", npz_bytes(**unreachable)),
+            ("zero_leaf", npz_bytes(**zero_leaf)),
+            ("pickled_object", npz_bytes(**pickled)),
+            ("corrupt_archive", b"not-a-zip"),
+        ]
+
+        for label, payload in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    bundle_dir = tmp_path / "bundle_v1"
+                    build_valid_bundle(
+                        bundle_dir,
+                        model_version="lr-still-ready",
+                        decision_tree=valid,
+                        tree_version="dt-broken",
+                    )
+                    _rewrite_manifest_model_bytes(
+                        bundle_dir,
+                        "decision_tree",
+                        "decision_tree.npz",
+                        payload,
+                        model_version="dt-broken",
+                    )
+
+                    with make_client(bundle_dir) as client:
+                        models_res = client.get("/api/v1/models")
+                        readiness_res = client.get("/api/v1/readiness")
+
+                    self.assertEqual(models_res.status_code, 200)
+                    models = models_res.json()["models"]
+                    self.assertEqual(models[0]["status"], "ready")
+                    self.assertEqual(models[0]["model_version"], "lr-still-ready")
+                    self.assertEqual(models[0]["source"], "trained")
+
+                    self.assertEqual(models[1]["status"], "unavailable")
+                    self.assertIsNone(models[1]["model_version"])
+                    self.assertIsNone(models[1]["source"])
+
+                    readiness = readiness_res.json()
+                    self.assertEqual(readiness["models"][0]["status"], "ready")
+                    self.assertEqual(readiness["models"][1]["status"], "unavailable")
+                    self.assertEqual(readiness["models"][1]["reason"]["code"], "MODEL_ARTIFACT_INVALID")
+                    self.assertNotIn(str(tmp_path), readiness["models"][1]["reason"]["message"])
+                    self.assertNotIn("Traceback", readiness["models"][1]["reason"]["message"])
+
+    def test_missing_or_tampered_decision_tree_keeps_logistic_regression_ready(self):
+        # Missing decision_tree.npz on disk
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-ready-1",
+                decision_tree=default_decision_tree_arrays(),
+                tree_version="dt-missing-file",
+            )
+            (bundle_dir / "decision_tree.npz").unlink()
+            with make_client(bundle_dir) as client:
+                models_res = client.get("/api/v1/models")
+                readiness_res = client.get("/api/v1/readiness")
+
+            models = models_res.json()["models"]
+            self.assertEqual(models[0]["status"], "ready")
+            self.assertEqual(models[0]["model_version"], "lr-ready-1")
+            self.assertEqual(models[1]["status"], "unavailable")
+            self.assertIsNone(models[1]["model_version"])
+            self.assertIsNone(models[1]["source"])
+            readiness = readiness_res.json()
+            self.assertEqual(readiness["models"][1]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
+
+        # Tampered decision_tree.npz digest
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-ready-2",
+                decision_tree=default_decision_tree_arrays(),
+                tree_version="dt-bad-digest",
+            )
+            (bundle_dir / "decision_tree.npz").write_bytes(b"tampered bytes")
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+            self.assertEqual(readiness["models"][0]["status"], "ready")
+            self.assertEqual(readiness["models"][1]["status"], "unavailable")
+            self.assertEqual(readiness["models"][1]["reason"]["code"], "COMPONENT_DIGEST_MISMATCH")
 
 
 if __name__ == "__main__":

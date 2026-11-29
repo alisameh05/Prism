@@ -9,7 +9,7 @@ from typing import Any, Literal, Mapping
 
 from backend.config import Settings
 from backend.storage import SCHEMA_VERSION
-from core.bundle_loader import LoadedLogisticRegressionHandle, load_bundle
+from core.bundle_loader import ModelHandle, load_bundle
 from core.contracts import MODEL_IDS, LabelMap
 from core.features import Preprocessor
 
@@ -50,7 +50,7 @@ class ModelEntry:
     reason: ReadinessReason | None
     preprocessor: Preprocessor | None = None
     label_map: LabelMap | None = None
-    handle: LoadedLogisticRegressionHandle | None = None
+    handle: ModelHandle | None = None
 
     def to_discovery_dict(self) -> dict[str, Any]:
         return {
