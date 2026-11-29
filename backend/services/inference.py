@@ -8,7 +8,6 @@ import time
 from typing import Any, Callable, Literal
 
 from backend.services.registry import ModelEntry
-from core.models.logistic_regression import predict_one
 
 logger = logging.getLogger("prism.inference")
 
@@ -71,7 +70,7 @@ def run_inference(
     try:
         started_at = clock()
         features = entry.preprocessor.transform_one(request_text)
-        class_index, confidence = predict_one(features, entry.handle.params)
+        class_index, confidence = entry.handle.predict(features)
         finished_at = clock()
     except Exception as exc:
         logger.error("Inference execution failed for model %s", entry.model_id)

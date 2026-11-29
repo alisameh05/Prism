@@ -115,6 +115,16 @@ class ModelRegistry:
         connection: sqlite3.Connection | None = None
         try:
             connection = sqlite3.connect(uri, uri=True, timeout=1.0)
+            connection.execute("PRAGMA foreign_keys = ON")
+            fk_row = connection.execute("PRAGMA foreign_keys").fetchone()
+            if fk_row is None or int(fk_row[0]) != 1:
+                return ComponentReadiness(
+                    status="unavailable",
+                    reason=ReadinessReason(
+                        code="STORAGE_UNAVAILABLE",
+                        message="Application storage foreign-key enforcement is unavailable.",
+                    ),
+                )
             version_row = connection.execute("PRAGMA user_version").fetchone()
             if version_row is None or int(version_row[0]) != SCHEMA_VERSION:
                 return ComponentReadiness(

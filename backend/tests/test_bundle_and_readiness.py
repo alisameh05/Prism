@@ -380,6 +380,38 @@ class TestBundleAndReadiness(unittest.TestCase):
             self.assertEqual(readiness["models"][0]["status"], "ready")
             self.assertEqual(readiness["models"][0]["model_version"], "lr-fixture-1")
 
+    def test_missing_logistic_regression_artifact_only_disables_logistic_regression(self):
+        # Missing logistic_regression.npz file on disk
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_lr_bundle(bundle_dir)
+            (bundle_dir / "logistic_regression.npz").unlink()
+            with make_client(bundle_dir) as client:
+                models_res = client.get("/api/v1/models")
+                readiness_res = client.get("/api/v1/readiness")
+
+            self.assertEqual(models_res.status_code, 200)
+            self.assertEqual(models_res.json()["models"][0]["status"], "unavailable")
+            self.assertIsNone(models_res.json()["models"][0]["model_version"])
+            self.assertIsNone(models_res.json()["models"][0]["source"])
+            readiness = readiness_res.json()
+            self.assertEqual(readiness["service"]["status"], "ready")
+            self.assertEqual(readiness["storage"]["status"], "ready")
+            self.assertEqual(readiness["models"][0]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
+
+        # Omitted logistic_regression entry in manifest.models
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            manifest = build_valid_lr_bundle(bundle_dir)
+            manifest["models"] = {}
+            (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+            self.assertEqual(readiness["service"]["status"], "ready")
+            self.assertEqual(readiness["storage"]["status"], "ready")
+            self.assertEqual(readiness["models"][0]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
+
     def test_invalid_logistic_regression_arrays_and_pickle_rejection(self):
         feature_count = len(FEATURE_NAMES)
         class_count = 2
@@ -428,6 +460,11 @@ class TestBundleAndReadiness(unittest.TestCase):
         # 6. Corrupt zip archive
         corrupt_bytes = b"not-a-zip-archive"
 
+        # 7. Valid .npy array masquerading as .npz archive
+        npy_buf = io.BytesIO()
+        np.save(npy_buf, np.zeros((feature_count, class_count), dtype=np.float64), allow_pickle=False)
+        npy_bytes = npy_buf.getvalue()
+
         cases = [
             ("wrong_name", wrong_name_bytes),
             ("wrong_shape", wrong_shape_bytes),
@@ -435,6 +472,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             ("nan_value", nan_bytes),
             ("pickled_object", pickled_bytes),
             ("corrupt_npz", corrupt_bytes),
+            ("npy_instead_of_npz", npy_bytes),
         ]
 
         for label, payload_bytes in cases:

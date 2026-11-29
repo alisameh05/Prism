@@ -30,6 +30,20 @@ def is_exact_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def require_supported_version(
+    value: Any,
+    expected: int,
+    *,
+    invalid_code: str,
+    label: str,
+) -> int:
+    if not is_exact_int(value):
+        raise ArtifactValidationError(invalid_code, f"{label} must be an integer.")
+    if value != expected:
+        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", f"{label} is not supported.")
+    return value
+
+
 def require_non_empty_str(value: Any, code: str, message: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ArtifactValidationError(code, message)
@@ -86,11 +100,12 @@ class LabelMap:
     def from_dict(cls, payload: Any) -> LabelMap:
         if not isinstance(payload, Mapping):
             raise ArtifactValidationError("SHARED_ARTIFACT_INVALID", "Label map must be a JSON object.")
-        version = payload.get("label_schema_version")
-        if not is_exact_int(version):
-            raise ArtifactValidationError("SHARED_ARTIFACT_INVALID", "Label schema version must be an integer.")
-        if version != SUPPORTED_LABEL_SCHEMA_VERSION:
-            raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Label schema version is not supported.")
+        version = require_supported_version(
+            payload.get("label_schema_version"),
+            SUPPORTED_LABEL_SCHEMA_VERSION,
+            invalid_code="SHARED_ARTIFACT_INVALID",
+            label="Label schema version",
+        )
 
         raw_classes = payload.get("classes")
         if not isinstance(raw_classes, list) or len(raw_classes) < 2:

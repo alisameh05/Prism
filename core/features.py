@@ -10,7 +10,11 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from core.contracts import ArtifactValidationError, SUPPORTED_FEATURE_SCHEMA_VERSION, is_exact_int
+from core.contracts import (
+    ArtifactValidationError,
+    SUPPORTED_FEATURE_SCHEMA_VERSION,
+    require_supported_version,
+)
 from core.request_parser import parse_http_request
 
 
@@ -217,11 +221,12 @@ class Preprocessor:
     def from_dict(cls, payload: Any) -> Preprocessor:
         if not isinstance(payload, Mapping):
             raise ArtifactValidationError("SHARED_ARTIFACT_INVALID", "Preprocessor must be a JSON object.")
-        version = payload.get("feature_schema_version")
-        if not is_exact_int(version):
-            raise ArtifactValidationError("SHARED_ARTIFACT_INVALID", "Feature schema version must be an integer.")
-        if version != SUPPORTED_FEATURE_SCHEMA_VERSION:
-            raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Feature schema version is not supported.")
+        version = require_supported_version(
+            payload.get("feature_schema_version"),
+            SUPPORTED_FEATURE_SCHEMA_VERSION,
+            invalid_code="SHARED_ARTIFACT_INVALID",
+            label="Feature schema version",
+        )
 
         raw_names = payload.get("feature_names")
         if not isinstance(raw_names, list) or tuple(raw_names) != FEATURE_NAMES:

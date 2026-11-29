@@ -12,6 +12,7 @@ from typing import Any, Literal, Mapping
 import zipfile
 
 import numpy as np
+from numpy.lib.npyio import NpzFile
 
 from core.contracts import (
     MODEL_IDS,
@@ -23,12 +24,16 @@ from core.contracts import (
     ComponentRef,
     LabelMap,
     ModelComponentRef,
-    is_exact_int,
     require_non_empty_str,
     require_sha256_hex,
+    require_supported_version,
 )
 from core.features import Preprocessor
-from core.models.logistic_regression import LogisticRegressionParams, validate_logistic_regression_arrays
+from core.models.logistic_regression import (
+    LogisticRegressionParams,
+    predict_one as predict_logistic_regression_one,
+    validate_logistic_regression_arrays,
+)
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,11 @@ class LoadedLogisticRegressionHandle:
     model_version: str
     source: Literal["trained"]
     params: LogisticRegressionParams
+
+    def predict(self, features: np.ndarray) -> tuple[int, float]:
+        """Run the Logistic Regression forward pass on one standardized feature vector."""
+
+        return predict_logistic_regression_one(features, self.params)
 
 
 @dataclass(frozen=True)
@@ -144,23 +154,24 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
     if not isinstance(payload, Mapping):
         raise ArtifactValidationError("BUNDLE_INVALID", "Bundle manifest must be a JSON object.")
 
-    bundle_version = payload.get("bundle_schema_version")
-    if not is_exact_int(bundle_version):
-        raise ArtifactValidationError("BUNDLE_INVALID", "bundle_schema_version must be an integer.")
-    if bundle_version != SUPPORTED_BUNDLE_SCHEMA_VERSION:
-        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Bundle schema version is not supported.")
-
-    feature_version = payload.get("feature_schema_version")
-    if not is_exact_int(feature_version):
-        raise ArtifactValidationError("BUNDLE_INVALID", "feature_schema_version must be an integer.")
-    if feature_version != SUPPORTED_FEATURE_SCHEMA_VERSION:
-        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Feature schema version is not supported.")
-
-    label_version = payload.get("label_schema_version")
-    if not is_exact_int(label_version):
-        raise ArtifactValidationError("BUNDLE_INVALID", "label_schema_version must be an integer.")
-    if label_version != SUPPORTED_LABEL_SCHEMA_VERSION:
-        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Label schema version is not supported.")
+    bundle_version = require_supported_version(
+        payload.get("bundle_schema_version"),
+        SUPPORTED_BUNDLE_SCHEMA_VERSION,
+        invalid_code="BUNDLE_INVALID",
+        label="bundle_schema_version",
+    )
+    feature_version = require_supported_version(
+        payload.get("feature_schema_version"),
+        SUPPORTED_FEATURE_SCHEMA_VERSION,
+        invalid_code="BUNDLE_INVALID",
+        label="feature_schema_version",
+    )
+    label_version = require_supported_version(
+        payload.get("label_schema_version"),
+        SUPPORTED_LABEL_SCHEMA_VERSION,
+        invalid_code="BUNDLE_INVALID",
+        label="label_schema_version",
+    )
 
     bundle_id = require_non_empty_str(payload.get("bundle_id"), "BUNDLE_INVALID", "bundle_id must be a non-empty string.")
     dataset_revision = require_non_empty_str(
@@ -225,10 +236,6 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
         except ArtifactValidationError as exc:
             parsed_models[model_id] = exc
 
-    benchmark_ref = None
-    if payload.get("benchmark") is not None:
-        benchmark_ref = _parse_component_ref(payload.get("benchmark"), code="BUNDLE_INVALID", label="Benchmark")
-
     return BundleManifest(
         bundle_schema_version=bundle_version,
         bundle_id=bundle_id,
@@ -239,7 +246,7 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
         preprocessor=preprocessor_ref,
         labels=labels_ref,
         models=parsed_models,
-        benchmark=benchmark_ref,
+        benchmark=None,
     )
 
 
@@ -282,14 +289,25 @@ def _load_logistic_regression(
             ComponentRef(path=entry.path, sha256=entry.sha256),
             missing_code="MODEL_ARTIFACT_MISSING",
         )
+        archive: Any = None
         try:
-            with np.load(io.BytesIO(raw_bytes), allow_pickle=False) as archive:
-                arrays = {name: archive[name] for name in archive.files}
-        except (OSError, ValueError, zipfile.BadZipFile, EOFError, KeyError) as exc:
+            archive = np.load(io.BytesIO(raw_bytes), allow_pickle=False)
+            if not isinstance(archive, NpzFile):
+                raise ArtifactValidationError(
+                    "MODEL_ARTIFACT_INVALID",
+                    "Logistic Regression artifact must be a NumPy .npz archive.",
+                )
+            arrays = {name: archive[name] for name in archive.files}
+        except ArtifactValidationError:
+            raise
+        except (OSError, ValueError, TypeError, zipfile.BadZipFile, EOFError, KeyError) as exc:
             raise ArtifactValidationError(
                 "MODEL_ARTIFACT_INVALID",
                 "Logistic Regression parameter archive is unreadable or invalid.",
             ) from exc
+        finally:
+            if hasattr(archive, "close"):
+                archive.close()
 
         params = validate_logistic_regression_arrays(arrays, feature_count=feature_count, class_count=class_count)
     except ArtifactValidationError as exc:
@@ -332,29 +350,26 @@ def _all_unavailable_from_shared(code: str, message: str) -> dict[str, LoadedMod
     }
 
 
+def _failed_bundle(code: str, message: str) -> LoadedBundle:
+    reason = (code, message)
+    return LoadedBundle(
+        manifest=None,
+        preprocessor=None,
+        label_map=None,
+        models=_all_unavailable_from_shared(*reason),
+        shared_reason=reason,
+    )
+
+
 def load_bundle(bundle_dir: Path) -> LoadedBundle:
     """Validate and load bundle v1 shared state and supported models without training."""
 
     try:
         if not bundle_dir.exists() or not bundle_dir.is_dir():
-            reason = ("BUNDLE_MISSING", "No model bundle is installed.")
-            return LoadedBundle(
-                manifest=None,
-                preprocessor=None,
-                label_map=None,
-                models=_all_unavailable_from_shared(*reason),
-                shared_reason=reason,
-            )
+            return _failed_bundle("BUNDLE_MISSING", "No model bundle is installed.")
         bundle_root = bundle_dir.resolve(strict=True)
     except OSError:
-        reason = ("BUNDLE_MISSING", "No model bundle is installed.")
-        return LoadedBundle(
-            manifest=None,
-            preprocessor=None,
-            label_map=None,
-            models=_all_unavailable_from_shared(*reason),
-            shared_reason=reason,
-        )
+        return _failed_bundle("BUNDLE_MISSING", "No model bundle is installed.")
 
     try:
         manifest_path = _resolve_contained_file(bundle_root, "manifest.json", missing_code="BUNDLE_MISSING")
@@ -377,14 +392,7 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
         if label_map.label_schema_version != manifest.label_schema_version:
             raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Label schema version does not match manifest.")
     except ArtifactValidationError as exc:
-        reason = (exc.code, exc.safe_message)
-        return LoadedBundle(
-            manifest=None,
-            preprocessor=None,
-            label_map=None,
-            models=_all_unavailable_from_shared(*reason),
-            shared_reason=reason,
-        )
+        return _failed_bundle(exc.code, exc.safe_message)
 
     feature_count = len(preprocessor.feature_names)
     class_count = len(label_map.classes)
