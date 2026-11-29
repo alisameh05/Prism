@@ -8,6 +8,7 @@ import sqlite3
 from typing import Any, Literal, Mapping
 
 from backend.config import Settings
+from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
 from backend.storage import SCHEMA_VERSION
 from core.bundle_loader import ModelHandle, load_bundle
 from core.contracts import MODEL_IDS, LabelMap
@@ -100,6 +101,14 @@ class ModelRegistry:
             raise KeyError(f"Unknown model_id: {model_id}")
         return self._models[model_id]
 
+    def trained_model_versions(self) -> dict[str, str]:
+        """Return the installed revisions eligible for trained demo and evidence checks."""
+        return {
+            model_id: entry.model_version
+            for model_id, entry in self._models.items()
+            if entry.status == "ready" and entry.source == "trained" and entry.model_version is not None
+        }
+
     def check_storage_readiness(self) -> ComponentReadiness:
         """Perform a non-mutating check against the initialized SQLite store."""
 
@@ -168,6 +177,16 @@ def build_registry(settings: Settings) -> ModelRegistry:
     entries: dict[str, ModelEntry] = {}
     for model_id in MODEL_IDS:
         outcome = loaded.models[model_id]
+        if outcome.status == "unavailable" and settings.allow_mocks:
+            entries[model_id] = ModelEntry(
+                model_id=model_id,
+                status="ready",
+                model_version=f"mock-{model_id}-{MOCK_FIXTURE_VERSION}",
+                source="mock",
+                reason=None,
+                label_map=MOCK_LABEL_MAP,
+            )
+            continue
         reason = (
             ReadinessReason(code=outcome.reason_code, message=outcome.reason_message)
             if outcome.status != "ready" and outcome.reason_code and outcome.reason_message

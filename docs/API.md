@@ -77,7 +77,7 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
 
 ### Analyze one request
 
-Pass nonblank `request_text` as classifier input. The installed label map supplies `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Confidence is the model’s estimated score for the predicted class. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
+Pass nonblank `request_text` as classifier input. Trained inference uses the installed label map for `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Trained confidence is the model’s estimated score for the predicted class. Explicit development mocks use deterministic binary fixture classes and synthetic confidence with `source: mock` and a `mock-` revision. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
 
 Request body
 

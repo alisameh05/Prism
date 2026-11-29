@@ -27,7 +27,7 @@ The default listener is `http://127.0.0.1:8000`. Set these variables before star
 | `PRISM_DB_PATH` | `data/prism.sqlite3` | Local SQLite database path. |
 | `PRISM_BUNDLE_DIR` | `artifacts/bundle_v1` | Installed model bundle directory. |
 | `PRISM_SAMPLES_DIR` | `artifacts/samples` | Installed sample directory. |
-| `PRISM_ALLOW_MOCKS` | `false` | Explicit development-only mock inference switch. |
+| `PRISM_ALLOW_MOCKS` | `false` | Set to `true` to enable development mocks for unavailable trained models. |
 
 ## Installing a bundle v1 fixture
 
@@ -55,6 +55,22 @@ curl.exe -i http://127.0.0.1:8000/api/v1/readiness
 
 - `GET /api/v1/models` returns `200` with `logistic_regression`, `decision_tree`, and `ann` in order. Valid models report `"status": "ready"`, their `model_version`, and `"source": "trained"`; unavailable models report `"model_version": null` and `"source": null`.
 - `GET /api/v1/readiness` returns `200` with independent `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation` (`null` until B4) states.
+
+## Enable development mocks
+
+In a dedicated PowerShell terminal, set the switch and use a separate development database.
+
+```powershell
+$env:PRISM_DB_PATH = Join-Path ([System.IO.Path]::GetTempPath()) "prism-dev-$([guid]::NewGuid()).sqlite3"
+$env:PRISM_ALLOW_MOCKS = 'true'
+python -m backend
+```
+
+In another terminal, run the discovery and readiness commands above. Each unavailable trained model now shows `"status": "ready"`, `"source": "mock"`, and a stable `mock-` revision such as `mock-ann-v1`. This also works without an installed bundle. Valid trained models keep `"source": "trained"` and their installed revisions.
+
+The shared inference service uses the same deterministic binary fixture for each mock model. It returns `normal` or `malicious` with a fixed confidence for that outcome and records the selected mock revision and source. The scores are synthetic. Use `ModelRegistry.trained_model_versions()` for trained demo and benchmark revision checks. It lists only ready trained revisions.
+
+To disable mocks, stop the API, run `Remove-Item Env:PRISM_ALLOW_MOCKS` in the startup terminal, and restart it. Close the dedicated terminal when you finish using the development settings.
 
 ## Restart to reload
 

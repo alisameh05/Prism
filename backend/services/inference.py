@@ -7,6 +7,7 @@ import logging
 import time
 from typing import Any, Callable, Literal
 
+from backend.services.development_mock import predict_mock
 from backend.services.registry import ModelEntry
 
 logger = logging.getLogger("prism.inference")
@@ -52,7 +53,7 @@ def run_inference(
     *,
     clock: Callable[[], float] = time.perf_counter,
 ) -> InferenceResult:
-    """Run shared preprocessing and model forward pass for one validated request."""
+    """Run the resolved provider for one validated request."""
 
     if not isinstance(request_text, str) or not request_text.strip():
         raise ValueError("request_text must contain at least one non-whitespace character.")
@@ -61,16 +62,25 @@ def run_inference(
         entry.status != "ready"
         or entry.model_version is None
         or entry.source is None
-        or entry.preprocessor is None
         or entry.label_map is None
-        or entry.handle is None
     ):
         raise ModelUnavailableError("Selected model is currently unavailable.")
 
+    if entry.source == "mock":
+        predict = predict_mock
+    else:
+        preprocessor, handle = entry.preprocessor, entry.handle
+        if preprocessor is None or handle is None:
+            raise ModelUnavailableError("Selected model is currently unavailable.")
+
+        def predict_trained(request_text: str) -> tuple[int, float]:
+            return handle.predict(preprocessor.transform_one(request_text))
+
+        predict = predict_trained
+
     try:
         started_at = clock()
-        features = entry.preprocessor.transform_one(request_text)
-        class_index, confidence = entry.handle.predict(features)
+        class_index, confidence = predict(request_text)
         finished_at = clock()
     except Exception as exc:
         logger.error("Inference execution failed for model %s", entry.model_id)

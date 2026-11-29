@@ -15,11 +15,61 @@ from backend.services.inference import (
     run_inference,
 )
 from backend.services.registry import build_registry
-from backend.tests.test_bundle_and_readiness import build_valid_bundle
+from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays, default_decision_tree_arrays
 from core.features import FEATURE_NAMES
 
 
 class TestInferenceService(unittest.TestCase):
+    def test_only_ready_trained_revisions_are_eligible_for_trained_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            settings = Settings(bundle_dir=bundle_dir, allow_mocks=True)
+            self.assertEqual(build_registry(settings).trained_model_versions(), {})
+
+            build_valid_bundle(bundle_dir, decision_tree=default_decision_tree_arrays(), ann=default_ann_arrays())
+            all_trained = {"logistic_regression": "lr-fixture-1", "decision_tree": "dt-fixture-1", "ann": "ann-fixture-1"}
+            self.assertEqual(build_registry(settings).trained_model_versions(), all_trained)
+
+            (bundle_dir / "ann.npz").unlink()
+            registry = build_registry(settings)
+            self.assertEqual(registry.get_model("ann").source, "mock")
+            self.assertEqual(
+                registry.trained_model_versions(),
+                {"logistic_regression": "lr-fixture-1", "decision_tree": "dt-fixture-1"},
+            )
+            trained = run_inference(registry.get_model("logistic_regression"), "GET /health HTTP/1.1\r\n\r\n")
+            self.assertEqual((trained.source, trained.model_version), ("trained", "lr-fixture-1"))
+
+    def test_mock_prediction_is_deterministic_and_uses_the_discovered_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(bundle_dir=Path(tmp) / "missing_bundle", allow_mocks=True)
+            entry = build_registry(settings).get_model("ann")
+            fixtures = (
+                ("GET /health HTTP/1.1\r\n\r\n", "normal", "Normal", 0.88),
+                ("GET /example HTTP/1.1\r\n\r\n", "malicious", "Malicious", 0.91),
+            )
+            for request_text, class_id, class_label, confidence in fixtures:
+                with self.subTest(class_id=class_id):
+                    results = []
+                    for _ in range(2):
+                        clock = iter((0.0, 0.00125))
+                        results.append(run_inference(entry, request_text, clock=lambda: next(clock)))
+
+                    self.assertEqual(results[0], results[1])
+                    self.assertEqual(
+                        results[0].to_prediction_dict(),
+                        {
+                            "model_id": "ann",
+                            "model_version": entry.model_version,
+                            "source": "mock",
+                            "class_id": class_id,
+                            "class_label": class_label,
+                            "classification": class_id,
+                            "confidence": confidence,
+                            "inference_time_ms": 1.25,
+                        },
+                    )
+
     def test_logistic_regression_predicts_normal_and_malicious_with_exact_identity_and_clock(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
