@@ -344,12 +344,16 @@ def connect_database(path: Path) -> sqlite3.Connection:
 def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | None:
     if row is None:
         return None
-    operation_key, kind, state, receipt_data = row
+    operation_key, kind, state, request_id, alert_id, receipt_data = row
+    wire_state = "failed_uncommitted" if state == "uncommitted" else state
     return {
         "operation_key": operation_key,
         "kind": kind,
-        "state": state,
-        "retry_eligible": state in ("interrupted", "uncommitted"),
+        "state": wire_state,
+        "retry_eligible": (
+            state in ("interrupted", "uncommitted")
+            and request_id is None and alert_id is None and receipt_data is None
+        ),
         "result": json.loads(receipt_data) if state == "committed" and receipt_data else None,
     }
 
@@ -360,7 +364,7 @@ def get_operation(path: Path, operation_key: str) -> dict[str, object] | None:
     try:
         with connect_database(path) as connection:
             row = connection.execute(
-                "SELECT operation_key, kind, state, receipt_data FROM operation_keys "
+                "SELECT operation_key, kind, state, request_id, alert_id, receipt_data FROM operation_keys "
                 "WHERE operation_key = ?", (operation_key,),
             ).fetchone()
         return _operation_from_row(row)
@@ -380,7 +384,8 @@ def _existing_operation(
 ) -> dict[str, object] | None:
     row = connection.execute(
         "SELECT kind, input_identity, expected_model_id, expected_model_revision, "
-        "expected_provider, state, receipt_data FROM operation_keys WHERE operation_key = ?",
+        "expected_provider, state, receipt_data, request_id, alert_id "
+        "FROM operation_keys WHERE operation_key = ?",
         (operation_key,),
     ).fetchone()
     if row is None:
@@ -392,6 +397,8 @@ def _existing_operation(
     if row[5] == "active":
         raise OperationConflict("OPERATION_IN_PROGRESS")
     if row[5] in ("interrupted", "uncommitted"):
+        if row[6] is not None or row[7] is not None or row[8] is not None:
+            raise OperationConflict("OPERATION_IN_PROGRESS")
         return None
     raise OperationConflict("OPERATION_IN_PROGRESS")
 
@@ -436,7 +443,8 @@ def reserve_operation(
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT kind, input_identity, expected_model_id, expected_model_revision, "
-                "expected_provider, state, receipt_data FROM operation_keys WHERE operation_key = ?",
+                "expected_provider, state, receipt_data, request_id, alert_id "
+                "FROM operation_keys WHERE operation_key = ?",
                 (operation_key,),
             ).fetchone()
             if row is not None:
@@ -449,11 +457,15 @@ def reserve_operation(
                     raise OperationConflict("OPERATION_IN_PROGRESS")
                 if row[5] not in ("interrupted", "uncommitted"):
                     raise OperationConflict("OPERATION_IN_PROGRESS")
-                connection.execute(
+                if row[6] is not None or row[7] is not None or row[8] is not None:
+                    raise OperationConflict("OPERATION_IN_PROGRESS")
+                cursor = connection.execute(
                     "UPDATE operation_keys SET state = 'active', updated_at = ? "
                     "WHERE operation_key = ? AND state IN ('interrupted', 'uncommitted')",
                     (created_at, operation_key),
                 )
+                if cursor.rowcount != 1:
+                    raise StorageError("Retry reservation could not be confirmed.")
             else:
                 connection.execute(
                     "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
@@ -461,6 +473,11 @@ def reserve_operation(
                     "VALUES (?, 'prediction', ?, ?, ?, ?, 'active', ?, ?)",
                     (operation_key, input_identity, model_id, model_revision, provider, created_at, created_at),
                 )
+            state = connection.execute(
+                "SELECT state FROM operation_keys WHERE operation_key = ?", (operation_key,),
+            ).fetchone()
+            if state is None or state[0] != "active":
+                raise StorageError("Prediction operation is not active.")
             connection.commit()
         return None
     except OperationConflict:
@@ -470,17 +487,35 @@ def reserve_operation(
 
 
 def mark_operation_uncommitted(path: Path, operation_key: str, updated_at: str) -> None:
-    """Record that inference finished without committing a prediction result."""
+    """Mark an active operation retryable only after its empty outcome is durable."""
 
     try:
         with connect_database(path) as connection:
-            connection.execute(
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
                 "UPDATE operation_keys SET state = 'uncommitted', updated_at = ? "
-                "WHERE operation_key = ? AND kind = 'prediction' AND state = 'active'",
+                "WHERE operation_key = ? AND kind = 'prediction' AND state = 'active' "
+                "AND request_id IS NULL AND alert_id IS NULL AND receipt_data IS NULL",
                 (updated_at, operation_key),
             )
-    except sqlite3.Error as exc:
+            if cursor.rowcount != 1:
+                raise StorageError("Operation outcome could not be confirmed.")
+            connection.commit()
+    except (sqlite3.Error, StorageError) as exc:
+        try:
+            operation = get_operation(path, operation_key)
+        except StorageError:
+            operation = None
+        if operation is not None and operation["state"] == "failed_uncommitted" and operation["retry_eligible"]:
+            return
         raise StorageError("Operation update failed.") from exc
+
+    try:
+        operation = get_operation(path, operation_key)
+    except StorageError as exc:
+        raise StorageError("Operation update could not be verified.") from exc
+    if operation is None or operation["state"] != "failed_uncommitted" or not operation["retry_eligible"]:
+        raise StorageError("Operation update could not be verified.")
 
 
 def save_tracked_prediction(

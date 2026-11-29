@@ -326,7 +326,7 @@ class TestManualPredictions(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(missing.json()["error"]["code"], "RECORD_NOT_FOUND")
 
-    def test_overlapping_identical_submissions_dispatch_once(self):
+    def test_overlapping_identical_retries_dispatch_once(self):
         entered_inference = threading.Event()
         finish_inference = threading.Event()
         from backend.api import routes_models
@@ -343,6 +343,13 @@ class TestManualPredictions(unittest.TestCase):
             "operation_key": "operation_overlap", "expected_model_version": "lr-manual-4",
             "expected_source": "trained",
         }
+        from backend.services.inference import PredictionFailedError
+
+        with patch("backend.api.routes_models.run_inference", side_effect=PredictionFailedError()):
+            initial_failure = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(initial_failure.status_code, 500)
+        self.assertTrue(self.client.get("/api/v1/operations/operation_overlap").json()["retry_eligible"])
+
         with patch("backend.api.routes_models.run_inference", side_effect=slow_inference) as dispatch:
             with ThreadPoolExecutor(max_workers=2) as executor:
                 first_future = executor.submit(self.client.post, "/api/v1/predictions", json=body)
@@ -405,18 +412,62 @@ class TestManualPredictions(unittest.TestCase):
         self.client_context.__exit__(None, None, None)
         self.client_context = None
         settings = self.settings
-        with TestClient(create_app(settings), base_url=f"http://{settings.host}:{settings.port}") as client:
-            recovered = client.get("/api/v1/operations/operation_retry")
-            retried = client.post("/api/v1/predictions", json={
-                "model_id": "logistic_regression", "request_text": request_text,
-                "operation_key": "operation_retry", "expected_model_version": "lr-manual-4",
-                "expected_source": "trained",
-            })
+        from backend.services.inference import run_inference
+
+        with patch("backend.api.routes_models.run_inference", wraps=run_inference) as inference:
+            with TestClient(create_app(settings), base_url=f"http://{settings.host}:{settings.port}") as client:
+                recovered = client.get("/api/v1/operations/operation_retry")
+                inference.assert_not_called()
+                retried = client.post("/api/v1/predictions", json={
+                    "model_id": "logistic_regression", "request_text": request_text,
+                    "operation_key": "operation_retry", "expected_model_version": "lr-manual-4",
+                    "expected_source": "trained",
+                })
+                inference.assert_called_once()
         self.assertEqual(recovered.status_code, 200, recovered.text)
         self.assertEqual(recovered.json()["state"], "interrupted")
         self.assertTrue(recovered.json()["retry_eligible"])
+        self.assertIsNone(recovered.json()["result"])
         self.assertEqual(retried.status_code, 200, retried.text)
         self.assertEqual(retried.json()["save_receipt"]["save_status"], "saved")
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+
+    def test_interrupted_retry_rejects_stale_revision_without_dispatch(self):
+        request_text = "GET /stale-retry HTTP/1.1"
+        identity = hashlib.sha256(
+            json.dumps(["logistic_regression", request_text], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        reserve_operation(
+            self.db_path, operation_key="operation_stale_retry", input_identity=identity,
+            model_id="logistic_regression", model_revision="lr-manual-4", provider="trained",
+            created_at="2026-01-01T00:00:00Z",
+        )
+        self.client_context.__exit__(None, None, None)
+        self.client_context = None
+
+        changed_bundle = self.root / "changed-retry-bundle"
+        build_valid_bundle(changed_bundle, model_version="lr-manual-7")
+        settings = load_settings({
+            "PRISM_DB_PATH": str(self.db_path), "PRISM_BUNDLE_DIR": str(changed_bundle),
+            "PRISM_SAMPLES_DIR": str(self.root / "samples"),
+        })
+        with patch("backend.api.routes_models.run_inference") as inference:
+            with TestClient(create_app(settings), base_url=f"http://{settings.host}:{settings.port}") as client:
+                recovered = client.get("/api/v1/operations/operation_stale_retry")
+                retried = client.post("/api/v1/predictions", json={
+                    "model_id": "logistic_regression", "request_text": request_text,
+                    "operation_key": "operation_stale_retry", "expected_model_version": "lr-manual-4",
+                    "expected_source": "trained",
+                })
+        self.assertEqual(recovered.json()["state"], "interrupted")
+        self.assertTrue(recovered.json()["retry_eligible"])
+        self.assertEqual(retried.status_code, 409)
+        self.assertEqual(retried.json()["error"]["code"], "MODEL_REVISION_MISMATCH")
+        inference.assert_not_called()
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
 
     def test_failed_inference_marks_operation_retryable(self):
         from backend.api import routes_models
@@ -432,10 +483,104 @@ class TestManualPredictions(unittest.TestCase):
         self.assertEqual(failed.status_code, 500)
         self.assertEqual(failed.json()["error"]["code"], "PREDICTION_FAILED")
         state = self.client.get("/api/v1/operations/operation_uncommitted")
-        self.assertEqual(state.json()["state"], "uncommitted")
+        self.assertEqual(state.json()["state"], "failed_uncommitted")
         self.assertTrue(state.json()["retry_eligible"])
         retried = self.client.post("/api/v1/predictions", json=body)
         self.assertEqual(retried.status_code, 200, retried.text)
+
+    def test_confirmed_tracked_save_rollback_returns_prediction_and_allows_one_retry(self):
+        body = {
+            "model_id": "logistic_regression", "request_text": "POST /rollback HTTP/1.1\r\n\r\n",
+            "operation_key": "operation_rollback", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        with connect_database(self.db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_tracked_prediction_save BEFORE INSERT ON alerts "
+                "BEGIN SELECT RAISE(ABORT, 'injected rollback'); END"
+            )
+
+        failed = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertIn("class_id", failed.json())
+        self.assertEqual(failed.json()["save_receipt"], {
+            "save_status": "failed", "request_id": None, "alert_id": None,
+            "operation_key": body["operation_key"],
+        })
+        state = self.client.get("/api/v1/operations/operation_rollback")
+        self.assertEqual(state.json()["state"], "failed_uncommitted")
+        self.assertTrue(state.json()["retry_eligible"])
+        self.assertIsNone(state.json()["result"])
+
+        with connect_database(self.db_path) as connection:
+            connection.execute("DROP TRIGGER fail_tracked_prediction_save")
+        retried = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["save_receipt"]["save_status"], "saved")
+        replay = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(replay.json(), retried.json())
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+
+    def test_inference_failure_stays_blocked_when_retry_state_cannot_be_verified(self):
+        from backend.api import routes_models
+        from backend.services.inference import PredictionFailedError
+
+        body = {
+            "model_id": "logistic_regression", "request_text": "GET /blocked HTTP/1.1",
+            "operation_key": "operation_blocked", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        with connect_database(self.db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER block_retry_state BEFORE UPDATE OF state ON operation_keys "
+                "WHEN NEW.state = 'uncommitted' "
+                "BEGIN SELECT RAISE(ABORT, 'injected state failure'); END"
+            )
+
+        with patch("backend.api.routes_models.run_inference", side_effect=PredictionFailedError()):
+            failed = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(failed.status_code, 500)
+        self.assertEqual(failed.json()["error"]["code"], "PREDICTION_FAILED")
+        self.assertNotIn("class_id", failed.json())
+        state = self.client.get("/api/v1/operations/operation_blocked")
+        self.assertEqual(state.json()["state"], "active")
+        self.assertFalse(state.json()["retry_eligible"])
+        blocked = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["error"]["code"], "OPERATION_IN_PROGRESS")
+
+    def test_rollback_stays_unresolved_and_blocked_when_retry_state_cannot_be_verified(self):
+        body = {
+            "model_id": "logistic_regression", "request_text": "POST /unresolved HTTP/1.1\r\n\r\n",
+            "operation_key": "operation_unresolved", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        with connect_database(self.db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_unresolved_save BEFORE INSERT ON alerts "
+                "BEGIN SELECT RAISE(ABORT, 'injected rollback'); END"
+            )
+            connection.execute(
+                "CREATE TRIGGER block_unresolved_state BEFORE UPDATE OF state ON operation_keys "
+                "WHEN NEW.state = 'uncommitted' "
+                "BEGIN SELECT RAISE(ABORT, 'injected state failure'); END"
+            )
+
+        failed = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertEqual(failed.json()["save_receipt"]["save_status"], "unresolved")
+        self.assertIsNone(failed.json()["save_receipt"]["request_id"])
+        state = self.client.get("/api/v1/operations/operation_unresolved")
+        self.assertEqual(state.json()["state"], "active")
+        self.assertFalse(state.json()["retry_eligible"])
+        blocked = self.client.post("/api/v1/predictions", json=body)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["error"]["code"], "OPERATION_IN_PROGRESS")
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
 
     def test_tracked_reservation_storage_failure_is_sanitized(self):
         with connect_database(self.db_path) as connection:
@@ -474,15 +619,18 @@ class TestManualPredictions(unittest.TestCase):
             "operation_key": "operation_atomic", "expected_model_version": "lr-manual-4",
             "expected_source": "trained",
         })
-        self.assertEqual(failed.status_code, 500)
-        self.assertEqual(failed.json()["error"]["code"], "STORAGE_FAILED")
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertEqual(failed.json()["save_receipt"]["save_status"], "failed")
+        self.assertIsNone(failed.json()["save_receipt"]["request_id"])
+        self.assertIsNone(failed.json()["save_receipt"]["alert_id"])
         with connect_database(self.db_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
             state = connection.execute(
                 "SELECT state FROM operation_keys WHERE operation_key = 'operation_atomic'"
             ).fetchone()[0]
-        self.assertEqual(state, "active")
+        self.assertEqual(state, "uncommitted")
+        self.assertTrue(self.client.get("/api/v1/operations/operation_atomic").json()["retry_eligible"])
 
 
 if __name__ == "__main__":
