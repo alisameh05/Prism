@@ -194,26 +194,34 @@ def make_client(
             yield client
 
 
-def write_valid_sample_pack(samples_dir: Path, manifest: dict[str, object]) -> Path:
+def write_valid_sample_pack(
+    samples_dir: Path,
+    manifest: dict[str, object],
+    *,
+    samples: list[dict[str, object]] | None = None,
+    dataset_revision: str | None = None,
+    split_id: str | None = None,
+) -> Path:
     samples_dir.mkdir(parents=True, exist_ok=True)
     pack_path = samples_dir / "sample-pack.json"
+    pack_samples = samples or [
+        {
+            "sample_id": "test-normal-1",
+            "class_id": "normal",
+            "request_text": "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
+        },
+        {
+            "sample_id": "test-malicious-1",
+            "class_id": "sql_injection",
+            "request_text": "GET /search?q=%27%20OR%201%3D1 HTTP/1.1\r\nHost: example.test\r\n\r\n",
+        },
+    ]
     payload: dict[str, object] = {
         "schema_version": 1,
-        "dataset_revision": manifest["dataset_revision"],
+        "dataset_revision": dataset_revision if dataset_revision is not None else manifest["dataset_revision"],
         "split": "test",
-        "split_id": manifest["split_ids"]["test"],  # type: ignore[index]
-        "samples": [
-            {
-                "sample_id": "test-normal-1",
-                "class_id": "normal",
-                "request_text": "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
-            },
-            {
-                "sample_id": "test-malicious-1",
-                "class_id": "sql_injection",
-                "request_text": "GET /search?q=%27%20OR%201%3D1 HTTP/1.1\r\nHost: example.test\r\n\r\n",
-            },
-        ],
+        "split_id": split_id if split_id is not None else manifest["split_ids"]["test"],  # type: ignore[index]
+        "samples": pack_samples,
     }
     identity_payload = {key: payload[key] for key in ("dataset_revision", "split", "split_id", "samples")}
     canonical = json.dumps(
@@ -472,6 +480,284 @@ class TestBundleAndReadiness(unittest.TestCase):
                     self.assertEqual(readiness["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
                     self.assertNotIn(str(tmp_path), json.dumps(readiness["sample_pack"]))
                     self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_sample_pack_validator_returns_ordered_snapshot_for_run_binding(self):
+        from backend.services.sample_pack import validate_sample_pack
+        from core.bundle_loader import load_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            samples_dir = tmp_path / "samples"
+            db_path = tmp_path / "prism.sqlite3"
+            manifest = build_valid_bundle(bundle_dir)
+            ordered_samples = [
+                {"sample_id": "s-2", "class_id": "sql_injection", "request_text": "GET /a HTTP/1.1\r\n\r\n"},
+                {"sample_id": "s-1", "class_id": "normal", "request_text": "GET /b HTTP/1.1\r\n\r\n"},
+                {"sample_id": "s-3", "class_id": "normal", "request_text": "  GET /c HTTP/1.1  "},
+            ]
+            pack_path = write_valid_sample_pack(samples_dir, manifest, samples=ordered_samples)
+            raw_pack = json.loads(pack_path.read_text(encoding="utf-8"))
+            loaded_bundle = load_bundle(bundle_dir)
+
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                registry = client.app.state.registry
+                result = registry.validate_sample_pack()
+                direct = validate_sample_pack(
+                    samples_dir,
+                    dataset_revision=registry.dataset_revision,
+                    split_ids=registry.split_ids,
+                    label_map=loaded_bundle.label_map,
+                )
+
+            self.assertEqual(result, direct)
+            self.assertEqual(result.readiness.status, "ready")
+            self.assertIsNone(result.readiness.reason)
+            self.assertIsNotNone(result.snapshot)
+            assert result.snapshot is not None
+            self.assertEqual(result.snapshot.sample_pack_id, raw_pack["sample_pack_id"])
+            self.assertEqual(result.snapshot.dataset_revision, manifest["dataset_revision"])
+            self.assertEqual(result.snapshot.split, "test")
+            self.assertEqual(result.snapshot.split_id, manifest["split_ids"]["test"])  # type: ignore[index]
+            self.assertEqual(
+                [(item.sample_id, item.class_id, item.request_text) for item in result.snapshot.samples],
+                [(item["sample_id"], item["class_id"], item["request_text"]) for item in ordered_samples],
+            )
+
+    def test_sample_pack_enforces_utf8_byte_limit_encodability_and_installed_label_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            samples_dir = tmp_path / "samples"
+            db_path = tmp_path / "prism.sqlite3"
+            manifest = build_valid_bundle(bundle_dir)
+
+            # Exact 65,536 decoded UTF-8 byte boundary (32,768 * 2-byte chars) is accepted.
+            boundary_text = "é" * 32768
+            write_valid_sample_pack(
+                samples_dir,
+                manifest,
+                samples=[
+                    {"sample_id": "boundary-normal", "class_id": "normal", "request_text": boundary_text},
+                    {"sample_id": "boundary-malicious", "class_id": "sql_injection", "request_text": "GET /?q=1 HTTP/1.1"},
+                ],
+            )
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                boundary_readiness = client.get("/api/v1/readiness").json()
+                boundary_snapshot = client.app.state.registry.validate_sample_pack().snapshot
+            self.assertEqual(boundary_readiness["sample_pack"], {"status": "ready", "reason": None})
+            self.assertIsNotNone(boundary_snapshot)
+            assert boundary_snapshot is not None
+            self.assertEqual(boundary_snapshot.samples[0].request_text, boundary_text)
+
+            # Exceeding 65,536 UTF-8 bytes is rejected even when sample_pack_id matches canonical content.
+            for oversized_label, oversized_text in (
+                ("65537 ascii bytes", "a" * 65537),
+                ("65538 utf8 bytes", "é" * 32769),
+            ):
+                with self.subTest(case=oversized_label):
+                    write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "too-large-normal", "class_id": "normal", "request_text": oversized_text},
+                            {"sample_id": "valid-malicious", "class_id": "sql_injection", "request_text": "GET /?q=1 HTTP/1.1"},
+                        ],
+                    )
+                    with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                        readiness = client.get("/api/v1/readiness").json()
+                        validation = client.app.state.registry.validate_sample_pack()
+                    self.assertEqual(readiness["sample_pack"]["status"], "unavailable")
+                    self.assertEqual(readiness["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+                    self.assertNotIn(str(tmp_path), json.dumps(readiness["sample_pack"]))
+                    self.assertIsNone(validation.snapshot)
+                    self.assertEqual(readiness["models"][0]["status"], "ready")
+
+            # Unencodable lone UTF-16 surrogate in JSON must return 200 SAMPLE_PACK_UNAVAILABLE, never 500.
+            surrogate_samples = [
+                {"sample_id": "surrogate-normal", "class_id": "normal", "request_text": "SURROGATE_MARKER"},
+                {"sample_id": "valid-malicious", "class_id": "sql_injection", "request_text": "GET /?q=1 HTTP/1.1"},
+            ]
+            pack_path = write_valid_sample_pack(samples_dir, manifest, samples=surrogate_samples)
+            raw_json = pack_path.read_text(encoding="utf-8").replace("SURROGATE_MARKER", r"\ud800")
+            pack_path.write_text(raw_json, encoding="utf-8")
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                surrogate_res = client.get("/api/v1/readiness")
+                validation = client.app.state.registry.validate_sample_pack()
+            self.assertEqual(surrogate_res.status_code, 200)
+            self.assertEqual(surrogate_res.headers["cache-control"], "no-store")
+            self.assertEqual(surrogate_res.json()["sample_pack"]["status"], "unavailable")
+            self.assertEqual(surrogate_res.json()["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+            self.assertIsNone(validation.snapshot)
+
+            # Installed label map is required even when PRISM_ALLOW_MOCKS=true.
+            mock_pack_samples = [
+                {"sample_id": "mock-normal", "class_id": "normal", "request_text": "GET / HTTP/1.1"},
+                {"sample_id": "mock-malicious", "class_id": "malicious", "request_text": "GET /bad HTTP/1.1"},
+            ]
+            write_valid_sample_pack(samples_dir, manifest, samples=mock_pack_samples)
+            (bundle_dir / "labels.json").unlink()
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir, allow_mocks="true") as client:
+                mock_readiness = client.get("/api/v1/readiness").json()
+                mock_validation = client.app.state.registry.validate_sample_pack()
+            self.assertEqual(mock_readiness["models"][0]["status"], "ready")
+            self.assertEqual(mock_readiness["models"][0]["source"], "mock")
+            self.assertEqual(mock_readiness["sample_pack"]["status"], "unavailable")
+            self.assertEqual(mock_readiness["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+            self.assertIsNone(mock_validation.snapshot)
+
+    def test_fresh_readiness_rechecks_sample_pack_changes_and_restorations_after_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            samples_dir = tmp_path / "samples"
+            db_path = tmp_path / "prism.sqlite3"
+            manifest = build_valid_bundle(
+                bundle_dir,
+                decision_tree=default_decision_tree_arrays(),
+                ann=default_ann_arrays(),
+            )
+            write_valid_benchmark_evidence(bundle_dir, manifest)
+
+            # Start with samples_dir missing, then restore a valid sample-pack.json without restarting.
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                self.assertEqual(client.app.state.registry.startup_sample_pack_state.status, "unavailable")
+                initial_res = client.get("/api/v1/readiness")
+                self.assertEqual(initial_res.status_code, 200)
+                self.assertEqual(initial_res.headers["cache-control"], "no-store")
+                initial = initial_res.json()
+                self.assertEqual(initial["sample_pack"]["status"], "unavailable")
+                self.assertEqual(initial["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+                self.assertEqual(initial["benchmark_evidence"], {"status": "ready", "reason": None})
+                self.assertTrue(all(m["status"] == "ready" for m in initial["models"]))
+
+                write_valid_sample_pack(samples_dir, manifest)
+                restored_res = client.get("/api/v1/readiness")
+                self.assertEqual(restored_res.status_code, 200)
+                self.assertEqual(restored_res.headers["cache-control"], "no-store")
+                restored = restored_res.json()
+                self.assertEqual(restored["sample_pack"], {"status": "ready", "reason": None})
+                self.assertEqual(restored["benchmark_evidence"], {"status": "ready", "reason": None})
+                self.assertEqual(restored["storage"], {"status": "ready", "reason": None})
+                self.assertEqual(restored["service"], {"status": "ready", "reason": None})
+                self.assertIsNone(restored["active_simulation"])
+                self.assertTrue(all(m["status"] == "ready" for m in restored["models"]))
+
+            # Start ready, mutate/corrupt/delete after startup, and restore again on a fresh readiness read.
+            pack_path = write_valid_sample_pack(samples_dir, manifest)
+            sentinel = "INERT_PACK_CANARY"
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                self.assertEqual(client.app.state.registry.startup_sample_pack_state.status, "ready")
+                ready_res = client.get("/api/v1/readiness")
+                self.assertEqual(ready_res.status_code, 200)
+                self.assertEqual(ready_res.json()["sample_pack"], {"status": "ready", "reason": None})
+
+                invalid_mutations = {
+                    "stale digest after content edit": lambda: pack_path.write_text(
+                        json.dumps({
+                            **json.loads(pack_path.read_text(encoding="utf-8")),
+                            "samples": [
+                                {"sample_id": "test-normal-1", "class_id": "normal", "request_text": f"GET /{sentinel} HTTP/1.1"},
+                                {"sample_id": "test-malicious-1", "class_id": "sql_injection", "request_text": "GET /?q=1 HTTP/1.1"},
+                            ],
+                        }),
+                        encoding="utf-8",
+                    ),
+                    "mismatched dataset_revision": lambda: write_valid_sample_pack(
+                        samples_dir, manifest, dataset_revision="other-ds"
+                    ),
+                    "mismatched split_id": lambda: write_valid_sample_pack(
+                        samples_dir, manifest, split_id="other-split-test"
+                    ),
+                    "duplicate sample_id": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "dup-id", "class_id": "normal", "request_text": "GET /1 HTTP/1.1"},
+                            {"sample_id": "dup-id", "class_id": "sql_injection", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "blank request_text": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "blank-1", "class_id": "normal", "request_text": "   \r\n\t  "},
+                            {"sample_id": "mal-1", "class_id": "sql_injection", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "missing malicious coverage": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "norm-1", "class_id": "normal", "request_text": "GET /1 HTTP/1.1"},
+                            {"sample_id": "norm-2", "class_id": "normal", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "missing normal coverage": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "mal-1", "class_id": "sql_injection", "request_text": "GET /1 HTTP/1.1"},
+                            {"sample_id": "mal-2", "class_id": "sql_injection", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "unknown reference class": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "norm-1", "class_id": "normal", "request_text": "GET /1 HTTP/1.1"},
+                            {"sample_id": "unk-1", "class_id": "xss", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "oversized sample": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": "big-1", "class_id": "normal", "request_text": "x" * 65537},
+                            {"sample_id": "mal-1", "class_id": "sql_injection", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "malformed json": lambda: pack_path.write_text("{broken", encoding="utf-8"),
+                    "unhashable sample_id": lambda: write_valid_sample_pack(
+                        samples_dir,
+                        manifest,
+                        samples=[
+                            {"sample_id": ["not-a-str"], "class_id": "normal", "request_text": "GET /1 HTTP/1.1"},
+                            {"sample_id": "mal-1", "class_id": "sql_injection", "request_text": "GET /2 HTTP/1.1"},
+                        ],
+                    ),
+                    "deleted pack": lambda: pack_path.unlink(),
+                }
+
+                for case_name, mutate in invalid_mutations.items():
+                    with self.subTest(case=case_name):
+                        mutate()
+                        res = client.get("/api/v1/readiness")
+                        self.assertEqual(res.status_code, 200)
+                        self.assertEqual(res.headers["cache-control"], "no-store")
+                        body = res.json()
+                        self.assertEqual(body["sample_pack"]["status"], "unavailable")
+                        self.assertEqual(body["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+                        serialized_reason = json.dumps(body["sample_pack"])
+                        self.assertNotIn(str(tmp_path), serialized_reason)
+                        self.assertNotIn(sentinel, serialized_reason)
+                        self.assertEqual(body["benchmark_evidence"], {"status": "ready", "reason": None})
+                        self.assertEqual(body["storage"], {"status": "ready", "reason": None})
+                        self.assertTrue(all(m["status"] == "ready" for m in body["models"]))
+
+                replacement_samples = [
+                    {"sample_id": "restored-1", "class_id": "sql_injection", "request_text": "GET /restored-a HTTP/1.1"},
+                    {"sample_id": "restored-2", "class_id": "normal", "request_text": "GET /restored-b HTTP/1.1"},
+                ]
+                write_valid_sample_pack(samples_dir, manifest, samples=replacement_samples)
+                final_res = client.get("/api/v1/readiness")
+                self.assertEqual(final_res.status_code, 200)
+                self.assertEqual(final_res.headers["cache-control"], "no-store")
+                self.assertEqual(final_res.json()["sample_pack"], {"status": "ready", "reason": None})
+                self.assertEqual(
+                    [s.sample_id for s in client.app.state.registry.validate_sample_pack().snapshot.samples],
+                    ["restored-1", "restored-2"],
+                )
 
     def test_sample_pack_content_change_invalidates_its_identity(self):
         with tempfile.TemporaryDirectory() as tmp:

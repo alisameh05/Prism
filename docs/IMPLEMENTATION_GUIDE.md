@@ -156,7 +156,7 @@ Prism/
 │   │   └── evidence/             # Indexed experiment outputs, plots, notebooks/scripts, parity_fixtures.json
 │   └── samples/
 │       ├── manual_samples.json   # Sanitized manual examples
-│       ├── simulation_pack.json  # Held-out test samples with split provenance
+│       ├── sample-pack.json      # Held-out test samples with split provenance (B2.5 D2 schema)
 │       └── demo_bulk.csv         # Demo CSV for Testing Lab rehearsal
 │
 ├── web/                          # Existing Next.js dashboard
@@ -273,10 +273,10 @@ Track B can start immediately after Phase 0 using deterministic development mock
 
 ### Phase B4: Automatic Simulation Coordinator & Server-Owned Lifecycle
 
-- **Goal:** Implement background simulation streaming from `artifacts/samples/simulation_pack.json` with `Start`, `Pause`, `Resume`, `Stop`, and speed adjustment (`0.5..10.0` req/s).
+- **Goal:** Implement background simulation streaming from `artifacts/samples/sample-pack.json` with `Start`, `Pause`, `Resume`, `Stop`, and speed adjustment (`0.5..10.0` req/s).
 - **Requirements covered:** [AD-7](ARCHITECTURE.md#ad-7--runs-have-a-server-owned-lifecycle-adopted), [TR-RUN-02](TRD.md#analysis-and-persistence), [TR-RUN-05](TRD.md#analysis-and-persistence).
 - **Implementation tasks:**
-  1. Validate `simulation_pack.json` at startup and before simulation start (`sample_pack` ID, `test_split` ID, non-empty samples list containing both legitimate and malicious held-out requests). If missing or invalid, return `503 SAMPLE_PACK_UNAVAILABLE`.
+  1. Validate `sample-pack.json` using the shared B2.5 validator at startup, on fresh `GET /api/v1/readiness`, and before simulation start (`schema_version: 1`, canonical `sample_pack_id` digest, matching `dataset_revision` and `split: "test"` / `split_id`, unique `sample_id`s, installed label-map `class_id`s with both `normal` and malicious coverage, and nonblank valid UTF-8 `request_text` within the shared 65,536-byte ceiling). If missing or invalid, report/return `503 SAMPLE_PACK_UNAVAILABLE`.
   2. Implement `POST /api/v1/runs/simulation`:
      - Apply `operation_key` replay protection so a lost start response can be recovered via `GET /api/v1/operations/{operation_key}` or `GET /api/v1/runs/simulation/current`.
      - Reject start with `409 RUN_ALREADY_ACTIVE` if a nonterminal simulation already exists.
@@ -455,7 +455,7 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
      - `preprocessor.json` and `labels.json`
      - `benchmark.json` (with validation recommendation, held-out test metrics, per-class metrics, confusion matrices, computational metrics, experiment records, and the confined `files` index pointing to `evidence/*`)
      - `manifest.json` (`bundle_schema_version: 1`, `bundle_id`, `feature_schema_version`, `label_schema_version`, `dataset_revision`, `split_ids`, per-model `model_version`, and SHA-256 digests of every component file).
-  2. Export `artifacts/samples/simulation_pack.json` containing sanitized legitimate and malicious requests drawn exclusively from the **frozen held-out test split** with their `test_split` ID and source provenance ([AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-RUN-02](TRD.md#analysis-and-persistence)).
+  2. Export `artifacts/samples/sample-pack.json` following the [B2.5 D2 sample-pack schema](API.md#d2-sample-pack-readiness-b25) (`schema_version: 1`, canonical `sample_pack_id`, `dataset_revision`, `split: "test"`, `split_id` matching `manifest.split_ids.test`, and `samples` with unique `sample_id`s, installed label-map `class_id`s covering `normal` and malicious classes, and nonblank UTF-8 `request_text` up to 65,536 decoded UTF-8 bytes) drawn exclusively from the **frozen held-out test split** ([AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-RUN-02](TRD.md#analysis-and-persistence)).
   3. Export `artifacts/samples/demo_bulk.csv` (with `Full_HTTP_Request,Label` rows from held-out test data) and `artifacts/bundle_v1/evidence/parity_fixtures.json` (sanitized sample requests with training-side feature vectors, class probabilities, `class_id`, `classification`, `confidence`, and `model_version` for all three models).
 - **Verification gate:** `core.bundle_loader.verify_and_load("artifacts/bundle_v1")` succeeds with `allow_pickle=False` and all three models report `status: "ready", source: "trained"`.
 

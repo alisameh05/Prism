@@ -12,7 +12,7 @@ from backend.config import Settings
 from backend.services.benchmark_evidence import check_benchmark_evidence_readiness
 from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
 from backend.services.readiness import ComponentReadiness, ReadinessReason
-from backend.services.sample_pack import check_sample_pack_readiness
+from backend.services.sample_pack import SamplePackValidationResult, validate_sample_pack
 from backend.storage import SCHEMA_VERSION
 from core.bundle_loader import ModelHandle, load_bundle
 from core.contracts import MODEL_IDS, LabelMap
@@ -53,19 +53,23 @@ class ModelRegistry:
         self,
         *,
         db_path: Path,
+        samples_dir: Path,
         bundle_id: str | None,
         dataset_revision: str | None,
         split_ids: Mapping[str, str] | None,
+        sample_pack_label_map: LabelMap | None,
         models: Mapping[str, ModelEntry],
         sample_pack_state: ComponentReadiness,
         benchmark_evidence_state: ComponentReadiness,
     ) -> None:
         self.db_path = Path(db_path)
+        self.samples_dir = Path(samples_dir)
         self.bundle_id = bundle_id
         self.dataset_revision = dataset_revision
         self.split_ids = dict(split_ids) if split_ids is not None else None
+        self._sample_pack_label_map = sample_pack_label_map
         self._models = {model_id: models[model_id] for model_id in MODEL_IDS}
-        self._sample_pack_state = sample_pack_state
+        self.startup_sample_pack_state = sample_pack_state
         self._benchmark_evidence_state = benchmark_evidence_state
 
     def list_models(self) -> list[dict[str, Any]]:
@@ -137,13 +141,23 @@ class ModelRegistry:
             if connection is not None:
                 connection.close()
 
+    def validate_sample_pack(self) -> SamplePackValidationResult:
+        """Validate the configured held-out sample pack and return its ordered snapshot."""
+
+        return validate_sample_pack(
+            self.samples_dir,
+            dataset_revision=self.dataset_revision,
+            split_ids=self.split_ids,
+            label_map=self._sample_pack_label_map,
+        )
+
     def readiness(self) -> dict[str, Any]:
         """Return independent readiness states for all subsystems and models."""
 
         return {
             "service": ComponentReadiness(status="ready", reason=None).to_dict(),
             "storage": self.check_storage_readiness().to_dict(),
-            "sample_pack": self._sample_pack_state.to_dict(),
+            "sample_pack": self.validate_sample_pack().readiness.to_dict(),
             "models": [self._models[model_id].to_readiness_dict() for model_id in MODEL_IDS],
             "benchmark_evidence": self._benchmark_evidence_state.to_dict(),
             "active_simulation": None,
@@ -184,14 +198,12 @@ def build_registry(settings: Settings) -> ModelRegistry:
         )
 
     sample_pack_label_map = loaded.label_map
-    if sample_pack_label_map is None and settings.allow_mocks:
-        sample_pack_label_map = MOCK_LABEL_MAP
-    sample_pack_state = check_sample_pack_readiness(
+    sample_pack_state = validate_sample_pack(
         settings.samples_dir,
         dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
         split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
         label_map=sample_pack_label_map,
-    )
+    ).readiness
     benchmark_evidence_state = check_benchmark_evidence_readiness(
         settings.bundle_dir,
         manifest=loaded.manifest,
@@ -206,9 +218,11 @@ def build_registry(settings: Settings) -> ModelRegistry:
 
     return ModelRegistry(
         db_path=settings.db_path,
+        samples_dir=settings.samples_dir,
         bundle_id=loaded.manifest.bundle_id if loaded.manifest is not None else None,
         dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
         split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
+        sample_pack_label_map=sample_pack_label_map,
         models=entries,
         sample_pack_state=sample_pack_state,
         benchmark_evidence_state=benchmark_evidence_state,
