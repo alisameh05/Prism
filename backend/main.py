@@ -5,6 +5,7 @@ from __future__ import annotations
 import uvicorn
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.config import Settings, load_settings
 from backend.errors import http_error_handler, validation_error_handler
@@ -23,9 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.add_exception_handler(RequestValidationError, validation_error_handler)
-    app.add_exception_handler(400, http_error_handler)
-    app.add_exception_handler(404, http_error_handler)
-    app.add_exception_handler(405, http_error_handler)
+    app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_middleware(ApiBoundaryMiddleware, settings=configured)
     app.add_middleware(SafeExceptionMiddleware)
     return app

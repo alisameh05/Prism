@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
@@ -34,6 +34,10 @@ def make_client(settings: Settings | None = None) -> TestClient:
     async def failure(request: Request):
         raw = await request.body()
         raise RuntimeError(raw.decode() + " C:\\private\\prism.sqlite3")
+
+    @app.get("/api/v1/test-http-error")
+    async def http_error():
+        raise HTTPException(status_code=409, detail="INERT_REQUEST_MARKER")
 
     base_host = f"[{configured.host}]" if ":" in configured.host else configured.host
     return TestClient(
@@ -84,6 +88,19 @@ class TestApiBoundary(unittest.TestCase):
             response = client.get("/api/v1/not-installed-yet")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["error"]["code"], "NOT_FOUND")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_http_errors_keep_the_v1_error_envelope(self):
+        with make_client() as client:
+            response = client.get("/api/v1/test-http-error")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {
+            "error": {
+                "code": "HTTP_ERROR",
+                "message": "The request could not be completed.",
+            }
+        })
+        self.assertNotIn("INERT_REQUEST_MARKER", response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
 
 
