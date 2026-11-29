@@ -27,8 +27,8 @@ class TestDurableStorage(unittest.TestCase):
                         ("run_1", "simulation", "{}", "ann", "ann-r1", "trained", "b1", "running", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
                     )
                     connection.execute(
-                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_revision, expected_provider, state, created_at, updated_at) "
-                        "VALUES ('op_1', 'sha256:input', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, created_at, updated_at) "
+                        "VALUES ('op_1', 'sha256:input', 'ann', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                     )
 
             with TestClient(create_app(settings)):
@@ -139,13 +139,13 @@ class TestDurableStorage(unittest.TestCase):
                     "VALUES ('run_1', 'bulk', '{}', 'ann', 'ann-r1', 'trained', 'b1', 'running', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                 )
                 connection.execute(
-                    "INSERT INTO operation_keys (operation_key, input_identity, expected_model_revision, expected_provider, state, created_at, updated_at) "
-                    "VALUES ('op_1', 'sha256:input', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                    "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, created_at, updated_at) "
+                    "VALUES ('op_1', 'sha256:input', 'ann', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                 )
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(
-                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_revision, expected_provider, state, created_at, updated_at) "
-                        "VALUES ('op_1', 'sha256:other', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, created_at, updated_at) "
+                        "VALUES ('op_1', 'sha256:other', 'ann', 'ann-r1', 'trained', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                     )
                 item = "('item_1', 'run_1', 1, 'valid', NULL, 'succeeded', 'saved', NULL, NULL, NULL, NULL, NULL)"
                 connection.execute(
@@ -209,8 +209,23 @@ class TestDurableStorage(unittest.TestCase):
                     )
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute(
-                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_revision, expected_provider, state, request_id, alert_id, created_at, updated_at) "
-                        "VALUES ('op_mismatch', 'sha256:input', 'ann-r1', 'trained', 'committed', 'req_1', 'alert_req_2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, request_id, created_at, updated_at) "
+                        "VALUES ('op_stale_revision', 'sha256:input', 'ann', 'ann-r0', 'trained', 'committed', 'req_1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, request_id, created_at, updated_at) "
+                        "VALUES ('op_wrong_model', 'sha256:input', 'decision_tree', 'ann-r1', 'trained', 'committed', 'req_1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, request_id, created_at, updated_at) "
+                        "VALUES ('op_wrong_provider', 'sha256:input', 'ann', 'ann-r1', 'mock', 'committed', 'req_1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                    )
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute(
+                        "INSERT INTO operation_keys (operation_key, input_identity, expected_model_id, expected_model_revision, expected_provider, state, request_id, alert_id, created_at, updated_at) "
+                        "VALUES ('op_mismatch', 'sha256:input', 'ann', 'ann-r1', 'trained', 'committed', 'req_1', 'alert_req_2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
                     )
 
     def test_storage_errors_use_sanitized_no_store_api_response(self):

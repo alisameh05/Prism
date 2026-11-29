@@ -128,6 +128,7 @@ END;
 CREATE TABLE IF NOT EXISTS operation_keys (
     operation_key TEXT PRIMARY KEY,
     input_identity TEXT NOT NULL,
+    expected_model_id TEXT NOT NULL CHECK (expected_model_id IN ('logistic_regression', 'decision_tree', 'ann')),
     expected_model_revision TEXT NOT NULL,
     expected_provider TEXT NOT NULL CHECK (expected_provider IN ('trained', 'mock')),
     state TEXT NOT NULL CHECK (state IN (
@@ -146,8 +147,19 @@ BEFORE INSERT ON operation_keys
 BEGIN
     SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM requests AS request
-        WHERE request.request_id = NEW.request_id AND request.run_id IS NEW.run_id
+        WHERE request.request_id = NEW.request_id
+          AND request.run_id IS NEW.run_id
+          AND request.model_id = NEW.expected_model_id
+          AND request.model_revision = NEW.expected_model_revision
+          AND request.provider = NEW.expected_provider
     ) THEN RAISE(ABORT, 'operation request must match its run') END;
+    SELECT CASE WHEN NEW.run_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM runs AS run
+        WHERE run.run_id = NEW.run_id
+          AND run.model_revision = NEW.expected_model_revision
+          AND run.model_id = NEW.expected_model_id
+          AND run.provider = NEW.expected_provider
+    ) THEN RAISE(ABORT, 'operation run must match its expected model') END;
     SELECT CASE WHEN NEW.alert_id IS NOT NULL AND (
         NEW.request_id IS NULL OR NOT EXISTS (
             SELECT 1 FROM alerts AS alert
@@ -163,8 +175,19 @@ BEFORE UPDATE OF request_id, alert_id, run_id ON operation_keys
 BEGIN
     SELECT CASE WHEN NEW.request_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM requests AS request
-        WHERE request.request_id = NEW.request_id AND request.run_id IS NEW.run_id
+        WHERE request.request_id = NEW.request_id
+          AND request.run_id IS NEW.run_id
+          AND request.model_id = NEW.expected_model_id
+          AND request.model_revision = NEW.expected_model_revision
+          AND request.provider = NEW.expected_provider
     ) THEN RAISE(ABORT, 'operation request must match its run') END;
+    SELECT CASE WHEN NEW.run_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM runs AS run
+        WHERE run.run_id = NEW.run_id
+          AND run.model_revision = NEW.expected_model_revision
+          AND run.model_id = NEW.expected_model_id
+          AND run.provider = NEW.expected_provider
+    ) THEN RAISE(ABORT, 'operation run must match its expected model') END;
     SELECT CASE WHEN NEW.alert_id IS NOT NULL AND (
         NEW.request_id IS NULL OR NOT EXISTS (
             SELECT 1 FROM alerts AS alert
