@@ -10,7 +10,7 @@ from typing import Any, Literal, Mapping
 
 from core.contracts import LabelMap, is_exact_int
 
-from backend.config import MAX_REQUEST_TEXT_BYTES, utf8_request_text_length
+from backend.config import MAX_REQUEST_TEXT_BYTES, nonblank_utf8_byte_length
 from backend.services.readiness import ComponentReadiness, ReadinessReason
 
 
@@ -42,14 +42,6 @@ class ValidatedSamplePack:
     split: Literal["test"]
     split_id: str
     samples: tuple[SamplePackSample, ...]
-
-    def input_source_dict(self) -> dict[str, str]:
-        return {
-            "sample_pack_id": self.sample_pack_id,
-            "dataset_revision": self.dataset_revision,
-            "split": self.split,
-            "split_id": self.split_id,
-        }
 
 
 @dataclass(frozen=True)
@@ -123,8 +115,8 @@ def validate_sample_pack(
         class_id = sample["class_id"]
         request_text = sample["request_text"]
         try:
-            utf8_request_text_length(sample_id)
-            if utf8_request_text_length(request_text) > MAX_REQUEST_TEXT_BYTES:
+            nonblank_utf8_byte_length(sample_id, field_name="sample_id")
+            if nonblank_utf8_byte_length(request_text, field_name="request_text") > MAX_REQUEST_TEXT_BYTES:
                 return _unavailable_result()
         except ValueError:
             return _unavailable_result()
@@ -160,23 +152,6 @@ def validate_sample_pack(
         samples=tuple(validated_samples),
     )
     return SamplePackValidationResult(readiness=ComponentReadiness(status="ready"), snapshot=snapshot)
-
-
-def check_sample_pack_readiness(
-    samples_dir: Path,
-    *,
-    dataset_revision: str | None,
-    split_ids: Mapping[str, str] | None,
-    label_map: LabelMap | None,
-) -> ComponentReadiness:
-    """Verify a local pack's shape, labels, and held-out provenance without exposing diagnostics."""
-
-    return validate_sample_pack(
-        samples_dir,
-        dataset_revision=dataset_revision,
-        split_ids=split_ids,
-        label_map=label_map,
-    ).readiness
 
 
 def _non_empty_string(value: Any) -> bool:

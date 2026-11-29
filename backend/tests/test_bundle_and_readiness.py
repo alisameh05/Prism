@@ -621,6 +621,7 @@ class TestBundleAndReadiness(unittest.TestCase):
 
             # Start with samples_dir missing, then restore a valid sample-pack.json without restarting.
             with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                self.assertEqual(client.app.state.registry.startup_sample_pack_state.status, "unavailable")
                 initial_res = client.get("/api/v1/readiness")
                 self.assertEqual(initial_res.status_code, 200)
                 self.assertEqual(initial_res.headers["cache-control"], "no-store")
@@ -646,6 +647,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             pack_path = write_valid_sample_pack(samples_dir, manifest)
             sentinel = "INERT_PACK_CANARY"
             with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
+                self.assertEqual(client.app.state.registry.startup_sample_pack_state.status, "ready")
                 ready_res = client.get("/api/v1/readiness")
                 self.assertEqual(ready_res.status_code, 200)
                 self.assertEqual(ready_res.json()["sample_pack"], {"status": "ready", "reason": None})

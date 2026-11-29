@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, model_validator, field_validator
 from pydantic_core import PydanticCustomError
 
-from backend.config import MAX_REQUEST_TEXT_BYTES, utf8_request_text_length
+from backend.config import MAX_REQUEST_TEXT_BYTES, nonblank_utf8_byte_length
 from backend.errors import api_error
 from backend.services.inference import ModelUnavailableError, PredictionFailedError, run_inference
 from backend.services.registry import ModelRegistry
@@ -72,7 +72,7 @@ class PredictionRequest(BaseModel):
     @field_validator("request_text")
     @classmethod
     def validate_request_text(cls, value: str) -> str:
-        byte_length = utf8_request_text_length(value)
+        byte_length = nonblank_utf8_byte_length(value, field_name="request_text")
         if byte_length > MAX_REQUEST_TEXT_BYTES:
             raise PydanticCustomError(
                 "request_too_large", "Request text exceeds the 64 KiB UTF-8 limit."
