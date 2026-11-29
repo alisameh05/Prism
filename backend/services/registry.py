@@ -13,7 +13,12 @@ from backend.services.benchmark_evidence import check_benchmark_evidence_readine
 from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
 from backend.services.readiness import ComponentReadiness, ReadinessReason
 from backend.services.sample_pack import SamplePackValidationResult, validate_sample_pack
-from backend.storage import SCHEMA_VERSION
+from backend.storage import (
+    SCHEMA_VERSION,
+    TERMINAL_SIMULATION_STATES,
+    StorageError,
+    get_current_simulation_snapshot,
+)
 from core.bundle_loader import ModelHandle, load_bundle
 from core.contracts import MODEL_IDS, LabelMap
 from core.features import Preprocessor
@@ -153,14 +158,27 @@ class ModelRegistry:
 
     def readiness(self) -> dict[str, Any]:
         """Return independent readiness states for all subsystems and models."""
-
+        storage = self.check_storage_readiness()
+        active_simulation = None
+        try:
+            active_simulation = get_current_simulation_snapshot(self.db_path)
+            if active_simulation is not None and active_simulation["state"] in TERMINAL_SIMULATION_STATES:
+                active_simulation = None
+        except StorageError:
+            storage = ComponentReadiness(
+                status="unavailable",
+                reason=ReadinessReason(
+                    code="STORAGE_UNAVAILABLE",
+                    message="Application storage is currently unavailable.",
+                ),
+            )
         return {
             "service": ComponentReadiness(status="ready", reason=None).to_dict(),
-            "storage": self.check_storage_readiness().to_dict(),
+            "storage": storage.to_dict(),
             "sample_pack": self.validate_sample_pack().readiness.to_dict(),
             "models": [self._models[model_id].to_readiness_dict() for model_id in MODEL_IDS],
             "benchmark_evidence": self._benchmark_evidence_state.to_dict(),
-            "active_simulation": None,
+            "active_simulation": active_simulation,
         }
 
 
