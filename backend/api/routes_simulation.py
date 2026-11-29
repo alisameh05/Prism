@@ -1,0 +1,157 @@
+"""Verified simulation admission and durable status routes."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+import re
+from typing import Literal
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, field_validator
+from starlette.concurrency import run_in_threadpool
+
+from backend.errors import api_error
+from backend.services.registry import ModelRegistry
+from backend.services.simulation import SimulationCoordinator
+from backend.storage import (
+    OperationConflict,
+    StorageError,
+    get_simulation_snapshot,
+    resolve_simulation_start,
+)
+from core.contracts import MODEL_IDS
+
+
+router = APIRouter(prefix="/api/v1/runs/simulation", tags=["simulation"])
+
+
+class SimulationStartRequest(BaseModel):
+    """Strict input contract for a verified simulation start."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operation_key: str
+    model_id: str
+    expected_model_version: str
+    expected_source: Literal["trained", "mock"]
+    requests_per_second: float = 2.0
+
+    @field_validator("operation_key")
+    @classmethod
+    def validate_operation_key(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", value, flags=re.ASCII):
+            raise ValueError("operation_key must contain 8 to 128 ASCII letters, digits, underscores, or hyphens")
+        return value
+
+    @field_validator("model_id")
+    @classmethod
+    def validate_model_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("model_id must be nonblank")
+        return value
+
+    @field_validator("expected_model_version")
+    @classmethod
+    def validate_expected_model_version(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("expected_model_version must be nonblank")
+        return value
+
+    @field_validator("requests_per_second", mode="before")
+    @classmethod
+    def validate_rate_type(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("requests_per_second must be a finite number")
+        if not math.isfinite(float(value)) or not 0.5 <= float(value) <= 10.0:
+            raise ValueError("requests_per_second is outside the supported range")
+        return float(value)
+
+
+def _timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _conflict(exc: OperationConflict) -> JSONResponse:
+    messages = {
+        "OPERATION_KEY_CONFLICT": "The operation key is already bound to another start.",
+        "OPERATION_IN_PROGRESS": "The start operation is already in progress.",
+        "RUN_ALREADY_ACTIVE": "A simulation is already active.",
+    }
+    return api_error(409, exc.code, messages[exc.code])
+
+
+@router.post("")
+async def start_simulation(body: SimulationStartRequest, request: Request) -> JSONResponse:
+    registry: ModelRegistry = request.app.state.registry
+    coordinator: SimulationCoordinator = request.app.state.simulation_coordinator
+    input_identity = hashlib.sha256(
+        json.dumps(["simulation_start", body.requests_per_second], separators=(",", ":")).encode("ascii")
+    ).hexdigest()
+    try:
+        replay = await run_in_threadpool(
+            resolve_simulation_start,
+            registry.db_path,
+            operation_key=body.operation_key,
+            input_identity=input_identity,
+            model_id=body.model_id,
+            model_revision=body.expected_model_version,
+            provider=body.expected_source,
+        )
+    except OperationConflict as exc:
+        return _conflict(exc)
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
+    if replay is not None:
+        return JSONResponse(status_code=200, content=replay)
+
+    if body.model_id not in MODEL_IDS:
+        return api_error(422, "UNKNOWN_MODEL", "The selected model is not supported.")
+    try:
+        model = registry.get_model(body.model_id)
+    except KeyError:
+        return api_error(422, "UNKNOWN_MODEL", "The selected model is not supported.")
+    if (
+        model.status != "ready"
+        or model.model_version is None
+        or model.source is None
+        or (model.source == "trained" and (model.handle is None or model.preprocessor is None))
+    ):
+        return api_error(503, "MODEL_UNAVAILABLE", "The selected model is currently unavailable.")
+    if model.model_version != body.expected_model_version or model.source != body.expected_source:
+        return api_error(409, "MODEL_REVISION_MISMATCH", "The selected model revision or provider has changed.")
+
+    validation = await run_in_threadpool(registry.validate_sample_pack)
+    if validation.snapshot is None or registry.bundle_id is None:
+        return api_error(503, "SAMPLE_PACK_UNAVAILABLE", "The verified sample pack is currently unavailable.")
+    pack = validation.snapshot
+    try:
+        snapshot, admitted = await coordinator.admit_and_start(
+            operation_key=body.operation_key,
+            input_identity=input_identity,
+            model=model,
+            pack=pack,
+            rate=body.requests_per_second,
+        )
+    except OperationConflict as exc:
+        return _conflict(exc)
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
+    if admitted:
+        return JSONResponse(status_code=201, content=snapshot)
+    return JSONResponse(status_code=200, content=snapshot)
+
+
+@router.get("/{run_id}")
+async def read_simulation(run_id: str, request: Request) -> JSONResponse:
+    registry: ModelRegistry = request.app.state.registry
+    try:
+        snapshot = await run_in_threadpool(get_simulation_snapshot, registry.db_path, run_id)
+    except StorageError:
+        return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
+    if snapshot is None:
+        return api_error(404, "RECORD_NOT_FOUND", "The requested simulation was not found.")
+    return JSONResponse(status_code=200, content=snapshot)
