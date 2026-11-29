@@ -18,8 +18,9 @@ class StrictMutation(BaseModel):
     value: str
 
 
-def make_client() -> TestClient:
-    app = create_app(Settings())
+def make_client(settings: Settings | None = None) -> TestClient:
+    configured = settings or Settings()
+    app = create_app(configured)
 
     @app.get("/api/v1/test-success")
     async def success():
@@ -34,7 +35,12 @@ def make_client() -> TestClient:
         raw = await request.body()
         raise RuntimeError(raw.decode() + " C:\\private\\prism.sqlite3")
 
-    return TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+    base_host = f"[{configured.host}]" if ":" in configured.host else configured.host
+    return TestClient(
+        app,
+        base_url=f"http://{base_host}:{configured.port}",
+        raise_server_exceptions=False,
+    )
 
 
 class TestApiBoundary(unittest.TestCase):
@@ -84,7 +90,13 @@ class TestApiBoundary(unittest.TestCase):
     def test_versioned_success_is_uncached_and_wrong_host_is_rejected(self):
         with make_client() as client:
             success = client.get("/api/v1/test-success")
-            rejected = client.get("/api/v1/test-success", headers={"host": "example.test"})
+            rejected = client.get("/api/v1/test-success", headers={"host": "example.test:8000"})
+            unexpected_loopback = client.get(
+                "/api/v1/test-success", headers={"host": "127.0.0.2:8000"}
+            )
+            unexpected_port = client.get(
+                "/api/v1/test-success", headers={"host": "127.0.0.1:8001"}
+            )
         self.assertEqual(success.status_code, 200)
         self.assertEqual(success.headers["cache-control"], "no-store")
         self.assertEqual(rejected.status_code, 400)
@@ -92,6 +104,8 @@ class TestApiBoundary(unittest.TestCase):
             "error": {"code": "INVALID_HOST", "message": "Host header is not allowed."}
         })
         self.assertEqual(rejected.headers["cache-control"], "no-store")
+        self.assertEqual(unexpected_loopback.status_code, 400)
+        self.assertEqual(unexpected_port.status_code, 400)
 
 
     def test_malformed_host_port_is_rejected(self):
@@ -128,24 +142,38 @@ class TestApiBoundary(unittest.TestCase):
 
 
     def test_malformed_json_and_invalid_or_extra_input_use_safe_api_errors(self):
-        with make_client() as client:
-            malformed = client.post(
-                "/api/v1/test-mutation",
-                content=b"{ malformed INERT_JSON_MARKER",
-                headers={"content-type": "application/json"},
-            )
-            invalid = client.post(
-                "/api/v1/test-mutation",
-                json={"unexpected_field": "INERT_CSV_MARKER"},
-            )
+        captured = []
+        class Capture(logging.Handler):
+            def emit(self, record):
+                captured.append(self.format(record))
+
+        logger = logging.getLogger("prism.api")
+        handler = Capture()
+        logger.addHandler(handler)
+        markers = ["INERT_REQUEST_MARKER", "INERT_CSV_MARKER", "C:\\private\\prism.sqlite3"]
+        try:
+            with make_client() as client:
+                malformed = client.post(
+                    "/api/v1/test-mutation",
+                    content=("{ malformed " + markers[0]).encode(),
+                    headers={"content-type": "application/json"},
+                )
+                invalid = client.post(
+                    "/api/v1/test-mutation",
+                    json={"unexpected_field": " ".join(markers[1:])},
+                )
+        finally:
+            logger.removeHandler(handler)
         self.assertEqual(malformed.status_code, 400)
         self.assertEqual(malformed.json()["error"]["code"], "INVALID_JSON")
-        self.assertNotIn("INERT_JSON_MARKER", malformed.text)
+        self.assertNotIn(markers[0], malformed.text)
         self.assertEqual(invalid.status_code, 422)
         self.assertEqual(invalid.json()["error"]["code"], "INVALID_INPUT")
-        self.assertNotIn("INERT_CSV_MARKER", invalid.text)
+        self.assertTrue(all(marker not in invalid.text for marker in markers[1:]))
         self.assertEqual(malformed.headers["cache-control"], "no-store")
         self.assertEqual(invalid.headers["cache-control"], "no-store")
+        logs = "\n".join(captured)
+        self.assertTrue(all(marker not in logs for marker in markers))
 
 
     def test_unexpected_exception_is_safe_in_response_and_operational_logs(self):

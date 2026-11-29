@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 from urllib.parse import urlsplit
 
@@ -35,7 +34,7 @@ def _no_store_sender(send: Send, versioned_api: bool) -> Send:
 
 
 def _valid_host_header(raw_host: str, settings: Settings) -> bool:
-    """Accept localhost and loopback IP literals while rejecting host tricks."""
+    """Require the configured listener host and port without host tricks."""
 
     if not raw_host or any(char in raw_host for char in "@/?#\\"):
         return False
@@ -49,11 +48,8 @@ def _valid_host_header(raw_host: str, settings: Settings) -> bool:
         if hostname is None:
             return False
         normalized = hostname.lower().rstrip(".")
-        if normalized == "localhost":
-            return True
-        address = ipaddress.ip_address(normalized)
-        configured = ipaddress.ip_address(settings.host) if settings.host.lower() != "localhost" else None
-        return address.is_loopback or (configured is not None and address == configured)
+        expected_host = settings.host.lower().rstrip(".")
+        return normalized == expected_host and parsed.port == settings.port
     except ValueError:
         return False
 
