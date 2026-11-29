@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,8 +19,10 @@ class StrictMutation(BaseModel):
     value: str
 
 
-def make_client(settings: Settings | None = None) -> TestClient:
-    configured = settings or Settings()
+@contextmanager
+def make_client(settings: Settings | None = None):
+    temporary_directory = tempfile.TemporaryDirectory() if settings is None else None
+    configured = settings or Settings(db_path=Path(temporary_directory.name) / "prism.sqlite3")
     app = create_app(configured)
 
     @app.get("/api/v1/test-success")
@@ -40,11 +43,14 @@ def make_client(settings: Settings | None = None) -> TestClient:
         raise HTTPException(status_code=409, detail="INERT_REQUEST_MARKER")
 
     base_host = f"[{configured.host}]" if ":" in configured.host else configured.host
-    return TestClient(
+    with TestClient(
         app,
         base_url=f"http://{base_host}:{configured.port}",
         raise_server_exceptions=False,
-    )
+    ) as client:
+        yield client
+    if temporary_directory is not None:
+        temporary_directory.cleanup()
 
 
 class TestApiBoundary(unittest.TestCase):
