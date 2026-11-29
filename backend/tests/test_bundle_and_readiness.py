@@ -34,6 +34,8 @@ def build_valid_bundle(
     bias: np.ndarray | None = None,
     decision_tree: dict[str, np.ndarray] | None = None,
     tree_version: str = "dt-fixture-1",
+    ann: dict[str, np.ndarray] | None = None,
+    ann_version: str = "ann-fixture-1",
     classes: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -91,6 +93,15 @@ def build_valid_bundle(
             "path": "decision_tree.npz",
             "sha256": sha256_bytes(dt_bytes),
         }
+    if ann is not None:
+        ann_path = bundle_dir / "ann.npz"
+        np.savez(ann_path, **ann)
+        ann_bytes = ann_path.read_bytes()
+        models_manifest["ann"] = {
+            "model_version": ann_version,
+            "path": "ann.npz",
+            "sha256": sha256_bytes(ann_bytes),
+        }
 
     manifest: dict[str, object] = {
         "bundle_schema_version": 1,
@@ -120,6 +131,19 @@ def default_decision_tree_arrays(feature_idx: int = 0) -> dict[str, np.ndarray]:
         "left_child": np.array([1, -1, -1], dtype=np.int64),
         "right_child": np.array([2, -1, -1], dtype=np.int64),
         "class_counts": np.array([[5, 5], [4, 1], [1, 4]], dtype=np.int64),
+    }
+
+
+def default_ann_arrays(
+    feature_count: int = len(FEATURE_NAMES),
+    hidden_width: int = 4,
+    class_count: int = 2,
+) -> dict[str, np.ndarray]:
+    return {
+        "hidden_weights": np.zeros((feature_count, hidden_width), dtype=np.float64),
+        "hidden_bias": np.zeros((hidden_width,), dtype=np.float64),
+        "output_weights": np.zeros((hidden_width, class_count), dtype=np.float64),
+        "output_bias": np.array([1.0] + [0.0] * (class_count - 1), dtype=np.float64),
     }
 
 
@@ -210,7 +234,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             self.assertEqual([m["model_id"] for m in readiness["models"]], ["logistic_regression", "decision_tree", "ann"])
             self.assertIsNone(readiness["models"][0]["reason"])
             self.assertEqual(readiness["models"][1]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
-            self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_NOT_SUPPORTED")
+            self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
 
     def test_no_bundle_keeps_discovery_up_and_preserves_b1_startup_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -634,7 +658,7 @@ class TestBundleAndReadiness(unittest.TestCase):
             self.assertEqual(readiness["models"][1]["model_version"], "dt-fixture-9")
             self.assertEqual(readiness["models"][1]["source"], "trained")
             self.assertIsNone(readiness["models"][1]["reason"])
-            self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_NOT_SUPPORTED")
+            self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
 
     def test_malformed_decision_tree_only_disables_decision_tree_while_lr_stays_ready(self):
         feature_count = len(FEATURE_NAMES)
@@ -777,6 +801,195 @@ class TestBundleAndReadiness(unittest.TestCase):
             self.assertEqual(readiness["models"][0]["status"], "ready")
             self.assertEqual(readiness["models"][1]["status"], "unavailable")
             self.assertEqual(readiness["models"][1]["reason"]["code"], "COMPONENT_DIGEST_MISMATCH")
+
+    def test_valid_ann_and_all_three_trained_models_ready_in_discovery_and_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-fixture-1",
+                decision_tree=default_decision_tree_arrays(),
+                tree_version="dt-fixture-9",
+                ann=default_ann_arrays(),
+                ann_version="ann-fixture-3",
+            )
+
+            with make_client(bundle_dir) as client:
+                models_res = client.get("/api/v1/models")
+                readiness_res = client.get("/api/v1/readiness")
+
+            self.assertEqual(models_res.status_code, 200)
+            self.assertEqual(models_res.headers["cache-control"], "no-store")
+            self.assertEqual(
+                models_res.json(),
+                {
+                    "models": [
+                        {
+                            "model_id": "logistic_regression",
+                            "status": "ready",
+                            "model_version": "lr-fixture-1",
+                            "source": "trained",
+                        },
+                        {
+                            "model_id": "decision_tree",
+                            "status": "ready",
+                            "model_version": "dt-fixture-9",
+                            "source": "trained",
+                        },
+                        {
+                            "model_id": "ann",
+                            "status": "ready",
+                            "model_version": "ann-fixture-3",
+                            "source": "trained",
+                        },
+                    ]
+                },
+            )
+
+            self.assertEqual(readiness_res.status_code, 200)
+            self.assertEqual(readiness_res.headers["cache-control"], "no-store")
+            readiness = readiness_res.json()
+            self.assertEqual(readiness["service"], {"status": "ready", "reason": None})
+            self.assertEqual(readiness["storage"], {"status": "ready", "reason": None})
+            for idx, (model_id, version) in enumerate(
+                [
+                    ("logistic_regression", "lr-fixture-1"),
+                    ("decision_tree", "dt-fixture-9"),
+                    ("ann", "ann-fixture-3"),
+                ]
+            ):
+                self.assertEqual(readiness["models"][idx]["model_id"], model_id)
+                self.assertEqual(readiness["models"][idx]["status"], "ready")
+                self.assertEqual(readiness["models"][idx]["model_version"], version)
+                self.assertEqual(readiness["models"][idx]["source"], "trained")
+                self.assertIsNone(readiness["models"][idx]["reason"])
+
+    def test_malformed_ann_only_disables_ann_while_lr_and_dt_stay_ready(self):
+        feature_count = len(FEATURE_NAMES)
+        class_count = 2
+
+        def npz_bytes(**arrays: np.ndarray) -> bytes:
+            buf = io.BytesIO()
+            np.savez(buf, **arrays)
+            return buf.getvalue()
+
+        valid = default_ann_arrays(feature_count=feature_count, hidden_width=4, class_count=class_count)
+
+        missing_arr = {k: v for k, v in valid.items() if k != "output_bias"}
+        wrong_name = {**valid}
+        wrong_name["W1"] = wrong_name.pop("hidden_weights")
+        zero_hidden = default_ann_arrays(feature_count=feature_count, hidden_width=0, class_count=class_count)
+        bad_feature_shape = {**valid, "hidden_weights": np.zeros((feature_count - 1, 4), dtype=np.float64)}
+        bad_hidden_mismatch = {**valid, "hidden_bias": np.zeros((5,), dtype=np.float64)}
+        bad_class_shape = {**valid, "output_weights": np.zeros((4, class_count + 1), dtype=np.float64)}
+        bad_dtype = {**valid, "hidden_weights": valid["hidden_weights"].astype(np.float32)}
+        nan_weights = {**valid, "output_weights": np.full((4, class_count), np.nan, dtype=np.float64)}
+        inf_bias = {**valid, "hidden_bias": np.array([0.0, np.inf, 0.0, 0.0], dtype=np.float64)}
+        obj_arr = np.empty((4, class_count), dtype=object)
+        obj_arr.fill("bad")
+        pickled = {**valid, "output_weights": obj_arr}
+
+        cases = [
+            ("missing_array", npz_bytes(**missing_arr)),
+            ("wrong_name", npz_bytes(**wrong_name)),
+            ("zero_hidden_width", npz_bytes(**zero_hidden)),
+            ("bad_feature_shape", npz_bytes(**bad_feature_shape)),
+            ("bad_hidden_mismatch", npz_bytes(**bad_hidden_mismatch)),
+            ("bad_class_shape", npz_bytes(**bad_class_shape)),
+            ("bad_dtype", npz_bytes(**bad_dtype)),
+            ("nan_weights", npz_bytes(**nan_weights)),
+            ("inf_bias", npz_bytes(**inf_bias)),
+            ("pickled_object", npz_bytes(**pickled)),
+            ("corrupt_archive", b"not-a-zip"),
+        ]
+
+        for label, payload in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    bundle_dir = tmp_path / "bundle_v1"
+                    build_valid_bundle(
+                        bundle_dir,
+                        model_version="lr-still-ready",
+                        decision_tree=default_decision_tree_arrays(),
+                        tree_version="dt-still-ready",
+                        ann=valid,
+                        ann_version="ann-broken",
+                    )
+                    _rewrite_manifest_model_bytes(
+                        bundle_dir,
+                        "ann",
+                        "ann.npz",
+                        payload,
+                        model_version="ann-broken",
+                    )
+
+                    with make_client(bundle_dir) as client:
+                        models_res = client.get("/api/v1/models")
+                        readiness_res = client.get("/api/v1/readiness")
+
+                    self.assertEqual(models_res.status_code, 200)
+                    models = models_res.json()["models"]
+                    self.assertEqual(models[0]["status"], "ready")
+                    self.assertEqual(models[0]["model_version"], "lr-still-ready")
+                    self.assertEqual(models[0]["source"], "trained")
+
+                    self.assertEqual(models[1]["status"], "ready")
+                    self.assertEqual(models[1]["model_version"], "dt-still-ready")
+                    self.assertEqual(models[1]["source"], "trained")
+
+                    self.assertEqual(models[2]["status"], "unavailable")
+                    self.assertIsNone(models[2]["model_version"])
+                    self.assertIsNone(models[2]["source"])
+
+                    readiness = readiness_res.json()
+                    self.assertEqual(readiness["models"][0]["status"], "ready")
+                    self.assertEqual(readiness["models"][1]["status"], "ready")
+                    self.assertEqual(readiness["models"][2]["status"], "unavailable")
+                    self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_ARTIFACT_INVALID")
+                    self.assertNotIn(str(tmp_path), readiness["models"][2]["reason"]["message"])
+                    self.assertNotIn("Traceback", readiness["models"][2]["reason"]["message"])
+
+    def test_missing_or_tampered_ann_keeps_logistic_regression_ready(self):
+        # Missing ann.npz on disk
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-ready-1",
+                ann=default_ann_arrays(),
+                ann_version="ann-missing-file",
+            )
+            (bundle_dir / "ann.npz").unlink()
+            with make_client(bundle_dir) as client:
+                models_res = client.get("/api/v1/models")
+                readiness_res = client.get("/api/v1/readiness")
+
+            models = models_res.json()["models"]
+            self.assertEqual(models[0]["status"], "ready")
+            self.assertEqual(models[0]["model_version"], "lr-ready-1")
+            self.assertEqual(models[2]["status"], "unavailable")
+            self.assertIsNone(models[2]["model_version"])
+            self.assertIsNone(models[2]["source"])
+            readiness = readiness_res.json()
+            self.assertEqual(readiness["models"][2]["reason"]["code"], "MODEL_ARTIFACT_MISSING")
+
+        # Tampered ann.npz digest
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "bundle_v1"
+            build_valid_bundle(
+                bundle_dir,
+                model_version="lr-ready-2",
+                ann=default_ann_arrays(),
+                ann_version="ann-bad-digest",
+            )
+            (bundle_dir / "ann.npz").write_bytes(b"tampered bytes")
+            with make_client(bundle_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+            self.assertEqual(readiness["models"][0]["status"], "ready")
+            self.assertEqual(readiness["models"][2]["status"], "unavailable")
+            self.assertEqual(readiness["models"][2]["reason"]["code"], "COMPONENT_DIGEST_MISMATCH")
 
 
 if __name__ == "__main__":

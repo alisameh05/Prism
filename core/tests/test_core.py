@@ -7,6 +7,12 @@ import numpy as np
 
 from core.contracts import ArtifactValidationError
 from core.features import FEATURE_NAMES, Preprocessor
+from core.models.ann import (
+    ANNParams,
+    predict_one as predict_ann_one,
+    predict_proba as predict_ann_proba,
+    validate_ann_arrays,
+)
 from core.models.decision_tree import (
     DecisionTreeParams,
     predict_one as predict_tree_one,
@@ -239,6 +245,150 @@ class TestCoreDecisionTree(unittest.TestCase):
                 with self.assertRaises(ArtifactValidationError) as ctx:
                     validate_decision_tree_arrays(bad_arrays, feature_count=f_count, class_count=c_count)
                 self.assertEqual(ctx.exception.code, "MODEL_ARTIFACT_INVALID")
+
+
+class TestCoreANN(unittest.TestCase):
+    @staticmethod
+    def _valid_arrays(feature_count: int, hidden_width: int, class_count: int) -> dict[str, np.ndarray]:
+        return {
+            "hidden_weights": np.zeros((feature_count, hidden_width), dtype=np.float64),
+            "hidden_bias": np.zeros((hidden_width,), dtype=np.float64),
+            "output_weights": np.zeros((hidden_width, class_count), dtype=np.float64),
+            "output_bias": np.zeros((class_count,), dtype=np.float64),
+        }
+
+    def test_ann_forward_pass_applies_relu_and_exact_softmax(self):
+        # Hand-computed F -> H=2 -> C=3 example:
+        #   hidden unit 0: z1_0 = x[0] - 1.0 -> ReLU clips negative values to 0
+        #   hidden unit 1: z1_1 = 2.0 * x[1] + 0.5
+        #   output logits: [h0 - h1, 2.0 * h0 + 0.5, -h0 + 1.5 * h1 - 0.25]
+        feature_count = len(FEATURE_NAMES)
+        hidden_weights = np.zeros((feature_count, 2), dtype=np.float64)
+        hidden_weights[0, 0] = 1.0
+        hidden_weights[1, 1] = 2.0
+        hidden_bias = np.array([-1.0, 0.5], dtype=np.float64)
+        output_weights = np.array(
+            [
+                [1.0, 2.0, -1.0],
+                [-1.0, 0.0, 1.5],
+            ],
+            dtype=np.float64,
+        )
+        output_bias = np.array([0.0, 0.5, -0.25], dtype=np.float64)
+        params = ANNParams(
+            hidden_weights=hidden_weights,
+            hidden_bias=hidden_bias,
+            output_weights=output_weights,
+            output_bias=output_bias,
+        )
+
+        # Sample 1: x[0]=0.25 (z1_0=-0.75 -> ReLU=0.0), x[1]=1.0 (z1_1=2.5 -> ReLU=2.5)
+        # logits = [-2.5, 0.5, 3.5] -> max=3.5
+        x1 = np.zeros(feature_count, dtype=np.float64)
+        x1[0] = 0.25
+        x1[1] = 1.0
+        logits1 = [-2.5, 0.5, 3.5]
+        m1 = max(logits1)
+        exp1 = [math.exp(v - m1) for v in logits1]
+        denom1 = sum(exp1)
+        expected_probs1 = [v / denom1 for v in exp1]
+
+        cls1, conf1 = predict_ann_one(x1, params)
+        self.assertEqual(cls1, 2)
+        self.assertAlmostEqual(conf1, expected_probs1[2], places=12)
+
+        # Sample 2: x[0]=3.0 (z1_0=2.0 -> ReLU=2.0), x[1]=-1.0 (z1_1=-1.5 -> ReLU=0.0)
+        # logits = [2.0, 4.5, -2.25]
+        x2 = np.zeros(feature_count, dtype=np.float64)
+        x2[0] = 3.0
+        x2[1] = -1.0
+        logits2 = [2.0, 4.5, -2.25]
+        m2 = max(logits2)
+        exp2 = [math.exp(v - m2) for v in logits2]
+        denom2 = sum(exp2)
+        expected_probs2 = [v / denom2 for v in exp2]
+
+        cls2, conf2 = predict_ann_one(x2, params)
+        self.assertEqual(cls2, 1)
+        self.assertAlmostEqual(conf2, expected_probs2[1], places=12)
+
+        # 2D batch check
+        batch = np.stack([x1, x2], axis=0)
+        probs = predict_ann_proba(batch, params)
+        self.assertEqual(probs.shape, (2, 3))
+        np.testing.assert_allclose(probs, np.array([expected_probs1, expected_probs2], dtype=np.float64), rtol=1e-12, atol=1e-12)
+
+        # Empty 2D batch check
+        empty_probs = predict_ann_proba(np.empty((0, feature_count), dtype=np.float64), params)
+        self.assertEqual(empty_probs.shape, (0, 3))
+        self.assertEqual(empty_probs.dtype, np.float64)
+
+    def test_validate_ann_arrays_accepts_positive_hidden_width_and_rejects_malformed_cases(self):
+        f_count = len(FEATURE_NAMES)
+        c_count = 3
+
+        minimal = self._valid_arrays(f_count, 1, c_count)
+        minimal["output_bias"] = np.array([0.0, 2.0, 0.0], dtype=np.float64)
+        validated = validate_ann_arrays(minimal, feature_count=f_count, class_count=c_count)
+        cls_idx, conf = predict_ann_one(np.zeros(f_count, dtype=np.float64), validated)
+        self.assertEqual(cls_idx, 1)
+        expected_conf = math.exp(2.0) / (1.0 + math.exp(2.0) + 1.0)
+        self.assertAlmostEqual(conf, expected_conf, places=12)
+
+        def mutated(**overrides):
+            base = self._valid_arrays(f_count, 4, c_count)
+            base.update(overrides)
+            return base
+
+        missing_key = self._valid_arrays(f_count, 4, c_count)
+        del missing_key["output_bias"]
+
+        extra_key = self._valid_arrays(f_count, 4, c_count)
+        extra_key["extra"] = np.zeros((1,), dtype=np.float64)
+
+        wrong_name = self._valid_arrays(f_count, 4, c_count)
+        wrong_name["W1"] = wrong_name.pop("hidden_weights")
+
+        zero_hidden = self._valid_arrays(f_count, 0, c_count)
+        bad_feature_dim = mutated(hidden_weights=np.zeros((f_count - 1, 4), dtype=np.float64))
+        bad_hidden_bias_shape = mutated(hidden_bias=np.zeros((5,), dtype=np.float64))
+        bad_hidden_bias_ndim = mutated(hidden_bias=np.zeros((1, 4), dtype=np.float64))
+        bad_output_weights_shape = mutated(output_weights=np.zeros((5, c_count), dtype=np.float64))
+        bad_output_class_dim = mutated(output_weights=np.zeros((4, c_count + 1), dtype=np.float64))
+        bad_output_bias_shape = mutated(output_bias=np.zeros((c_count + 1,), dtype=np.float64))
+        bad_dtype_hw = mutated(hidden_weights=np.zeros((f_count, 4), dtype=np.float32))
+        bad_dtype_ob = mutated(output_bias=np.zeros((c_count,), dtype=np.int64))
+        nan_hw = mutated(hidden_weights=np.full((f_count, 4), np.nan, dtype=np.float64))
+        inf_hb = mutated(hidden_bias=np.array([0.0, np.inf, 0.0, 0.0], dtype=np.float64))
+        nan_ow = mutated(output_weights=np.full((4, c_count), np.nan, dtype=np.float64))
+        neg_inf_ob = mutated(output_bias=np.array([0.0, -np.inf, 0.0], dtype=np.float64))
+
+        for name, bad_arrays in (
+            ("missing_key", missing_key),
+            ("extra_key", extra_key),
+            ("wrong_name", wrong_name),
+            ("zero_hidden_width", zero_hidden),
+            ("bad_feature_dim", bad_feature_dim),
+            ("bad_hidden_bias_shape", bad_hidden_bias_shape),
+            ("bad_hidden_bias_ndim", bad_hidden_bias_ndim),
+            ("bad_output_weights_shape", bad_output_weights_shape),
+            ("bad_output_class_dim", bad_output_class_dim),
+            ("bad_output_bias_shape", bad_output_bias_shape),
+            ("bad_dtype_hw", bad_dtype_hw),
+            ("bad_dtype_ob", bad_dtype_ob),
+            ("nan_hw", nan_hw),
+            ("inf_hb", inf_hb),
+            ("nan_ow", nan_ow),
+            ("neg_inf_ob", neg_inf_ob),
+        ):
+            with self.subTest(case=name):
+                with self.assertRaises(ArtifactValidationError) as ctx:
+                    validate_ann_arrays(bad_arrays, feature_count=f_count, class_count=c_count)
+                self.assertEqual(ctx.exception.code, "MODEL_ARTIFACT_INVALID")
+
+        with self.assertRaises(ArtifactValidationError) as ctx:
+            validate_ann_arrays(self._valid_arrays(f_count, 2, c_count), feature_count=0, class_count=c_count)
+        self.assertEqual(ctx.exception.code, "MODEL_ARTIFACT_INVALID")
 
 
 if __name__ == "__main__":
