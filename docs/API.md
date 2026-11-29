@@ -432,6 +432,12 @@ FastAPI stores the request and prediction as one logical record. A malicious pre
 
 **Run status data.** A run has an opaque ID, mode, fixed input-source provenance, model ID, immutable revision, provider, bundle identity and lifecycle state. Simulation also reports effective requests per second, saved and failed counts, and applicable failure or readiness reasons. A failed sample distinguishes inference from storage failure. Use stable run-item IDs.
 
+**B4.2 start and status routes.** `POST /api/v1/runs/simulation` requires `operation_key` (8–128 ASCII letters, digits, `_` or `-`), `model_id`, `expected_model_version`, and `expected_source` (`trained` or `mock`). Optional `requests_per_second` defaults to `2.0` and accepts finite JSON numbers from `0.5` through `10.0`, including fractional values. Unknown fields, booleans, strings, malformed keys, and out-of-range rates return `422 INVALID_INPUT`; an unsupported model ID returns `422 UNKNOWN_MODEL`. A new verified run returns `201`; a replay of a committed key returns `200` with the current snapshot of the original run. A key is bound to the simulation-start kind, model identity, provider and normalized initial rate. A key reused for a different operation or input returns `409 OPERATION_KEY_CONFLICT`. A different key cannot start while a simulation is nonterminal (`409 RUN_ALREADY_ACTIVE`).
+
+For new work, the service checks the runnable model identity and revalidates the held-out sample pack before admission. Unavailable models return `503 MODEL_UNAVAILABLE`; changed revisions or providers return `409 MODEL_REVISION_MISMATCH`; an unusable pack returns `503 SAMPLE_PACK_UNAVAILABLE`. The admitted ordered pack snapshot and model handle stay fixed for that run. The starting run and its start-operation link are committed together before the lifespan-owned worker is scheduled.
+
+`GET /api/v1/runs/simulation/{run_id}` returns a durable snapshot, including after terminal state. Unknown IDs and IDs belonging to another run mode return `404 RECORD_NOT_FOUND`. It includes `run_id`, `mode`, `model_id`, `model_version`, `source`, `bundle_id`, `input_source` (`sample_pack_id`, `dataset_revision`, `split`, `split_id`), `state`, `effective_requests_per_second`, `sample_count`, `saved_count`, `failed_count`, `inference_failed_count`, `storage_failed_count`, `progress_incomplete`, and nullable safe `failure_reason` (`code`, `message`). `sample_count` is the admitted pack size; outcome counters reflect durable item outcomes. The simulation worker enters `running`, claims each item before inference, processes the fixed pack sequentially, and finishes `completed` when all samples settle. Request/prediction rows, a malicious prediction’s exact alert, its run-item links and the saved counter commit atomically. Normal predictions have no alert. `GET /api/v1/operations/{operation_key}` reports simulation starts as `kind: "simulation_start"` and includes the current linked run snapshot.
+
 - Persist the run ID and bound identity before processing. Recover by run ID after navigation or reconnect, or by the start key when the start response was lost. Restart reconciles nonterminal runs as interrupted before accepting work, preserves committed output and reports incomplete progress when item outcomes cannot be recovered. A new run requires explicit operator action.
 - Simulate bundled legitimate and malicious requests from the frozen held-out test set. Record source and split provenance. An unusable sample pack blocks start with a reason. Admit at most one nonterminal simulation.
 - Pause and stop halt new scheduling and settle the in-flight item. Resume continues the same paused run. Speed changes affect future scheduling. Exhaustion completes the run. Terminal runs reject controls. The scheduling rate is distinct from measured throughput. Display pause only freezes presentation.
@@ -441,17 +447,27 @@ Logical simulation status example
 
 ```json
 {
-  "runId": "run_example_1",
+  "run_id": "run_example_1",
   "mode": "simulation",
-  "modelId": "logistic_regression",
-  "modelRevision": "lr-demo-1",
-  "provider": "trained",
-  "bundleId": "bundle-demo-1",
-  "inputSource": { "samplePack": "example-pack", "testSplit": "example-held-out" },
-  "state": "paused",
-  "effectiveRequestsPerSecond": 2,
-  "savedCount": 3,
-  "failedCount": 0
+  "model_id": "logistic_regression",
+  "model_version": "lr-demo-1",
+  "source": "trained",
+  "bundle_id": "bundle-demo-1",
+  "input_source": {
+    "sample_pack_id": "sha256:example",
+    "dataset_revision": "dataset-r1",
+    "split": "test",
+    "split_id": "example-held-out"
+  },
+  "state": "completed",
+  "effective_requests_per_second": 2.0,
+  "sample_count": 4,
+  "saved_count": 4,
+  "failed_count": 0,
+  "inference_failed_count": 0,
+  "storage_failed_count": 0,
+  "progress_incomplete": false,
+  "failure_reason": null
 }
 ```
 

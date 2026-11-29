@@ -9,7 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 class StorageError(RuntimeError):
@@ -62,7 +62,14 @@ CREATE TABLE IF NOT EXISTS runs (
     updated_at TEXT NOT NULL,
     finished_at TEXT,
     effective_rate REAL CHECK (effective_rate IS NULL OR effective_rate >= 0),
-    failure_reason TEXT
+    failure_reason TEXT,
+    dataset_revision TEXT,
+    split_designation TEXT,
+    split_id TEXT,
+    sample_count INTEGER NOT NULL DEFAULT 0 CHECK (sample_count >= 0),
+    inference_failed_count INTEGER NOT NULL DEFAULT 0 CHECK (inference_failed_count >= 0),
+    storage_failed_count INTEGER NOT NULL DEFAULT 0 CHECK (storage_failed_count >= 0),
+    progress_incomplete INTEGER NOT NULL DEFAULT 0 CHECK (progress_incomplete IN (0, 1))
 );
 
 CREATE TRIGGER IF NOT EXISTS runs_keep_bound_identity_immutable
@@ -728,7 +735,7 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
             migration = (
                 "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"
@@ -739,6 +746,16 @@ def initialize_database(path: Path) -> None:
             )
             if version == 2:
                 migration += "ALTER TABLE operation_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'run' CHECK (kind IN ('prediction', 'run'));\n"
+            if version in (2, 3):
+                migration += (
+                    "ALTER TABLE runs ADD COLUMN dataset_revision TEXT;\n"
+                    "ALTER TABLE runs ADD COLUMN split_designation TEXT;\n"
+                    "ALTER TABLE runs ADD COLUMN split_id TEXT;\n"
+                    "ALTER TABLE runs ADD COLUMN sample_count INTEGER NOT NULL DEFAULT 0;\n"
+                    "ALTER TABLE runs ADD COLUMN inference_failed_count INTEGER NOT NULL DEFAULT 0;\n"
+                    "ALTER TABLE runs ADD COLUMN storage_failed_count INTEGER NOT NULL DEFAULT 0;\n"
+                    "ALTER TABLE runs ADD COLUMN progress_incomplete INTEGER NOT NULL DEFAULT 0;\n"
+                )
             connection.executescript(
                 "BEGIN IMMEDIATE;\n"
                 + migration
@@ -747,7 +764,9 @@ def initialize_database(path: Path) -> None:
             )
             updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             connection.execute(
-                "UPDATE runs SET state = 'interrupted', updated_at = ? "
+                "UPDATE runs SET state = 'interrupted', updated_at = ?, progress_incomplete = CASE "
+                "WHEN EXISTS (SELECT 1 FROM run_items AS item WHERE item.run_id = runs.run_id "
+                "AND item.save_state = 'pending') THEN 1 ELSE progress_incomplete END "
                 "WHERE state NOT IN ('stopped', 'completed', 'interrupted', 'failed')",
                 (updated_at,),
             )
@@ -758,3 +777,317 @@ def initialize_database(path: Path) -> None:
             )
     except sqlite3.Error as exc:
         raise StorageError("Database initialization failed.") from exc
+
+
+_TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
+
+
+def _simulation_snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] | None:
+    row = connection.execute(
+        "SELECT run_id, mode, model_id, model_revision, provider, bundle_id, input_source, "
+        "dataset_revision, split_designation, split_id, state, effective_rate, sample_count, "
+        "saved_count, failed_count, inference_failed_count, storage_failed_count, "
+        "progress_incomplete, failure_reason FROM runs WHERE run_id = ? AND mode = 'simulation'",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    failure_reason = json.loads(row[18]) if row[18] is not None else None
+    return {
+        "run_id": row[0],
+        "mode": row[1],
+        "model_id": row[2],
+        "model_version": row[3],
+        "source": row[4],
+        "bundle_id": row[5],
+        "input_source": {
+            "sample_pack_id": row[6],
+            "dataset_revision": row[7],
+            "split": row[8],
+            "split_id": row[9],
+        },
+        "state": row[10],
+        "effective_requests_per_second": row[11],
+        "sample_count": row[12],
+        "saved_count": row[13],
+        "failed_count": row[14],
+        "inference_failed_count": row[15],
+        "storage_failed_count": row[16],
+        "progress_incomplete": bool(row[17]),
+        "failure_reason": failure_reason,
+    }
+
+
+def _check_active_simulation(connection: sqlite3.Connection) -> None:
+    placeholders = ",".join("?" for _ in _TERMINAL_RUN_STATES)
+    row = connection.execute(
+        f"SELECT run_id FROM runs WHERE mode = 'simulation' AND state NOT IN ({placeholders}) LIMIT 1",
+        _TERMINAL_RUN_STATES,
+    ).fetchone()
+    if row is not None:
+        raise OperationConflict("RUN_ALREADY_ACTIVE")
+
+
+def _resolve_simulation_key(
+    connection: sqlite3.Connection,
+    *,
+    operation_key: str,
+    input_identity: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+) -> dict[str, object] | None:
+    row = connection.execute(
+        "SELECT kind, input_identity, expected_model_id, expected_model_revision, expected_provider, "
+        "state, run_id FROM operation_keys WHERE operation_key = ?",
+        (operation_key,),
+    ).fetchone()
+    if row is None:
+        return None
+    if row[:5] != ("run", input_identity, model_id, model_revision, provider):
+        raise OperationConflict("OPERATION_KEY_CONFLICT")
+    if row[5] == "committed" and row[6] is not None:
+        snapshot = _simulation_snapshot(connection, row[6])
+        if snapshot is not None:
+            return snapshot
+        raise StorageError("Committed simulation could not be loaded.")
+    raise OperationConflict("OPERATION_IN_PROGRESS")
+
+
+def resolve_simulation_start(
+    path: Path,
+    *,
+    operation_key: str,
+    input_identity: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+) -> dict[str, object] | None:
+    """Resolve an existing start key before readiness and active-run checks."""
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            replay = _resolve_simulation_key(
+                connection, operation_key=operation_key, input_identity=input_identity,
+                model_id=model_id, model_revision=model_revision, provider=provider,
+            )
+            if replay is not None:
+                return replay
+            _check_active_simulation(connection)
+            return None
+    except OperationConflict:
+        raise
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise StorageError("Simulation admission lookup failed.") from exc
+
+
+def get_simulation_snapshot(path: Path, run_id: str) -> dict[str, object] | None:
+    """Read the durable public snapshot of a simulation run."""
+    try:
+        with connect_database(path) as connection:
+            return _simulation_snapshot(connection, run_id)
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise StorageError("Simulation status lookup failed.") from exc
+
+
+def admit_simulation(
+    path: Path,
+    *,
+    operation_key: str,
+    input_identity: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+    bundle_id: str,
+    sample_pack_id: str,
+    dataset_revision: str,
+    split: str,
+    split_id: str,
+    sample_count: int,
+    requests_per_second: float,
+    created_at: str,
+) -> tuple[dict[str, object], bool]:
+    """Commit one starting run and its operation link under the SQLite write lock."""
+    run_id = str(uuid4())
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            replay = _resolve_simulation_key(
+                connection, operation_key=operation_key, input_identity=input_identity,
+                model_id=model_id, model_revision=model_revision, provider=provider,
+            )
+            if replay is not None:
+                return replay, False
+            _check_active_simulation(connection)
+            connection.execute(
+                "INSERT INTO runs (run_id, mode, input_source, model_id, model_revision, provider, "
+                "bundle_id, state, submitted_count, saved_count, failed_count, created_at, updated_at, "
+                "effective_rate, dataset_revision, split_designation, split_id, sample_count) "
+                "VALUES (?, 'simulation', ?, ?, ?, ?, ?, 'starting', 0, 0, 0, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, sample_pack_id, model_id, model_revision, provider, bundle_id,
+                 created_at, created_at, requests_per_second, dataset_revision, split, split_id, sample_count),
+            )
+            connection.execute(
+                "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
+                "expected_model_revision, expected_provider, state, run_id, receipt_data, created_at, updated_at) "
+                "VALUES (?, 'run', ?, ?, ?, ?, 'committed', ?, NULL, ?, ?)",
+                (operation_key, input_identity, model_id, model_revision, provider, run_id, created_at, created_at),
+            )
+            snapshot = _simulation_snapshot(connection, run_id)
+            connection.execute(
+                "UPDATE operation_keys SET receipt_data = ? WHERE operation_key = ?",
+                (json.dumps(snapshot, separators=(",", ":")), operation_key),
+            )
+            return snapshot, True  # type: ignore[return-value]
+    except OperationConflict:
+        raise
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation admission could not be committed.") from exc
+
+
+def set_simulation_state(
+    path: Path,
+    run_id: str,
+    state: str,
+    *,
+    updated_at: str,
+    failure_reason: dict[str, str] | None = None,
+    progress_incomplete: bool | None = None,
+) -> dict[str, object] | None:
+    """Persist a lifecycle transition and return its resulting snapshot."""
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            finished_at = updated_at if state in _TERMINAL_RUN_STATES else None
+            connection.execute(
+                "UPDATE runs SET state = ?, updated_at = ?, finished_at = COALESCE(?, finished_at), "
+                "failure_reason = ?, progress_incomplete = COALESCE(?, progress_incomplete) "
+                "WHERE run_id = ? AND mode = 'simulation'",
+                (state, updated_at, finished_at,
+                 json.dumps(failure_reason, separators=(",", ":")) if failure_reason else None,
+                 int(progress_incomplete) if progress_incomplete is not None else None, run_id),
+            )
+            return _simulation_snapshot(connection, run_id)
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation state could not be saved.") from exc
+
+
+def claim_simulation_item(
+    path: Path,
+    *,
+    run_id: str,
+    record_number: int,
+    sample_id: str,
+    reference_label: str,
+    updated_at: str,
+) -> bool:
+    """Durably claim the next fixed-pack position before inference begins."""
+    item_id = f"{run_id}:{sample_id}"
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state FROM runs WHERE run_id = ? AND mode = 'simulation'", (run_id,)
+            ).fetchone()
+            if row is None or row[0] != "running":
+                return False
+            connection.execute(
+                "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, "
+                "inference_state, save_state, reference_label, reference_class_id) "
+                "VALUES (?, ?, ?, 'valid', 'pending', 'pending', ?, ?)",
+                (item_id, run_id, record_number, reference_label, reference_label),
+            )
+            connection.execute(
+                "UPDATE runs SET submitted_count = submitted_count + 1, updated_at = ? WHERE run_id = ?",
+                (updated_at, run_id),
+            )
+            return True
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation item could not be claimed.") from exc
+
+
+def save_simulation_prediction(
+    path: Path,
+    *,
+    run_id: str,
+    sample_id: str,
+    reference_label: str,
+    analyzed_at: str,
+    model_id: str,
+    model_revision: str,
+    provider: str,
+    classification: str,
+    class_id: str,
+    class_label: str,
+    confidence: float,
+    inference_time_ms: float,
+    request_text: str,
+    parsed_metadata: str,
+) -> None:
+    """Atomically save a simulation prediction, conditional alert, item result and counters."""
+    request_id = str(uuid4())
+    alert_id = str(uuid4()) if classification == "malicious" else None
+    item_id = f"{run_id}:{sample_id}"
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
+                "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
+                "parsed_metadata, reference_label, run_id) "
+                "VALUES (?, ?, 'simulation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
+                 class_label, confidence, inference_time_ms, request_text, parsed_metadata, reference_label, run_id),
+            )
+            if alert_id is not None:
+                endpoint = json.loads(parsed_metadata).get("endpoint")
+                connection.execute(
+                    "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
+                    "model_id, model_revision, provider, mode, run_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulation', ?)",
+                    (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
+                     model_revision, provider, run_id),
+                )
+            updated_item = connection.execute(
+                "UPDATE run_items SET inference_state = 'succeeded', save_state = 'saved', "
+                "request_id = ?, alert_id = ? WHERE run_item_id = ? AND run_id = ?",
+                (request_id, alert_id, item_id, run_id),
+            )
+            if updated_item.rowcount != 1:
+                raise sqlite3.IntegrityError("Simulation item claim is unavailable.")
+            connection.execute(
+                "UPDATE runs SET saved_count = saved_count + 1, updated_at = ? WHERE run_id = ?",
+                (analyzed_at, run_id),
+            )
+    except sqlite3.Error as exc:
+        raise PredictionSaveError("failed") from exc
+
+
+def fail_simulation_item(
+    path: Path,
+    *,
+    run_id: str,
+    sample_id: str,
+    inference_failed: bool,
+    updated_at: str,
+) -> None:
+    """Record a settled inference or storage failure exactly once."""
+    item_id = f"{run_id}:{sample_id}"
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE run_items SET inference_state = ?, save_state = ? "
+                "WHERE run_item_id = ? AND run_id = ? AND save_state = 'pending'",
+                ("failed" if inference_failed else "succeeded", "not_applicable" if inference_failed else "failed",
+                 item_id, run_id),
+            )
+            if cursor.rowcount:
+                column = "inference_failed_count" if inference_failed else "storage_failed_count"
+                connection.execute(
+                    f"UPDATE runs SET failed_count = failed_count + 1, {column} = {column} + 1, updated_at = ? "
+                    "WHERE run_id = ?",
+                    (updated_at, run_id),
+                )
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation outcome could not be recorded.") from exc
