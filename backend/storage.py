@@ -972,6 +972,106 @@ def set_simulation_state(
         raise StorageError("Simulation state could not be saved.") from exc
 
 
+def mark_simulation_running(path: Path, run_id: str, *, updated_at: str) -> dict[str, object] | None:
+    """Start a newly admitted run without overwriting a concurrent control."""
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE runs SET state = 'running', updated_at = ? "
+                "WHERE run_id = ? AND mode = 'simulation' AND state = 'starting'",
+                (updated_at, run_id),
+            )
+            return _simulation_snapshot(connection, run_id)
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation state could not be saved.") from exc
+
+
+def control_simulation(
+    path: Path,
+    run_id: str,
+    action: str,
+    *,
+    updated_at: str,
+) -> dict[str, object] | None:
+    """Commit a control after checking state and in-flight work under the claim lock."""
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state FROM runs WHERE run_id = ? AND mode = 'simulation'", (run_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            state = row[0]
+            pending = connection.execute(
+                "SELECT 1 FROM run_items WHERE run_id = ? AND save_state = 'pending' LIMIT 1",
+                (run_id,),
+            ).fetchone() is not None
+            if action == "pause" and state == "running":
+                next_state = "pausing" if pending else "paused"
+            elif action == "stop" and state in {"running", "paused"}:
+                next_state = "stopping" if state == "running" and pending else "stopped"
+            elif action == "resume" and state == "paused":
+                next_state = "running"
+            else:
+                raise OperationConflict("INVALID_RUN_TRANSITION")
+            finished_at = updated_at if next_state == "stopped" else None
+            connection.execute(
+                "UPDATE runs SET state = ?, updated_at = ?, finished_at = COALESCE(?, finished_at) "
+                "WHERE run_id = ? AND mode = 'simulation'",
+                (next_state, updated_at, finished_at, run_id),
+            )
+            return _simulation_snapshot(connection, run_id)
+    except OperationConflict:
+        raise
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation control could not be saved.") from exc
+
+
+def settle_simulation_control(path: Path, run_id: str, *, updated_at: str) -> dict[str, object] | None:
+    """Settle an accepted pause or stop once its claimed item is no longer pending."""
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state FROM runs WHERE run_id = ? AND mode = 'simulation'", (run_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if row[0] in {"pausing", "stopping"}:
+                pending = connection.execute(
+                    "SELECT 1 FROM run_items WHERE run_id = ? AND save_state = 'pending' LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+                if pending is None:
+                    state = "paused" if row[0] == "pausing" else "stopped"
+                    finished_at = updated_at if state == "stopped" else None
+                    connection.execute(
+                        "UPDATE runs SET state = ?, updated_at = ?, finished_at = COALESCE(?, finished_at) "
+                        "WHERE run_id = ? AND mode = 'simulation'",
+                        (state, updated_at, finished_at, run_id),
+                    )
+            return _simulation_snapshot(connection, run_id)
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation control could not be settled.") from exc
+
+
+def complete_simulation_if_running(path: Path, run_id: str, *, updated_at: str) -> dict[str, object] | None:
+    """Complete only an uncontrolled, exhausted run."""
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE runs SET state = 'completed', updated_at = ?, finished_at = ? "
+                "WHERE run_id = ? AND mode = 'simulation' AND state = 'running'",
+                (updated_at, updated_at, run_id),
+            )
+            return _simulation_snapshot(connection, run_id)
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation state could not be saved.") from exc
+
+
 def claim_simulation_item(
     path: Path,
     *,
