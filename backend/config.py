@@ -11,6 +11,18 @@ from urllib.parse import urlsplit
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MAX_REQUEST_TEXT_BYTES = 64 * 1024
+
+
+def utf8_request_text_length(value: object) -> int:
+    """Return UTF-8 byte length for nonblank text, raising ValueError if invalid or unencodable."""
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("request_text must contain a non-whitespace character")
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise ValueError("request_text must be valid UTF-8 text") from exc
 
 
 def _is_loopback_host(host: str) -> bool:

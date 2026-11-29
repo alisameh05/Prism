@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, model_validator, field_validator
 from pydantic_core import PydanticCustomError
 
+from backend.config import MAX_REQUEST_TEXT_BYTES, utf8_request_text_length
 from backend.errors import api_error
 from backend.services.inference import ModelUnavailableError, PredictionFailedError, run_inference
 from backend.services.registry import ModelRegistry
@@ -35,7 +36,6 @@ from core.request_parser import parse_http_request
 
 
 logger = logging.getLogger("prism.api")
-MAX_REQUEST_TEXT_BYTES = 64 * 1024
 
 
 class PredictionRequest(BaseModel):
@@ -72,12 +72,7 @@ class PredictionRequest(BaseModel):
     @field_validator("request_text")
     @classmethod
     def validate_request_text(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("request_text must contain a non-whitespace character")
-        try:
-            byte_length = len(value.encode("utf-8"))
-        except UnicodeEncodeError as exc:
-            raise ValueError("request_text must be valid UTF-8 text") from exc
+        byte_length = utf8_request_text_length(value)
         if byte_length > MAX_REQUEST_TEXT_BYTES:
             raise PydanticCustomError(
                 "request_too_large", "Request text exceeds the 64 KiB UTF-8 limit."
@@ -108,7 +103,7 @@ async def list_models(request: Request) -> dict[str, object]:
 @router.get("/readiness")
 async def get_readiness(request: Request) -> dict[str, object]:
     registry = _get_registry(request)
-    return registry.readiness()
+    return await run_in_threadpool(registry.readiness)
 
 
 @router.post("/predictions")
