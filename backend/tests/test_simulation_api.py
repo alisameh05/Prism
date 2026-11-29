@@ -665,10 +665,23 @@ class TestSimulationApi(unittest.TestCase):
     def test_control_preserves_origin_json_and_wrong_mode_guards(self):
         start = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
         run_id = start.json()["run_id"]
+        invalid_host = self.client.patch(
+            f"/api/v1/runs/simulation/{run_id}",
+            content="{",
+            headers={
+                "host": "evil.example",
+                "origin": "https://evil.example",
+                "content-type": "application/json",
+            },
+        )
+        self.assertEqual(invalid_host.status_code, 400)
+        self.assertEqual(invalid_host.json()["error"]["code"], "INVALID_HOST")
+        self.assertEqual(invalid_host.headers["cache-control"], "no-store")
+
         rejected = self.client.patch(
             f"/api/v1/runs/simulation/{run_id}",
-            json={"action": "pause"},
-            headers={"origin": "https://evil.example"},
+            content="{",
+            headers={"origin": "https://evil.example", "content-type": "application/json"},
         )
         self.assertEqual(rejected.status_code, 403)
         self.assertEqual(rejected.json()["error"]["code"], "ORIGIN_FORBIDDEN")
@@ -682,6 +695,12 @@ class TestSimulationApi(unittest.TestCase):
         self.assertEqual(malformed.status_code, 400)
         self.assertEqual(malformed.json()["error"]["code"], "INVALID_JSON")
         self.assertEqual(malformed.headers["cache-control"], "no-store")
+
+        invalid_schema = self.client.patch(
+            f"/api/v1/runs/simulation/{run_id}", json={"action": "pause", "requests_per_second": 2}
+        )
+        self.assertEqual(invalid_schema.status_code, 422)
+        self.assertEqual(invalid_schema.json()["error"]["code"], "INVALID_INPUT")
 
         with connect_database(self.root / "prism.sqlite3") as connection:
             now = "2026-11-29T00:00:00Z"
