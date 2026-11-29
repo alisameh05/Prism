@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import load_settings
 from backend.main import create_app
-from backend.storage import connect_database, reserve_operation
+from backend.storage import StorageError, connect_database, reserve_operation
 from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays
 from core.features import FEATURE_NAMES
 
@@ -293,6 +293,97 @@ class TestManualPredictions(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 2)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 2)
 
+    def test_commit_with_lost_confirmation_returns_original_durable_receipt(self):
+        from backend.api import routes_models
+
+        body = {
+            "model_id": "logistic_regression", "request_text": "POST /lost-confirmation HTTP/1.1\r\n\r\n",
+            "operation_key": "operation_lost_commit", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        original_save = routes_models.save_tracked_prediction
+
+        def commit_then_lose_confirmation(*args, **kwargs):
+            original_save(*args, **kwargs)
+            raise StorageError("confirmation was lost")
+
+        from backend.services.inference import run_inference
+        with patch("backend.api.routes_models.save_tracked_prediction", side_effect=commit_then_lose_confirmation):
+            with patch("backend.api.routes_models.run_inference", wraps=run_inference) as inference:
+                response = self.client.post("/api/v1/predictions", json=body)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        receipt = result["save_receipt"]
+        self.assertEqual(receipt["save_status"], "saved")
+        self.assertIsNotNone(receipt["request_id"])
+        self.assertIsNotNone(receipt["alert_id"])
+        self.assertEqual(receipt["operation_key"], body["operation_key"])
+        inference.assert_called_once()
+        with connect_database(self.db_path) as connection:
+            request = connection.execute(
+                "SELECT request_id, classification FROM requests WHERE request_id = ?",
+                (receipt["request_id"],),
+            ).fetchone()
+            alert = connection.execute(
+                "SELECT alert_id, request_id FROM alerts WHERE alert_id = ?",
+                (receipt["alert_id"],),
+            ).fetchone()
+            operation = connection.execute(
+                "SELECT state, request_id, alert_id, receipt_data FROM operation_keys WHERE operation_key = ?",
+                (body["operation_key"],),
+            ).fetchone()
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+        self.assertEqual(request, (receipt["request_id"], "malicious"))
+        self.assertEqual(alert, (receipt["alert_id"], receipt["request_id"]))
+        self.assertEqual(operation[:3], ("committed", receipt["request_id"], receipt["alert_id"]))
+        self.assertEqual(json.loads(operation[3]), result)
+
+    def test_unreadable_initial_outcome_returns_unresolved_then_replays_commit_without_dispatch(self):
+        from backend.api import routes_models
+
+        body = {
+            "model_id": "logistic_regression", "request_text": "POST /initial-read-failure HTTP/1.1\r\n\r\n",
+            "operation_key": "operation_read_retry", "expected_model_version": "lr-manual-4",
+            "expected_source": "trained",
+        }
+        original_save = routes_models.save_tracked_prediction
+        original_get = routes_models.get_operation
+        lookup_calls = 0
+
+        def commit_then_lose_confirmation(*args, **kwargs):
+            original_save(*args, **kwargs)
+            raise StorageError("confirmation was lost")
+
+        def fail_first_lookup(*args, **kwargs):
+            nonlocal lookup_calls
+            lookup_calls += 1
+            if lookup_calls == 1:
+                raise StorageError("temporary read failure")
+            return original_get(*args, **kwargs)
+
+        from backend.services.inference import run_inference
+        with patch("backend.api.routes_models.save_tracked_prediction", side_effect=commit_then_lose_confirmation):
+            with patch("backend.api.routes_models.get_operation", side_effect=fail_first_lookup):
+                with patch("backend.api.routes_models.run_inference", wraps=run_inference) as inference:
+                    unresolved = self.client.post("/api/v1/predictions", json=body)
+                    self.assertEqual(unresolved.status_code, 200, unresolved.text)
+                    self.assertEqual(unresolved.json()["save_receipt"], {
+                        "save_status": "unresolved", "request_id": None, "alert_id": None,
+                        "operation_key": body["operation_key"],
+                    })
+                    replay = self.client.post("/api/v1/predictions", json=body)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    inference.assert_called_once()
+        self.assertEqual(replay.json()["save_receipt"]["save_status"], "saved")
+        self.assertIsNotNone(replay.json()["save_receipt"]["request_id"])
+        self.assertIsNotNone(replay.json()["save_receipt"]["alert_id"])
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
+
+
     def test_tracked_prediction_rejects_partial_tracking_and_key_conflicts(self):
         base = {"model_id": "logistic_regression", "request_text": "GET /tracked HTTP/1.1"}
         partial = self.client.post("/api/v1/predictions", json={**base, "operation_key": "operation_123"})
@@ -568,19 +659,50 @@ class TestManualPredictions(unittest.TestCase):
                 "BEGIN SELECT RAISE(ABORT, 'injected state failure'); END"
             )
 
-        failed = self.client.post("/api/v1/predictions", json=body)
-        self.assertEqual(failed.status_code, 200, failed.text)
-        self.assertEqual(failed.json()["save_receipt"]["save_status"], "unresolved")
-        self.assertIsNone(failed.json()["save_receipt"]["request_id"])
-        state = self.client.get("/api/v1/operations/operation_unresolved")
-        self.assertEqual(state.json()["state"], "active")
-        self.assertFalse(state.json()["retry_eligible"])
-        blocked = self.client.post("/api/v1/predictions", json=body)
-        self.assertEqual(blocked.status_code, 409)
-        self.assertEqual(blocked.json()["error"]["code"], "OPERATION_IN_PROGRESS")
+        from backend.services.inference import run_inference
+        with patch("backend.api.routes_models.run_inference", wraps=run_inference) as inference:
+            failed = self.client.post("/api/v1/predictions", json=body)
+            self.assertEqual(failed.status_code, 200, failed.text)
+            self.assertEqual(failed.json()["save_receipt"]["save_status"], "unresolved")
+            self.assertIsNone(failed.json()["save_receipt"]["request_id"])
+            self.assertIsNone(failed.json()["save_receipt"]["alert_id"])
+            state = self.client.get("/api/v1/operations/operation_unresolved")
+            self.assertEqual(state.json()["state"], "uncertain")
+            self.assertFalse(state.json()["retry_eligible"])
+            blocked = self.client.post("/api/v1/predictions", json=body)
+            self.assertEqual(blocked.status_code, 409)
+            self.assertEqual(blocked.json()["error"]["code"], "OPERATION_IN_PROGRESS")
+            inference.assert_called_once()
         with connect_database(self.db_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
+
+        self.client_context.__exit__(None, None, None)
+        self.client_context = None
+        with connect_database(self.db_path) as connection:
+            connection.execute("DROP TRIGGER fail_unresolved_save")
+            connection.execute("DROP TRIGGER block_unresolved_state")
+        with patch("backend.api.routes_models.run_inference", wraps=run_inference) as inference:
+            self.client_context = TestClient(
+                create_app(self.settings),
+                base_url=f"http://{self.settings.host}:{self.settings.port}",
+                raise_server_exceptions=False,
+            )
+            self.client = self.client_context.__enter__()
+            recovered = self.client.get("/api/v1/operations/operation_unresolved")
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            self.assertEqual(recovered.json(), {
+                "operation_key": "operation_unresolved", "kind": "prediction", "state": "interrupted",
+                "retry_eligible": True, "result": None,
+            })
+            inference.assert_not_called()
+            retried = self.client.post("/api/v1/predictions", json=body)
+            inference.assert_called_once()
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["save_receipt"]["save_status"], "saved")
+        with connect_database(self.db_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM requests").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 1)
 
     def test_tracked_reservation_storage_failure_is_sanitized(self):
         with connect_database(self.db_path) as connection:

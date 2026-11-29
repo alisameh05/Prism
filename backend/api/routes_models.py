@@ -24,6 +24,7 @@ from backend.storage import (
     StorageError,
     get_operation,
     mark_operation_uncommitted,
+    mark_operation_uncertain,
     resolve_prediction_operation,
     reserve_operation,
     save_prediction,
@@ -93,7 +94,7 @@ def _get_registry(request: Request) -> ModelRegistry:
 def _operation_conflict_response(exc: OperationConflict) -> JSONResponse:
     messages = {
         "OPERATION_KEY_CONFLICT": "The operation key is already bound to another prediction.",
-        "OPERATION_IN_PROGRESS": "The prediction operation is still active.",
+        "OPERATION_IN_PROGRESS": "The prediction operation is active or its outcome is uncertain.",
     }
     return api_error(409, exc.code, messages[exc.code])
 
@@ -212,10 +213,14 @@ async def create_prediction(body: PredictionRequest, request: Request) -> JSONRe
                             return JSONResponse(status_code=200, content=operation["result"])
                         operation = None
                     elif operation is not None and operation["state"] == "active":
-                        mark_operation_uncommitted(
-                            registry.db_path, body.operation_key,
-                            datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-                        )
+                        updated_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                        try:
+                            mark_operation_uncommitted(registry.db_path, body.operation_key, updated_at)
+                        except StorageError:
+                            try:
+                                mark_operation_uncertain(registry.db_path, body.operation_key, updated_at)
+                            except StorageError:
+                                pass
                         operation = get_operation(registry.db_path, body.operation_key)
                 except StorageError:
                     operation = None

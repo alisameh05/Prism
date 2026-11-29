@@ -83,7 +83,7 @@ Manual submissions require `model_id` and `request_text`; the B3.1 two-field for
 
 The first tracked submission verifies that the selected runnable entry matches the expected immutable revision and provider, then durably reserves the key before dispatch. A different runnable identity returns `409 MODEL_REVISION_MISMATCH`; an unavailable model returns `503 MODEL_UNAVAILABLE`. Reusing a key with a different prediction kind, model ID, exact decoded request text, expected revision, or provider returns `409 OPERATION_KEY_CONFLICT`. An identical submission while the operation is active returns `409 OPERATION_IN_PROGRESS`. An identical committed replay returns the original prediction and receipt, including the original saved IDs, before consulting current model readiness. A fresh key permits a deliberate new analysis of the same text.
 
-`GET /api/v1/operations/{operation_key}` validates the same key syntax and never dispatches inference. It returns `operation_key`, `kind`, `state`, `retry_eligible`, and `result`. SQLite's stored `uncommitted` state is exposed as `failed_uncommitted`; startup recovery exposes unfinished work as `interrupted`. Active, failed-uncommitted, and interrupted operations have a null result. A failed-uncommitted or interrupted attempt is retry eligible only when its durable operation row has no saved request, alert, or receipt and no active dispatch. Committed operations include the original prediction and receipt and disallow retry. An explicit retry must keep the original key, exact input, model ID, expected revision, and provider. Admission atomically reclaims an eligible key and checks the original expected revision and provider against the currently runnable model before inference; a stale selection returns `409 MODEL_REVISION_MISMATCH`, and an unavailable model returns `503 MODEL_UNAVAILABLE`. An active attempt still blocks dispatch. An absent key returns `404 RECORD_NOT_FOUND`; lookup storage errors return `500 STORAGE_FAILED`. Operation reservation failures are sanitized as `500 STORAGE_FAILED`. Operation lookup and prediction responses inherit the API's `Cache-Control: no-store` boundary.
+`GET /api/v1/operations/{operation_key}` validates the same key syntax and never dispatches inference. It returns `operation_key`, `kind`, `state`, `retry_eligible`, and `result`. SQLite's stored `uncommitted` state is exposed as `failed_uncommitted`; startup recovery exposes unfinished active or uncertain work as `interrupted`. Active, uncertain, failed-uncommitted, and interrupted operations have a null result. Uncertain work is never retry eligible. A failed-uncommitted or interrupted attempt is retry eligible only when its durable operation row has no saved request, alert, or receipt and no active dispatch. Committed operations include the original prediction and receipt and disallow retry. An explicit retry must keep the original key, exact input, model ID, expected revision, and provider. Admission atomically reclaims an eligible key and checks the original expected revision and provider against the currently runnable model before inference; a stale selection returns `409 MODEL_REVISION_MISMATCH`, and an unavailable model returns `503 MODEL_UNAVAILABLE`. An active or uncertain attempt still blocks dispatch. An absent key returns `404 RECORD_NOT_FOUND`; lookup storage errors return `500 STORAGE_FAILED`. Operation reservation failures are sanitized as `500 STORAGE_FAILED`. Operation lookup and prediction responses inherit the API's `Cache-Control: no-store` boundary.
 
 Request body
 
@@ -125,6 +125,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Readiness response (B2 D6) | `#/$defs/ReadinessResponse` |
 | Prediction request | `#/$defs/PredictionRequest` |
 | Prediction response | `#/$defs/Prediction` |
+| Operation recovery response | `#/$defs/OperationRecovery` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -265,8 +266,30 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "save_status": { "enum": ["saved", "failed", "unresolved"] },
         "request_id": { "type": ["string", "null"] },
         "alert_id": { "type": ["string", "null"] },
-        "operation_key": { "const": null }
-      }
+        "operation_key": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{8,128}$" }
+      },
+      "if": { "properties": { "save_status": { "const": "saved" } } },
+      "then": { "properties": { "request_id": { "type": "string" } } },
+      "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } }
+    },
+    "OperationRecovery": {
+      "type": "object",
+      "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
+      "properties": {
+        "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
+        "kind": { "enum": ["prediction", "run"] },
+        "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
+        "retry_eligible": { "type": "boolean" },
+        "result": { "type": ["object", "null"] }
+      },
+      "allOf": [
+        { "if": { "properties": { "state": { "const": "committed" } } },
+          "then": { "properties": { "retry_eligible": { "const": false }, "result": { "type": "object" } } } },
+        { "if": { "properties": { "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted"] } } },
+          "then": { "properties": { "result": { "type": "null" } } } },
+        { "if": { "properties": { "state": { "const": "uncertain" } } },
+          "then": { "properties": { "retry_eligible": { "const": false } } } }
+      ]
     },
     "ApiError": {
       "type": "object",
@@ -299,7 +322,11 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `422` | `INVALID_INPUT` | A required field is absent, has the wrong type, contains blank request text, or includes an unknown mutation field. |
 | `422` | `UNKNOWN_MODEL` | A string model ID is outside the v1 set. |
 | `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load. |
+| `409` | `MODEL_REVISION_MISMATCH` | A new or retryable tracked submission expects a different model revision or provider than the runnable model. |
+| `409` | `OPERATION_KEY_CONFLICT` | An operation key is already bound to another input or model selection. |
+| `409` | `OPERATION_IN_PROGRESS` | The same operation is active or its outcome remains uncertain. |
 | `500` | `PREDICTION_FAILED` | A ready model failed while processing otherwise valid input. |
+| `500` | `STORAGE_FAILED` | A required operation lookup, reservation, or save could not be safely completed or verified. |
 | `500` | `INTERNAL_ERROR` | An unexpected application failure occurred; response and operational log omit request data and exception details. |
 
 Other Starlette HTTP exceptions retain their status and use the generic `HTTP_ERROR` code. For the B1.1 boundary, validate Host first, then a supplied mutation Origin, then JSON decoding and schema/input validation. A missing Origin is accepted. Host and Origin guard responses use the same envelope. Every response under `/api/v1/` carries `Cache-Control: no-store`.
@@ -317,12 +344,12 @@ Unavailable entries remain part of a successful `200` discovery response.
 
 ## Required API operations with open wire details
 
-The table names capabilities. A route may serve several of them. All route and method assignments below are open except the extension of the published prediction endpoint.
+The table names capabilities. A route may serve several of them. The prediction and operation recovery routes below are assigned; remaining route and method details are open unless stated otherwise.
 
 | Operation | Required input concepts | Result or effect | Route and method |
 | --- | --- | --- | --- |
 | Submit and save a manual prediction | Published inputs. For dashboard work, retained operation key, expected revision and expected provider. | Prediction plus save receipt. | Extend `POST /api/v1/predictions`. Placement under D1. |
-| Recover a prediction or run start | Retained operation or start key. | Attempt state, retry eligibility and the original committed prediction or run ID when available. | Open D1. |
+| Recover a prediction or run start | Retained operation or start key. | Attempt state, retry eligibility and the original committed prediction or run ID when available. | Prediction: `GET /api/v1/operations/{operation_key}`. Run-start recovery remains open under D1. |
 | Read resource readiness or load a manual example | Local setup. Example selection if exposed. | Independent readiness and reasons. Bundled sanitized example loading performs no inference. | Open D2, D6. The example may ship as a static asset. |
 | Start simulation | Start key, selected model, expected identity and requested scheduling speed. | Durable run ID, fixed provenance, state and effective speed. | Open D2. |
 | Read simulation state | Run ID or current/most-recent lookup for unscoped Live Stream. | State, effective speed, saved and failed counts and applicable failure context. | Open D2. |
@@ -346,17 +373,57 @@ The tracked submission adds an opaque key, expected immutable model revision and
 | Replay with unchanged input and selection | Resolve the key before checking current model readiness. Return the original committed prediction and IDs or run ID even if the installed revision changed. An active attempt cannot dispatch again. |
 | Key reused with different input or selection | Reject the conflict and preserve the original operation. |
 | Inference fails | Return `500 PREDICTION_FAILED` without a prediction body. A tracked attempt becomes retryable only after its uncommitted state is durably confirmed. |
-| Inference succeeds but save rolls back | Return the prediction with `save_status: failed` and null saved IDs when the rollback and retryable operation state are verified. Expose the operation as `failed_uncommitted` with a null result. If that state cannot be verified, return `save_status: unresolved` and keep retry blocked. |
-| Response lost | Recover with the original key. Retry with the same key and input only when the attempt is confirmed neither active nor committed. Use a new key for a deliberate new submission. |
-| Backend restart | Reconcile nonterminal submissions as interrupted before admitting new work and preserve committed results. |
+| Inference succeeds and the save is confirmed rolled back | Return the prediction with `save_status: failed` and null saved IDs after the empty outcome and retryable operation state are verified. Expose `failed_uncommitted` with a null result. |
+| Save outcome cannot be verified | Return `200` with the prediction, `save_status: unresolved`, the operation key, and null saved IDs. Expose `uncertain` with a null result and `retry_eligible: false` when that blocked state is durably recorded. If storage or the state transition cannot be verified, keep the existing attempt blocked. |
+| Save committed but confirmation was lost | Read the operation's atomically stored response. Return the original prediction and saved IDs when the read confirms commit. If the read is unavailable, return an unresolved receipt with null IDs; a later replay with the same key returns the original saved response without inference. |
+| Identical POST while active or uncertain | Return `409 OPERATION_IN_PROGRESS` without dispatching inference again. |
+| Response lost | Recover with the original key. Retry with the same key and input only after recovery establishes there is no saved result and no active attempt. Use a new key for a deliberate new submission. |
+| Backend restart | B1 startup reconciliation changes unfinished active or uncertain work to interrupted before admitting new work, retaining committed results and making only verified empty attempts retry eligible. Recovery reads do not rerun inference. |
 
-Logical receipt examples
+Unresolved `POST /api/v1/predictions` response
 
 ```json
-[
-  { "saveStatus": "saved", "requestId": "req_example_1" },
-  { "saveStatus": "unresolved" }
-]
+{
+  "model_id": "logistic_regression",
+  "model_version": "lr-demo-1",
+  "source": "trained",
+  "class_id": "sql_injection",
+  "class_label": "SQL Injection",
+  "classification": "malicious",
+  "confidence": 0.92,
+  "inference_time_ms": 1.4,
+  "save_receipt": {
+    "save_status": "unresolved",
+    "request_id": null,
+    "alert_id": null,
+    "operation_key": "operation_demo_123"
+  }
+}
+```
+
+`GET /api/v1/operations/operation_demo_123` while the outcome is uncertain
+
+```json
+{
+  "operation_key": "operation_demo_123",
+  "kind": "prediction",
+  "state": "uncertain",
+  "retry_eligible": false,
+  "result": null
+}
+```
+
+After a read confirms commit, the same recovery route returns `state: "committed"`, `retry_eligible: false`, and the complete original prediction in `result`. An identical prediction POST then returns that stored prediction, including its saved request and alert IDs.
+
+An identical POST while the attempt is active or uncertain returns:
+
+```json
+{
+  "error": {
+    "code": "OPERATION_IN_PROGRESS",
+    "message": "The prediction operation is active or its outcome is uncertain."
+  }
+}
 ```
 
 FastAPI stores the request and prediction as one logical record. A malicious prediction creates exactly one linked informational alert. The request/prediction, applicable alert, and saved receipt or successful run-item outcome commit atomically. Legitimate predictions have no alert. Enforce SQLite foreign keys on every connection and uniqueness on tracked operation or run-item identity and on each alert’s request association. Run inference outside the write transaction. Publish links and saved counts after commit. [AD-5–AD-7](ARCHITECTURE.md#invariants--rules) · [TR-API-04–05](TRD.md#model-artifacts-and-api) · [TR-STORE-01–02](TRD.md#analysis-and-persistence)
@@ -538,16 +605,16 @@ The application workstream owns wire contracts before independent frontend and b
 
 | ID | Decision still needed | Gate |
 | --- | --- | --- |
-| D1 | Operation key transport, syntax, retention and input identity comparison. Expected model revision/provider field names and placement. Save receipt and recovery paths, methods, schemas, state tokens, conflict mapping and absent-key retry behavior. | Before prediction and run-start integration. |
+| D1 | Operation key transport, syntax, retention and input identity comparison. Expected model revision/provider field names and placement. Save receipt and recovery paths, methods, schemas, state tokens, conflict mapping and absent-key retry behavior. | B3 resolves tracked prediction fields, `GET /api/v1/operations/{operation_key}`, receipt/recovery schemas, states (`active`, `uncertain`, `failed_uncommitted`, `interrupted`, `committed`), replay, retry and conflict behavior. Run-start recovery remains for B4/B5. |
 | D2 | Simulation start/read/control paths and methods, current/most-recent lookup, state/action encoding and concurrency of controls. Sample readiness, pack schema, speed precision and default. | Before simulation integration. B2.5 resolves the sample-pack readiness file shape, held-out provenance checks, and unavailable reason; run activation and revalidation remain for B4. |
 | D3 | CSV validation/staging workflow, CSV upload media type, and start/status/result paths and methods. Choose staged-input ownership/lifetime, exact validation, progress and result schemas, partial count semantics and access to row results. | Before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
 | D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
 | D6 | Readiness and aggregate routes/methods, schemas, dependency reasons, scope and freshness semantics, bin bounds/zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2.1 resolves `GET /api/v1/readiness`, its component/model readiness shape, and safe reason codes. Overview and Threat Analysis aggregate routes remain open for B6. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
-| D8 | Confirm CSV headers, encoding, dialect, duplicate/extra-column handling and reference label mapping. Measure request, file and row limits, simulation speed bounds, concurrency and timeouts on the demo laptop. Align proxy and backend limits. | Before enabling simulation and import. |
+| D8 | Confirm CSV headers, encoding, dialect, duplicate/extra-column handling and reference label mapping. Measure request, file and row limits, simulation speed bounds, concurrency and timeouts on the demo laptop. Align proxy and backend limits. | B3 fixes the manual request-text ceiling at 65,536 decoded UTF-8 bytes. CSV/import limits, simulation scheduling limits, laptop measurements and proxy alignment remain before enabling B4/B5. |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | B1.1 resolves the Host, mutation-Origin, malformed-JSON, schema/input, and generic HTTP failure mappings in [Errors and readiness](#errors-and-readiness). The applicable precedence is Host → supplied mutation Origin → JSON → schema/input. Endpoint-specific media-type cases and the broader breaking-change/deprecation policy remain open for those affected additions. |
+| D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | B1.1 resolves Host, mutation-Origin, malformed-JSON, schema/input and generic HTTP mappings. B3 resolves prediction/operation conflicts as `409`, model identity mismatch as `409`, unavailable model as `503`, inference failure as `500 PREDICTION_FAILED`, and unverified storage/operation access as `500 STORAGE_FAILED`; see [Errors and readiness](#errors-and-readiness). Input precedence is Host → supplied mutation Origin → JSON → schema/input. Endpoint-specific media-type cases and broader breaking-change/deprecation policy remain open for affected additions. |
 
 #### D2 sample-pack readiness (B2.5)
 
