@@ -168,13 +168,19 @@ def _rewrite_manifest_model_bytes(
 
 
 @contextmanager
-def make_client(bundle_dir: Path, db_path: Path | None = None, *, allow_mocks: str | None = None):
+def make_client(
+    bundle_dir: Path,
+    db_path: Path | None = None,
+    *,
+    samples_dir: Path | None = None,
+    allow_mocks: str | None = None,
+):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         env = {
             "PRISM_DB_PATH": str(db_path or (tmp_path / "prism.sqlite3")),
             "PRISM_BUNDLE_DIR": str(bundle_dir),
-            "PRISM_SAMPLES_DIR": str(tmp_path / "samples"),
+            "PRISM_SAMPLES_DIR": str(samples_dir or (tmp_path / "samples")),
         }
         if allow_mocks is not None:
             env["PRISM_ALLOW_MOCKS"] = allow_mocks
@@ -188,7 +194,91 @@ def make_client(bundle_dir: Path, db_path: Path | None = None, *, allow_mocks: s
             yield client
 
 
+def write_valid_sample_pack(samples_dir: Path, manifest: dict[str, object]) -> Path:
+    samples_dir.mkdir(parents=True, exist_ok=True)
+    pack_path = samples_dir / "sample-pack.json"
+    pack_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "sample_pack_id": "wamm-v2-test-fixture-1",
+                "dataset_revision": manifest["dataset_revision"],
+                "split": "test",
+                "split_id": manifest["split_ids"]["test"],  # type: ignore[index]
+                "samples": [
+                    {
+                        "sample_id": "test-normal-1",
+                        "class_id": "normal",
+                        "request_text": "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                    },
+                    {
+                        "sample_id": "test-malicious-1",
+                        "class_id": "sql_injection",
+                        "request_text": "GET /search?q=%27%20OR%201%3D1 HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return pack_path
+
+
 class TestBundleAndReadiness(unittest.TestCase):
+    def test_verified_held_out_sample_pack_is_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            samples_dir = tmp_path / "samples"
+            manifest = build_valid_bundle(bundle_dir)
+            write_valid_sample_pack(samples_dir, manifest)
+
+            with make_client(bundle_dir, samples_dir=samples_dir) as client:
+                readiness = client.get("/api/v1/readiness").json()
+
+        self.assertEqual(readiness["sample_pack"], {"status": "ready", "reason": None})
+        self.assertEqual(readiness["models"][0]["status"], "ready")
+
+    def test_missing_malformed_and_unverified_sample_packs_are_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            samples_dir = tmp_path / "samples"
+            manifest = build_valid_bundle(bundle_dir)
+            samples_dir.mkdir()
+            pack_path = samples_dir / "sample-pack.json"
+            cases = {
+                "missing": None,
+                "malformed": "{not-json",
+                "wrong split provenance": json.dumps(
+                    {
+                        "schema_version": 1,
+                        "sample_pack_id": "pack-1",
+                        "dataset_revision": manifest["dataset_revision"],
+                        "split": "test",
+                        "split_id": "another-test-split",
+                        "samples": [
+                            {"sample_id": "normal-1", "class_id": "normal", "request_text": "GET / HTTP/1.1"},
+                            {"sample_id": "malicious-1", "class_id": "sql_injection", "request_text": "GET /?q=x HTTP/1.1"},
+                        ],
+                    }
+                ),
+            }
+
+            for name, pack_contents in cases.items():
+                with self.subTest(name=name):
+                    if pack_contents is None:
+                        pack_path.unlink(missing_ok=True)
+                    else:
+                        pack_path.write_text(pack_contents, encoding="utf-8")
+                    with make_client(bundle_dir, samples_dir=samples_dir) as client:
+                        readiness = client.get("/api/v1/readiness").json()
+
+                    self.assertEqual(readiness["sample_pack"]["status"], "unavailable")
+                    self.assertEqual(readiness["sample_pack"]["reason"]["code"], "SAMPLE_PACK_UNAVAILABLE")
+                    self.assertNotIn(str(tmp_path), json.dumps(readiness["sample_pack"]))
+                    self.assertEqual(readiness["models"][0]["status"], "ready")
+
     def test_explicit_mocks_with_missing_bundle_are_ready_on_both_reads(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing_bundle = Path(tmp) / "missing_bundle"
@@ -470,9 +560,11 @@ class TestBundleAndReadiness(unittest.TestCase):
             tmp_path = Path(tmp)
             bundle_dir = tmp_path / "bundle_v1"
             db_path = tmp_path / "prism.sqlite3"
-            build_valid_bundle(bundle_dir, model_version="lr-fixture-1")
+            samples_dir = tmp_path / "samples"
+            manifest = build_valid_bundle(bundle_dir, model_version="lr-fixture-1")
+            write_valid_sample_pack(samples_dir, manifest)
 
-            with make_client(bundle_dir, db_path=db_path) as client:
+            with make_client(bundle_dir, db_path=db_path, samples_dir=samples_dir) as client:
                 db_path.unlink()
                 readiness_res = client.get("/api/v1/readiness")
 
@@ -481,8 +573,34 @@ class TestBundleAndReadiness(unittest.TestCase):
             self.assertEqual(readiness["service"]["status"], "ready")
             self.assertEqual(readiness["storage"]["status"], "unavailable")
             self.assertEqual(readiness["storage"]["reason"]["code"], "STORAGE_UNAVAILABLE")
+            self.assertEqual(readiness["sample_pack"], {"status": "ready", "reason": None})
             self.assertEqual(readiness["models"][0]["status"], "ready")
             self.assertEqual(readiness["models"][0]["model_version"], "lr-fixture-1")
+
+    def test_readiness_checks_preserve_existing_saved_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "bundle_v1"
+            db_path = tmp_path / "prism.sqlite3"
+            manifest = build_valid_bundle(bundle_dir)
+            initialize_database(db_path)
+            with connect_database(db_path) as connection:
+                connection.execute(
+                    "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
+                    "classification, class_id, confidence, inference_time_ms, request_text) "
+                    "VALUES ('req_readiness', '2026-01-01T00:00:00Z', 'manual', 'logistic_regression', "
+                    "'lr-fixture-1', 'trained', 'normal', 'normal', 0.9, 1.0, 'GET /saved HTTP/1.1')"
+                )
+
+            with make_client(bundle_dir, db_path=db_path) as client:
+                for _ in range(2):
+                    self.assertEqual(client.get("/api/v1/readiness").status_code, 200)
+
+            with connect_database(db_path) as connection:
+                saved_rows = connection.execute(
+                    "SELECT request_id, request_text FROM requests WHERE request_id = 'req_readiness'"
+                ).fetchall()
+            self.assertEqual([tuple(row) for row in saved_rows], [("req_readiness", "GET /saved HTTP/1.1")])
 
     def test_missing_logistic_regression_artifact_only_disables_logistic_regression(self):
         # Missing logistic_regression.npz file on disk
