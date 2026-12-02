@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 
 from backend.alert_storage import read_recent_alerts
+from backend.request_storage import has_saved_traffic
 from backend.saved_records import SavedScope, register_saved_timestamps
 from backend.saved_timeline import SavedTimeline
 from backend.storage import StorageError, connect_database
@@ -64,16 +65,9 @@ def _activity(connection: sqlite3.Connection, scope: SavedScope, scope_filter: d
             mean_ms += (duration_ms - mean_ms) / sample_count
 
     total = normal + malicious
-    has_saved_traffic = total > 0
-    if not has_saved_traffic:
-        population, population_parameters = scope.request_predicates(include_time=False)
-        has_saved_traffic = connection.execute(
-            "SELECT 1 FROM requests AS request WHERE " + " AND ".join(population) + " LIMIT 1",
-            population_parameters,
-        ).fetchone() is not None
     bins = timeline.build(scope.from_ts, scope.to_ts)
     return {
-        "has_saved_traffic": has_saved_traffic,
+        "has_saved_traffic": total > 0 or has_saved_traffic(connection, scope),
         "history_filter": scope_filter,
         "total_predictions": total,
         "normal_predictions": normal,
@@ -86,15 +80,7 @@ def _activity(connection: sqlite3.Connection, scope: SavedScope, scope_filter: d
              "alert_filter": {**scope_filter, "category": key}}
             for key in sorted(categories, key=lambda key: (-categories[key], key))
         ],
-        "timeline": {
-            "from_ts": bins.from_ts, "to_ts": bins.to_ts, "interval_minutes": bins.interval_minutes, "zone": "UTC",
-            "bins": [
-                {"from_ts": bucket.from_ts, "to_ts": bucket.to_ts, "count": bucket.count,
-                 "history_filter": {**scope_filter, "from_ts": bucket.from_ts}
-                 | ({"to_ts": bucket.to_ts} if bucket.to_ts is not None else {})}
-                for bucket in bins.bins
-            ],
-        },
+        "timeline": bins.payload(scope_filter, "history_filter"),
     }
 
 
@@ -102,7 +88,7 @@ def _recent_alerts(connection: sqlite3.Connection, scope: SavedScope, scope_filt
     rows = read_recent_alerts(connection, scope)
     # SQLite permits binary values in text columns. Keep unreadable alert rows local to this section.
     try:
-        json.dumps(rows, allow_nan=False)
+        json.dumps(rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise StorageError("Saved alert metadata could not be loaded.") from exc
     return {"alert_filter": scope_filter, "rows": rows}

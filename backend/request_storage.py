@@ -32,6 +32,14 @@ _SORT_COLUMNS: dict[RequestSort, str] = {
 _SORT_DIRECTIONS: dict[SortOrder, str] = {"asc": "ASC", "desc": "DESC"}
 
 
+def has_saved_traffic(connection: sqlite3.Connection, scope: SavedScope) -> bool:
+    """Check the pinned provider and run population across all dates."""
+    predicates, parameters = scope.request_predicates(include_time=False)
+    return connection.execute(
+        "SELECT 1 FROM requests AS request WHERE " + " AND ".join(predicates) + " LIMIT 1", parameters,
+    ).fetchone() is not None
+
+
 @dataclass(frozen=True)
 class RequestFilters:
     search: str | None = None

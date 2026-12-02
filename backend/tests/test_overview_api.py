@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -31,11 +30,10 @@ class OverviewApiTests(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.settings = Settings(db_path=folder / "prism.sqlite3", bundle_dir=folder / "bundle", samples_dir=folder / "samples")
-        self.app = create_app(self.settings)
-        self.client = self.enterContext(TestClient(self.app, base_url="http://127.0.0.1:8000"))
+        self.client = self.enterContext(TestClient(create_app(self.settings), base_url="http://127.0.0.1:8000"))
 
-    def seed(self, db, key, *, at=START, category="alpha", label="Captured Alpha", provider="trained",
-             run=None, model="ann", duration=2.0):
+    def seed(self, db, key, *, at=START, category: str | None = "alpha", label: str | None = "Captured Alpha",
+             provider="trained", run=None, model="ann", duration=2.0):
         malicious = category is not None
         insert_prediction_records(
             db, request_id=f"request-{key}", alert_id=f"alert-{key}" if malicious else None,
@@ -134,11 +132,13 @@ class OverviewApiTests(unittest.TestCase):
         self.assertEqual(baseline["benchmark"]["reason"]["code"], "MODEL_UNAVAILABLE")
 
         with self.assertLogs("prism.api", level="ERROR") as captured:
-            with patch.object(self.app.state.registry, "readiness", side_effect=OSError(canary)):
-                readiness_failure = self.read(OVERVIEW, params)
-            with patch.object(self.app.state.registry, "get_model", side_effect=OSError(canary)):
-                benchmark_failure = self.read(OVERVIEW, params)
+            active = self.admit_active_simulation()
+            invalid_reason = json.dumps({"code": "FIXTURE", "message": f"{canary}\ud800"})
             with connect_database(self.settings.db_path) as db:
+                db.execute("UPDATE runs SET failure_reason = ? WHERE run_id = ?", (invalid_reason, active["run_id"]))
+            readiness_failure = self.read(OVERVIEW, params)
+            with connect_database(self.settings.db_path) as db:
+                db.execute("UPDATE runs SET state = 'interrupted', failure_reason = NULL WHERE run_id = ?", (active["run_id"],))
                 db.execute("DROP TRIGGER requests_are_immutable")
                 db.execute("UPDATE requests SET inference_time_ms = ?", (canary,))
             activity_failure = self.read(OVERVIEW, params)
@@ -170,10 +170,27 @@ class OverviewApiTests(unittest.TestCase):
             self.assertEqual(snapshot_failure[section], baseline[section])
         self.assertNotIn(canary, "\n".join(captured.output))
         self.assertNotIn(str(self.settings.db_path), "\n".join(captured.output))
-        failed_benchmark = benchmark_failure["benchmark"]
-        self.assertEqual((failed_benchmark["status"], failed_benchmark["reason"]["code"]), ("unavailable", "BENCHMARK_UNAVAILABLE"))
-        self.assertNotIn(canary, json.dumps(benchmark_failure))
-        self.assertEqual({**benchmark_failure, "benchmark": baseline["benchmark"], "read_at": baseline["read_at"]}, baseline)
+
+    def test_unencodable_model_metadata_preserves_saved_sections(self):
+        canary = "PRIVATE_OVERVIEW_REVISION"
+        with connect_database(self.settings.db_path) as db:
+            self.seed(db, "saved")
+        baseline = self.read(OVERVIEW)
+        build_valid_bundle(self.settings.bundle_dir, model_version=f"{canary}\ud800", ann=default_ann_arrays())
+        self.client = self.enterContext(TestClient(create_app(self.settings), base_url="http://127.0.0.1:8000"))
+        with self.assertLogs("prism.api", level="ERROR") as captured:
+            unencodable = self.read(OVERVIEW, {"selected_model_id": "logistic_regression"})
+            encodable = self.read(OVERVIEW, {"selected_model_id": "ann"})
+        for result in (unencodable, encodable):
+            self.assertEqual(result["readiness"]["reason"]["code"], "READINESS_UNAVAILABLE")
+            for key in ("scope", "as_of_commit_seq", "activity", "recent_alerts"):
+                self.assertEqual(result[key], baseline[key])
+            self.assertNotIn(canary, json.dumps(result))
+        self.assertEqual(unencodable["benchmark"]["reason"]["code"], "BENCHMARK_UNAVAILABLE")
+        self.assertIsNone(unencodable["benchmark"]["model"])
+        self.assertEqual(encodable["benchmark"]["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+        self.assertEqual(encodable["benchmark"]["model"]["status"], "ready")
+        self.assertNotIn(canary, "\n".join(captured.output))
 
     def test_selected_model_does_not_filter_activity_and_matching_metadata_does_not_imply_scores(self):
         manifest = build_valid_bundle(
@@ -269,21 +286,33 @@ class OverviewApiTests(unittest.TestCase):
         self.assertEqual(normal["recent_alerts"]["data"]["rows"], [])
         self.assert_drill_downs(normal)
 
-    def test_reports_the_published_active_simulation_snapshot(self):
+    def admit_active_simulation(self):
         snapshot, _ = admit_simulation(
             self.settings.db_path, operation_key="active-fixture", input_identity="fixture", model_id="ann",
             model_revision="ann-saved", provider="trained", bundle_id="fixture", sample_pack_id="fixture-pack",
             dataset_revision="fixture-dataset", split="test", split_id="fixture-test", sample_count=2,
             requests_per_second=1.0, created_at=START,
         )
+        return snapshot
+
+    def test_reports_the_published_active_simulation_snapshot(self):
+        snapshot = self.admit_active_simulation()
         actual = self.read(OVERVIEW)["readiness"]["data"]
         self.assertEqual(actual, self.read(READINESS))
         self.assertEqual(actual["active_simulation"], snapshot)
+        with connect_database(self.settings.db_path) as db:
+            db.execute("UPDATE runs SET failure_reason = 'unreadable json' WHERE run_id = ?", (snapshot["run_id"],))
+        unavailable = self.read(OVERVIEW)
+        readiness = unavailable["readiness"]["data"]
+        self.assertEqual(readiness, self.read(READINESS))
+        self.assertIsNone(readiness["active_simulation"])
+        self.assertEqual(readiness["storage"]["reason"]["code"], "STORAGE_UNAVAILABLE")
+        self.assertEqual(unavailable["activity"]["status"], "available")
 
     def test_rejects_invalid_and_repeated_queries_with_safe_uncached_errors(self):
         canary = "PRIVATE_OVERVIEW_INPUT"
         for params, status, code in (
-            ([('provider', 'all'), ('provider', 'mock')], 422, "INVALID_INPUT"),
+            ([("provider", "all"), ("provider", "mock")], 422, "INVALID_INPUT"),
             ({"from_ts": END, "to_ts": START}, 422, "INVALID_INPUT"),
             ({"as_of_commit_seq": -1}, 422, "INVALID_INPUT"),
             ({"as_of_commit_seq": "1.0"}, 422, "INVALID_INPUT"),

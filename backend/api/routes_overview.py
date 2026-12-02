@@ -33,6 +33,12 @@ class OverviewQuery(BaseModel):
     selected_model_id: str | None = None
 
 
+def _checked_panel(panel: dict[str, object]) -> dict[str, object]:
+    # Match JSONResponse's UTF-8 encoding so an unreadable panel can fail on its own.
+    json.dumps(panel, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return panel
+
+
 def _benchmark_panel(registry: ModelRegistry, selected_model_id: str | None) -> dict[str, object]:
     try:
         model = registry.get_model(selected_model_id) if selected_model_id is not None else None
@@ -45,11 +51,11 @@ def _benchmark_panel(registry: ModelRegistry, selected_model_id: str | None) -> 
             reason = evidence.reason
         else:
             reason = ReadinessReason("BENCHMARK_SCORES_UNAVAILABLE", "Matching held-out benchmark scores are unavailable.")
-        return {
+        return _checked_panel({
             "status": "unavailable", "reason": reason.to_dict(), "selected_model_id": selected_model_id,
             "model": model.to_readiness_dict() if model is not None else None,
             "evidence_readiness": evidence.to_dict(),
-        }
+        })
     except Exception:
         logger.error("Overview benchmark readiness could not be loaded.")
         return {
@@ -61,12 +67,11 @@ def _benchmark_panel(registry: ModelRegistry, selected_model_id: str | None) -> 
 async def _readiness_panel(request: Request, registry: ModelRegistry) -> dict[str, object]:
     try:
         data = await read_readiness(registry, request.app.state.simulation_coordinator)
-        json.dumps(data, allow_nan=False)
+        return _checked_panel({"status": "available", "reason": None, "data": data})
     except Exception:
         message = "Component readiness could not be loaded."
         logger.error(message)
         return {"status": "unavailable", "reason": ReadinessReason("READINESS_UNAVAILABLE", message).to_dict(), "data": None}
-    return {"status": "available", "reason": None, "data": data}
 
 
 @router.get("/overview")
