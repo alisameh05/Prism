@@ -155,3 +155,21 @@ Two runs from the verified `m1-88-a` handoff and seed `114` produced byte-identi
 | `candidate_groups.csv` | `00159d18de801ede0c2e987449c1d7b05c7cae73db3610f850f41de217e95438` |
 | `preprocessor.json` | `d429b9b0d524904399236da782a5a6b9b93c00305af9ad2b44bbf685b9be55f7` |
 | `labels.json` | `df7a4a0eba01103cdf84b8393509556375ca8737d2e344d8295f9ad937c9ab70` |
+
+## Measure the three baseline fits
+
+From `ML/`, use the published pilot with its M1 handoff and frozen split. Use the same command with a different verified candidate directory for a resized training subset.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml measure-baselines --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01 --candidate-dir .\runs\m2-pilot-01 --output-dir .\runs\m2-measurement-01
+```
+
+The runner verifies the candidate and its fitted artifacts before starting any model. Logistic Regression, Decision Tree, and ANN each receive the same training rows in M1 source order, using the published feature columns, scaling, and label indices. The report records the validation and test split IDs for provenance. Budget decisions use only the training candidate and its measurements.
+
+Each job runs in a fresh process. `preprocess_wall_seconds` covers reading and verifying candidate rows from the grouped M1 artifact, checking the fitted statistics, applying the frozen transformation, and constructing the fit input. `fit_wall_seconds` covers the synchronous trainer call. Both use `time.perf_counter()`. `peak_ram_bytes` covers the worker's lifetime through its final measurement, including interpreter startup, candidate loading, preprocessing, native NumPy allocations, and any native threads used by the fit. The coordinating process verifies the split, membership and artifact digests before launching the workers.
+
+Windows uses the OS peak working set in bytes. Linux converts maximum RSS from KiB to bytes. macOS reads maximum RSS in bytes. [Windows process memory counters](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters) · [Linux getrusage](https://www.man7.org/linux/man-pages/man2/getrusage.2.html)
+
+The CLI saves `measurement.json` in the fresh output directory. It contains aggregate candidate provenance, the environment and measurement method, the baseline settings and seeds, and each job's measurements and outcome. A run returns zero when all three fits complete within the inclusive limits of 1,800 fit seconds and 4,294,967,296 peak bytes per job. It returns nonzero for missing measurements, failed or interrupted fits, or limits exceeded. Limits are checked against measured results after each job. The report is replaced atomically as work progresses. After a forced stop, an `in_progress` report retains the last saved results. Use a fresh directory for another attempt.
+
+The from-scratch model work supplies `fit_logistic_regression`, `fit_decision_tree`, and `fit_ann` in the local `prism_ml.baseline_trainers` module. Each adapter takes the read-only `FitInput` and the recorded `Baseline` settings and seed, runs one fit synchronously in its assigned process, and raises if the fit fails. The adapters use the recorded unweighted baseline and may use in-process threads. The memory method is scoped to that single process, so an adapter must keep its work there. An absent adapter yields `trainer_unavailable`. Automated CLI tests run all three jobs with controlled fits and resource readings. Their reports identify the `controlled_fixture` mode. Demo-laptop qualification requires real trainer measurements.

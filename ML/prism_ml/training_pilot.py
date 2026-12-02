@@ -23,6 +23,7 @@ from core.contracts import (
 )
 from core.features import Preprocessor
 
+from .data_prep.handoff import VerifiedHandoff
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import VerifiedSplit, _identity, _json_bytes, verify_split
@@ -42,6 +43,38 @@ class VerifiedPilot:
     manifest: dict[str, Any]
     preprocessor: Preprocessor
     label_map: LabelMap
+
+
+@dataclass(frozen=True)
+class CandidateRows:
+    """Verified candidate rows in the original M1 source order."""
+
+    row_ids: tuple[str, ...]
+    request_texts: tuple[str, ...]
+    label_indices: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class ResolvedCandidate:
+    """Verified membership and artifacts, ready to load training rows."""
+
+    pilot: VerifiedPilot
+    handoff: VerifiedHandoff
+    group_rows: dict[str, int]
+
+    def read_rows(self) -> CandidateRows:
+        class_rows = self.pilot.manifest["class_rows"]
+        try:
+            rows = _training_rows(self.handoff, self.group_rows, class_rows)
+        except OSError:
+            raise PreparationError("pilot", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
+        fitted = Preprocessor.fit(rows.request_texts)
+        if not (
+            np.allclose(fitted.mean, self.pilot.preprocessor.mean, rtol=PARITY_RTOL, atol=PARITY_ATOL)
+            and np.allclose(fitted.std, self.pilot.preprocessor.std, rtol=PARITY_RTOL, atol=PARITY_ATOL)
+        ):
+            raise PreparationError("pilot", "fitted_state_mismatch", "Preprocessor statistics differ from the verified candidate.")
+        return rows
 
 
 @dataclass(frozen=True)
@@ -144,31 +177,37 @@ def _select_candidate(split: VerifiedSplit, target: object) -> _Candidate:
     )
 
 
-def _training_texts(split: VerifiedSplit, candidate: _Candidate) -> list[str]:
+def _training_rows(
+    handoff: VerifiedHandoff, expected_groups: dict[str, int], expected_classes: dict[str, int]
+) -> CandidateRows:
     """Collect only candidate rows and prove every selected group was read in full."""
-    path = split.handoff.grouped_rows_path
-    expected = {group.group_id: group.rows for group in candidate.groups}
+    path = handoff.grouped_rows_path
+    indices = {entry.class_id: entry.index for entry in handoff.label_map.classes}
     actual: Counter[str] = Counter()
     class_rows: Counter[str] = Counter()
     digest = hashlib.sha256()
+    ids: list[str] = []
     texts: list[str] = []
+    labels: list[int] = []
     try:
         with path.open("rb") as stream:
             for line in stream:
                 digest.update(line)
                 row = json.loads(line)
                 group_id = row["group_id"]
-                if group_id in expected:
+                if group_id in expected_groups:
+                    ids.append(row["row_id"])
                     texts.append(row["request_text"])
+                    labels.append(indices[row["class_id"]])
                     actual[group_id] += 1
                     class_rows[row["class_id"]] += 1
     except (KeyError, TypeError, ValueError, RecursionError):
         raise PreparationError("pilot", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
-    if digest.hexdigest() != split.handoff.artifact_digests[path.name]:
+    if digest.hexdigest() != handoff.artifact_digests[path.name]:
         raise PreparationError("pilot", "m1_rows_changed", "M1 grouped rows changed after split verification.")
-    if actual != expected or class_rows != candidate.class_rows:
+    if actual != expected_groups or class_rows != expected_classes:
         raise PreparationError("pilot", "invalid_candidate", "Selected rows do not match the verified whole groups.")
-    return texts
+    return CandidateRows(tuple(ids), tuple(texts), tuple(labels))
 
 
 def _ref(path: str, payload: bytes) -> ComponentRef:
@@ -248,7 +287,8 @@ def publish_pilot(
     try:
         split = verify_split(split_dir, handoff_dir, source=source)
         candidate = _select_candidate(split, target_rows)
-        preprocessor = Preprocessor.fit(_training_texts(split, candidate))
+        expected_groups = {group.group_id: group.rows for group in candidate.groups}
+        preprocessor = Preprocessor.fit(_training_rows(split.handoff, expected_groups, candidate.class_rows).request_texts)
         label_map = split.handoff.label_map
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".staging-pilot-", dir=output_dir.parent) as scratch:
@@ -276,9 +316,18 @@ def publish_pilot(
 
 def verify_pilot(split_dir: Path, handoff_dir: Path, pilot_dir: Path, *, source: SourceSpec = WAMM_SOURCE) -> VerifiedPilot:
     """Reconcile candidate evidence against the verified split and load its frozen artifacts."""
+    candidate = resolve_candidate(split_dir, handoff_dir, pilot_dir, source=source)
+    candidate.read_rows()
+    return candidate.pilot
+
+
+def resolve_candidate(
+    split_dir: Path, handoff_dir: Path, candidate_dir: Path, *, source: SourceSpec = WAMM_SOURCE
+) -> ResolvedCandidate:
+    """Verify the frozen split and export before resolving rows inside a training job."""
     split = verify_split(split_dir, handoff_dir, source=source)
     try:
-        root = pilot_dir.resolve(strict=True)
+        root = candidate_dir.resolve(strict=True)
         manifest_path = root / _MANIFEST
         if manifest_path.is_symlink():
             raise ValueError
@@ -287,13 +336,7 @@ def verify_pilot(split_dir: Path, handoff_dir: Path, pilot_dir: Path, *, source:
             raise ValueError
         candidate = _select_candidate(split, recorded.get("target_rows"))
         verified = _load_export(root, split, candidate, recorded)
-        fitted = Preprocessor.fit(_training_texts(split, candidate))
-        if not (
-            np.allclose(fitted.mean, verified.preprocessor.mean, rtol=PARITY_RTOL, atol=PARITY_ATOL)
-            and np.allclose(fitted.std, verified.preprocessor.std, rtol=PARITY_RTOL, atol=PARITY_ATOL)
-        ):
-            raise PreparationError("pilot", "fitted_state_mismatch", "Preprocessor statistics differ from the verified candidate.")
-        return verified
+        return ResolvedCandidate(verified, split.handoff, {group.group_id: group.rows for group in candidate.groups})
     except ArtifactValidationError as exc:
         raise PreparationError("pilot", exc.code, exc.safe_message) from None
     except OverflowError:
