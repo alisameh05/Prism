@@ -1002,6 +1002,17 @@ def get_simulation_snapshot(path: Path, run_id: str, *, show_pending: bool = Fal
         raise StorageError("Simulation status lookup failed.") from exc
 
 
+def select_current_simulation_id(connection: sqlite3.Connection, *, active_only: bool = False) -> str | None:
+    """Select the active simulation, or the newest terminal one, within the caller's snapshot."""
+    query = "SELECT run_id FROM runs WHERE mode = 'simulation'"
+    if active_only:
+        query += f" AND {_NONTERMINAL_RUN}"
+    else:
+        query += f" ORDER BY {_NONTERMINAL_RUN} DESC, created_at DESC, run_id DESC"
+    row = connection.execute(f"{query} LIMIT 1", TERMINAL_RUN_STATES).fetchone()
+    return row[0] if row is not None else None
+
+
 def get_current_simulation_snapshot(
     path: Path, *, active_only: bool, suspended_run_id: str | None
 ) -> dict[str, object] | None:
@@ -1009,15 +1020,9 @@ def get_current_simulation_snapshot(
     try:
         with _open_connection(path, read_only=True) as connection:
             connection.execute("BEGIN")
-            query = "SELECT run_id FROM runs WHERE mode = 'simulation'"
-            if active_only:
-                query += f" AND {_NONTERMINAL_RUN}"
-            else:
-                query += f" ORDER BY {_NONTERMINAL_RUN} DESC, created_at DESC, run_id DESC"
-            row = connection.execute(f"{query} LIMIT 1", TERMINAL_RUN_STATES).fetchone()
-            if row is None:
+            run_id = select_current_simulation_id(connection, active_only=active_only)
+            if run_id is None:
                 return None
-            run_id = row[0]
             return _simulation_snapshot(connection, run_id, show_pending=run_id == suspended_run_id)
     except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Current simulation status lookup failed.") from exc
