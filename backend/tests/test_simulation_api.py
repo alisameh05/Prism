@@ -49,21 +49,29 @@ class TestSimulationApi(unittest.TestCase):
             ann_version="ann-fixture-1",
         )
         write_valid_sample_pack(self.samples_dir, manifest)
-        settings = load_settings({
+        self.settings = load_settings({
             "PRISM_DB_PATH": str(self.root / "prism.sqlite3"),
             "PRISM_BUNDLE_DIR": str(self.bundle_dir),
             "PRISM_SAMPLES_DIR": str(self.samples_dir),
         })
-        self.app = create_app(settings)
+        self.open_client()
+
+    def open_client(self):
+        self.app = create_app(self.settings)
         self.client_context = TestClient(
             self.app,
-            base_url=f"http://{settings.host}:{settings.port}",
+            base_url=f"http://{self.settings.host}:{self.settings.port}",
             raise_server_exceptions=False,
         )
         self.client = self.client_context.__enter__()
 
-    def tearDown(self):
+    def close_client(self):
         self.client_context.__exit__(None, None, None)
+        self.client_context = None
+
+    def tearDown(self):
+        if self.client_context is not None:
+            self.close_client()
         self.temporary_directory.cleanup()
 
     def start_body(self, **overrides):
@@ -497,6 +505,313 @@ class TestSimulationApi(unittest.TestCase):
                 (run_id,),
             ).fetchall()
         self.assertEqual(items, [(1, "pending", "pending")])
+
+    def test_failed_coordinator_distinguishes_unscheduled_samples_and_preserves_start(self):
+        from backend.services import simulation
+
+        with connect_database(self.settings.db_path) as connection:
+            connection.execute("""
+                CREATE TRIGGER ignore_claim BEFORE INSERT ON run_items
+                BEGIN
+                    SELECT RAISE(IGNORE);
+                END
+            """)
+        with (
+            patch.object(simulation, "run_inference") as infer,
+            self.assertLogs("prism.simulation", level="ERROR") as logs,
+        ):
+            start = self.client.post("/api/v1/runs/simulation", json=self.start_body())
+            self.assertEqual(start.status_code, 201, start.text)
+            run_id = start.json()["run_id"]
+            snapshot = self.wait_for_terminal(run_id)
+            replay = self.client.post("/api/v1/runs/simulation", json=self.start_body())
+            operation = self.client.get("/api/v1/operations/simulation_123")
+            infer.assert_not_called()
+
+        self.assertEqual(snapshot["state"], "failed")
+        self.assertEqual(snapshot["failure_reason"], {
+            "code": "SIMULATION_FAILED", "message": "Simulation could not be completed.",
+        })
+        self.assertFalse(snapshot["progress_incomplete"])
+        self.assertEqual((snapshot["saved_count"], snapshot["failed_count"]), (0, 0))
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json(), snapshot)
+        self.assertEqual(operation.status_code, 200, operation.text)
+        self.assertEqual(operation.json()["state"], "committed")
+        self.assertFalse(operation.json()["retry_eligible"])
+        self.assertEqual(operation.json()["result"], snapshot)
+        for payload in (replay.text, operation.text, *logs.output):
+            self.assertNotIn(str(self.root), payload)
+
+    def test_fatal_worker_handoff_keeps_committed_start_recoverable(self):
+        from backend.services import simulation
+
+        coordinator = self.app.state.simulation_coordinator
+        with (
+            patch.object(coordinator, "clock", side_effect=RuntimeError(str(self.root))),
+            patch.object(simulation, "run_inference") as infer,
+            self.assertLogs("prism.simulation", level="ERROR") as logs,
+        ):
+            body = self.start_body()
+            start = self.client.post("/api/v1/runs/simulation", json=body)
+            self.assertEqual(start.status_code, 201, start.text)
+            failed = start.json()
+            self.assertEqual(failed["state"], "failed")
+            self.assertEqual(failed["failure_reason"]["code"], "SIMULATION_FAILED")
+            self.assertFalse(failed["progress_incomplete"])
+            operation = self.client.get(f"/api/v1/operations/{body['operation_key']}")
+            self.assertEqual(operation.status_code, 200, operation.text)
+            self.assertEqual(operation.json()["state"], "committed")
+            self.assertEqual(operation.json()["result"], failed)
+            replay = self.client.post("/api/v1/runs/simulation", json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json(), failed)
+            infer.assert_not_called()
+        self.assertNotIn(str(self.root), "\n".join((start.text, operation.text, replay.text, *logs.output)))
+
+    def test_lost_completion_acknowledgement_preserves_committed_terminal_state(self):
+        from backend.services import simulation
+
+        complete = simulation.complete_simulation_if_running
+        finish = simulation.finish_simulation
+        finalized = Event()
+
+        def lose_acknowledgement(*args, **kwargs):
+            complete(*args, **kwargs)
+            raise sqlite3.OperationalError("private completion detail")
+
+        def observe_recovery(*args, **kwargs):
+            try:
+                return finish(*args, **kwargs)
+            finally:
+                finalized.set()
+
+        with (
+            patch.object(simulation, "complete_simulation_if_running", side_effect=lose_acknowledgement),
+            patch.object(simulation, "finish_simulation", side_effect=observe_recovery),
+            self.assertLogs("prism.simulation", level="ERROR") as logs,
+        ):
+            body = self.start_body(requests_per_second=10)
+            start = self.client.post("/api/v1/runs/simulation", json=body)
+            self.assertEqual(start.status_code, 201, start.text)
+            self.assertTrue(finalized.wait(5))
+            replay = self.client.post("/api/v1/runs/simulation", json=body)
+
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json()["state"], "completed")
+        self.assertEqual(replay.json()["saved_count"], 2)
+        self.assertFalse(replay.json()["progress_incomplete"])
+        self.assertIsNone(replay.json()["failure_reason"])
+        self.assertNotIn("private completion detail", "\n".join(logs.output))
+
+    def test_unreadable_settlement_keeps_admission_blocked_until_restart(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        self.write_numbered_sample_pack()
+        body = self.start_body(requests_per_second=10)
+        db_path = self.settings.db_path
+        rejected_terminal = Event()
+        deny_reads = Event()
+        dispatches = []
+        execute_sql = ManagedConnection.execute
+        private_detail = f"private settlement fault /sample-1 {self.root}"
+
+        def inject_faults(connection, sql, *args):
+            if sql.startswith("UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, failure_reason"):
+                rejected_terminal.set()
+                raise sqlite3.OperationalError(private_detail)
+            if sql.startswith("UPDATE runs SET saved_count") and len(dispatches) == 2:
+                raise sqlite3.OperationalError(private_detail)
+            if sql.startswith("SELECT inference_state, save_state, request_id, alert_id") and len(dispatches) == 2:
+                raise sqlite3.OperationalError(private_detail)
+            if deny_reads.is_set() and sql.startswith("SELECT run_id, mode, model_id, model_revision"):
+                raise sqlite3.OperationalError(private_detail)
+            return execute_sql(connection, sql, *args)
+
+        def infer(model, request_text):
+            dispatches.append(request_text)
+            return actual_inference(model, request_text)
+
+        with patch.object(simulation, "run_inference", side_effect=infer), self.assertLogs(
+            "prism.simulation", level="ERROR"
+        ) as logs:
+            with patch.object(ManagedConnection, "execute", new=inject_faults):
+                start = self.client.post("/api/v1/runs/simulation", json=body)
+                self.assertEqual(start.status_code, 201, start.text)
+                run_id = start.json()["run_id"]
+                status_url = f"/api/v1/runs/simulation/{run_id}"
+                operation_url = f"/api/v1/operations/{body['operation_key']}"
+                self.assertTrue(rejected_terminal.wait(5))
+                snapshot = self.client.get(status_url)
+                self.assertEqual(snapshot.status_code, 200, snapshot.text)
+                self.assertEqual(snapshot.json()["state"], "running")
+                self.assertTrue(snapshot.json()["progress_incomplete"])
+                self.assertEqual((snapshot.json()["saved_count"], snapshot.json()["failed_count"]), (1, 0))
+                blocked = self.client.post("/api/v1/runs/simulation", json={**body, "operation_key": "fresh_run"})
+                self.assertEqual(blocked.status_code, 409, blocked.text)
+                self.assertEqual(blocked.json()["error"]["code"], "RUN_ALREADY_ACTIVE")
+                control = self.control(run_id, "set_speed", requests_per_second=2)
+                self.assertEqual(control.status_code, 500, control.text)
+                self.assertEqual(control.json()["error"]["code"], "STORAGE_FAILED")
+                # Replay reads stay available while SQLite's writer slot is occupied.
+                with connect_database(db_path) as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    replay = self.client.post("/api/v1/runs/simulation", json=body)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json(), snapshot.json())
+                    self.assertEqual(self.client.get(operation_url).json()["result"], snapshot.json())
+
+                deny_reads.set()
+                for response in (self.client.get(status_url), self.client.get(operation_url),
+                                 self.client.post("/api/v1/runs/simulation", json=body)):
+                    self.assertEqual(response.status_code, 500, response.text)
+                    self.assertEqual(response.json()["error"]["code"], "STORAGE_FAILED")
+                    self.assertNotIn(private_detail, response.text)
+                self.close_client()
+
+            saved = get_simulation_item_outcome(db_path, run_id, "sample-0")
+            self.assertIsNotNone(saved)
+            assert saved is not None
+            self.assertTrue(saved.request_id)
+            self.assertTrue(saved.alert_id)
+            self.assertEqual(get_simulation_item_outcome(db_path, run_id, "sample-1"),
+                             ("pending", "pending", None, None))
+            self.assertIsNone(get_simulation_item_outcome(db_path, run_id, "sample-2"))
+
+            self.open_client()
+            interrupted = self.client.get(status_url)
+            expected = {**snapshot.json(), "state": "interrupted"}
+            self.assertEqual(interrupted.status_code, 200, interrupted.text)
+            self.assertEqual(interrupted.json(), expected)
+            operation = self.client.get(operation_url)
+            self.assertEqual(operation.status_code, 200, operation.text)
+            self.assertEqual(operation.json()["state"], "committed")
+            self.assertFalse(operation.json()["retry_eligible"])
+            self.assertEqual(operation.json()["result"], expected)
+            replay = self.client.post("/api/v1/runs/simulation", json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json(), expected)
+            self.assertEqual(len(dispatches), 2)
+            self.assertEqual(get_simulation_item_outcome(db_path, run_id, "sample-0"), saved)
+
+            new_start = self.client.post("/api/v1/runs/simulation", json={**body, "operation_key": "fresh_run"})
+            self.assertEqual(new_start.status_code, 201, new_start.text)
+            self.assertNotEqual(new_start.json()["run_id"], run_id)
+            self.assertEqual(self.wait_for_terminal(new_start.json()["run_id"])["saved_count"], 3)
+            self.assertEqual(len(dispatches), 5)
+
+        for private_value in (str(self.root), "/sample-", "example.test", "private settlement fault"):
+            for payload in (snapshot.text, interrupted.text, operation.text, replay.text, *logs.output):
+                self.assertNotIn(private_value, payload)
+
+    def test_startup_preserves_confirmed_progress_from_each_nonterminal_state(self):
+        from backend.services import simulation
+
+        body = self.start_body()
+        with self.controlled_pacing() as (_now, deadlines):
+            start = self.client.post("/api/v1/runs/simulation", json=body)
+            self.assertEqual(start.status_code, 201, start.text)
+            run_id = start.json()["run_id"]
+            self.assertEqual(deadlines.get(timeout=5), 0.5)
+            paused = self.control(run_id, "pause")
+            self.assertEqual(paused.status_code, 200, paused.text)
+            self.assertEqual(paused.json()["state"], "paused")
+            self.assertEqual(paused.json()["saved_count"], 1)
+        self.close_client()
+
+        db_path = self.settings.db_path
+        original_outcomes = self.saved_run_links(run_id)
+        self.assertEqual(len(original_outcomes), 1)
+        for state in ("starting", "running", "pausing", "paused", "stopping"):
+            with self.subTest(state=state), patch.object(simulation, "run_inference") as infer:
+                if state == "starting":
+                    self.open_client()
+                    fixture_body = self.start_body(operation_key="starting_fixture")
+                    # Simulate an exit after admission committed and before the worker began.
+                    with patch.object(self.app.state.simulation_coordinator, "start"):
+                        admitted = self.client.post("/api/v1/runs/simulation", json=fixture_body)
+                    self.assertEqual(admitted.status_code, 201, admitted.text)
+                    self.close_client()
+                    fixture_id = admitted.json()["run_id"]
+                    expected = {**admitted.json(), "state": "interrupted"}
+                else:
+                    fixture_id = run_id
+                    fixture_body = body
+                    expected = {**paused.json(), "state": "interrupted"}
+                    # Restore the persisted state a process exit would leave after a confirmed save.
+                    with connect_database(db_path) as connection:
+                        connection.execute("UPDATE runs SET state = ?, finished_at = NULL WHERE run_id = ?",
+                                           (state, run_id))
+                self.open_client()
+                try:
+                    restored = self.client.get(f"/api/v1/runs/simulation/{fixture_id}")
+                    self.assertEqual(restored.status_code, 200, restored.text)
+                    self.assertEqual(restored.json(), expected)
+                    replay = self.client.post("/api/v1/runs/simulation", json=fixture_body)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json(), expected)
+                    operation = self.client.get(f"/api/v1/operations/{fixture_body['operation_key']}")
+                    self.assertEqual(operation.status_code, 200, operation.text)
+                    self.assertEqual(operation.json()["state"], "committed")
+                    self.assertEqual(operation.json()["result"], expected)
+                    self.assertEqual(self.saved_run_links(run_id), original_outcomes)
+                    infer.assert_not_called()
+                finally:
+                    self.close_client()
+
+    def saved_run_links(self, run_id):
+        with connect_database(self.settings.db_path) as connection:
+            return connection.execute(
+                "SELECT commit_cursor, request.request_id, alert.alert_id FROM requests AS request "
+                "LEFT JOIN alerts AS alert ON alert.request_id = request.request_id "
+                "WHERE request.run_id = ? ORDER BY commit_cursor", (run_id,),
+            ).fetchall()
+
+    def test_shutdown_settles_in_flight_item_before_reopening_the_database(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        entered = Event()
+        release = Event()
+        shutting_down = Event()
+        dispatches = []
+        coordinator = self.app.state.simulation_coordinator
+        shutdown = coordinator.shutdown
+
+        def infer(model, request_text):
+            dispatches.append(request_text)
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("in-flight inference was not released")
+            return actual_inference(model, request_text)
+
+        async def observe_shutdown():
+            shutting_down.set()
+            await shutdown()
+
+        with patch.object(simulation, "run_inference", side_effect=infer):
+            start = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10))
+            self.assertEqual(start.status_code, 201, start.text)
+            run_id = start.json()["run_id"]
+            with patch.object(coordinator, "shutdown", new=observe_shutdown), ThreadPoolExecutor(1) as executor:
+                try:
+                    self.assertTrue(entered.wait(5))
+                    closing = executor.submit(self.close_client)
+                    self.assertTrue(shutting_down.wait(5))
+                    self.assertFalse(closing.done())
+                finally:
+                    release.set()
+                closing.result(timeout=5)
+
+            self.open_client()
+            restarted = self.client.get(f"/api/v1/runs/simulation/{run_id}")
+            self.assertEqual(restarted.status_code, 200, restarted.text)
+            self.assertEqual(restarted.json()["state"], "interrupted")
+            self.assertEqual(restarted.json()["saved_count"], 1)
+            self.assertFalse(restarted.json()["progress_incomplete"])
+            self.assertEqual(len(self.saved_run_links(run_id)), 1)
+            self.assertEqual(len(dispatches), 1)
 
     def test_wrong_mode_run_id_is_not_exposed_by_simulation_read(self):
         with connect_database(self.root / "prism.sqlite3") as connection:

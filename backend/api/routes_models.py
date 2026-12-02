@@ -24,7 +24,6 @@ from backend.storage import (
     PredictionSaveError,
     StorageError,
     get_operation,
-    get_simulation_snapshot,
     mark_operation_uncommitted,
     mark_operation_uncertain,
     resolve_prediction_operation,
@@ -290,22 +289,19 @@ async def get_operation_state(operation_key: str, request: Request) -> JSONRespo
     registry = _get_registry(request)
     try:
         operation = await run_in_threadpool(get_operation, registry.db_path, operation_key)
-        if (
-            operation is not None
-            and operation["kind"] == "run"
-            and isinstance(operation.get("result"), dict)
-            and operation["result"].get("mode") == "simulation"
-        ):
-            run_id = operation["result"].get("run_id")
+        if operation is None:
+            return api_error(404, "RECORD_NOT_FOUND", "The requested operation was not found.")
+        result = operation.get("result")
+        if operation["kind"] == "run" and isinstance(result, dict) and result.get("mode") == "simulation":
+            run_id = result.get("run_id")
             snapshot = (
-                await run_in_threadpool(get_simulation_snapshot, registry.db_path, run_id)
+                await request.app.state.simulation_coordinator.read_snapshot(run_id)
                 if isinstance(run_id, str)
                 else None
             )
-            if snapshot is not None:
-                operation = {**operation, "kind": "simulation_start", "result": snapshot}
+            if snapshot is None:
+                raise StorageError("Committed simulation could not be loaded.")
+            operation = {**operation, "kind": "simulation_start", "result": snapshot}
     except StorageError:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
-    if operation is None:
-        return api_error(404, "RECORD_NOT_FOUND", "The requested operation was not found.")
     return JSONResponse(status_code=200, content=operation)
