@@ -9,8 +9,10 @@ import sqlite3
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
+from core.contracts import MODEL_NAMES
 
-SCHEMA_VERSION = 7
+
+SCHEMA_VERSION = 8
 TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
 _NONTERMINAL_RUN = f"state NOT IN ({', '.join('?' for _ in TERMINAL_RUN_STATES)})"
 _UNSETTLED_RUN_ITEMS = (
@@ -102,6 +104,7 @@ CREATE TABLE IF NOT EXISTS requests (
     parsed_metadata TEXT,
     reference_label TEXT,
     run_id TEXT REFERENCES runs(run_id) ON DELETE RESTRICT,
+    model_name TEXT,
     UNIQUE (request_id, run_id)
 );
 
@@ -371,8 +374,11 @@ BEGIN
     ) THEN RAISE(ABORT, 'saved malicious request must include its alert') END;
 END;
 
-CREATE INDEX IF NOT EXISTS requests_analyzed_at_idx ON requests(analyzed_at);
-CREATE INDEX IF NOT EXISTS requests_run_cursor_idx ON requests(run_id, commit_cursor);
+CREATE INDEX IF NOT EXISTS requests_time_commit_idx ON requests(analyzed_at DESC, commit_cursor DESC);
+CREATE INDEX IF NOT EXISTS requests_mode_model_class_idx ON requests(mode, model_id, classification, class_label);
+CREATE INDEX IF NOT EXISTS requests_run_commit_idx ON requests(run_id, commit_cursor DESC);
+DROP INDEX IF EXISTS requests_analyzed_at_idx;
+DROP INDEX IF EXISTS requests_run_cursor_idx;
 CREATE INDEX IF NOT EXISTS alerts_analyzed_at_idx ON alerts(analyzed_at);
 CREATE INDEX IF NOT EXISTS alerts_time_category_endpoint_idx ON alerts(analyzed_at DESC, category, endpoint);
 CREATE INDEX IF NOT EXISTS run_items_run_record_idx ON run_items(run_id, record_number);
@@ -733,10 +739,11 @@ def insert_prediction_records(
     connection.execute(
         "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
         "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
-        "parsed_metadata, reference_label, run_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "parsed_metadata, reference_label, run_id, model_name) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (request_id, analyzed_at, mode, model_id, model_revision, provider, classification, class_id,
-         class_label, confidence, inference_time_ms, request_text, parsed_metadata, reference_label, run_id),
+         class_label, confidence, inference_time_ms, request_text, parsed_metadata, reference_label, run_id,
+         MODEL_NAMES.get(model_id)),
     )
     if alert_id is not None:
         endpoint = json.loads(parsed_metadata).get("endpoint")
@@ -834,7 +841,7 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
+            if not 0 <= version <= SCHEMA_VERSION:
                 raise StorageError("Database schema version is not supported.")
             migration = (
                 "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"
@@ -855,6 +862,10 @@ def initialize_database(path: Path) -> None:
                     "ALTER TABLE runs ADD COLUMN storage_failed_count INTEGER NOT NULL DEFAULT 0;\n"
                     "ALTER TABLE runs ADD COLUMN progress_incomplete INTEGER NOT NULL DEFAULT 0;\n"
                 )
+            if 1 <= version < 8 and not any(
+                column[1] == "model_name" for column in connection.execute("PRAGMA table_info(requests)")
+            ):
+                migration += "ALTER TABLE requests ADD COLUMN model_name TEXT;\n"
             connection.executescript(
                 "BEGIN IMMEDIATE;\n"
                 + migration
