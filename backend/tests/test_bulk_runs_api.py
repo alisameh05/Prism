@@ -490,6 +490,7 @@ class BulkRunApiTests(unittest.TestCase):
         def lose_confirmation(connection, exc_type, exc_value, traceback):
             lose = (
                 exc_type is None and connection.in_transaction and not confirmation_lost.is_set()
+                and connection.total_changes > 0
                 and connection.execute("SELECT 1 FROM runs WHERE mode = 'bulk' AND saved_count = 1").fetchone() is not None
             )
             result = original_exit(connection, exc_type, exc_value, traceback)
@@ -561,6 +562,22 @@ class BulkRunApiTests(unittest.TestCase):
             self.assertIsNotNone(result["items"]["rows"][0]["request_id"])
             self.assert_recovered(client, body, result)
             infer.assert_called_once_with("first")
+
+    def test_failed_completion_keeps_confirmed_item_progress_complete(self):
+        with self.client() as client:
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("CREATE TRIGGER refuse_completed_run BEFORE UPDATE OF state ON runs "
+                           "WHEN NEW.state = 'completed' BEGIN SELECT RAISE(ABORT, 'PRIVATE_VALUE'); END")
+            body = self.body(self.stage(client)["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            result = self.settled(client, response.json()["run_id"])
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(result["failure_reason"], {"code": "STORAGE_FAILED"})
+            self.assertFalse(result["progress_incomplete"])
+            self.assertTrue(result["observed"]["complete"])
+            self.assertEqual(result["counts"]["saved"], 1)
+            self.assert_recovered(client, body, result)
 
     def test_unverified_rollback_stops_dispatch_without_publishing_attempted_ids(self):
         second_started = Event()
@@ -784,8 +801,26 @@ class BulkRunApiTests(unittest.TestCase):
                         db.execute("UPDATE operation_keys SET run_id = NULL WHERE operation_key = ?", (body["operation_key"],))
                     else:
                         db.execute(f"DELETE FROM {missing} WHERE run_id = ?", (completed["run_id"],))
-                if missing == "bulk_runs":
+                if missing != "run_link":
                     self.assert_error(client.get(f"{START}/{completed['run_id']}"), 500, "STORAGE_FAILED")
+                self.assert_error(client.get(f"{OPERATIONS}/{body['operation_key']}"), 500, "STORAGE_FAILED")
+                self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
+
+    def test_missing_item_or_saved_evidence_returns_storage_failed(self):
+        for table in ("run_items", "requests", "alerts"):
+            settings = replace(self.settings, db_path=self.settings.db_path.with_name(f"missing-{table}.sqlite3"))
+            with self.subTest(table=table), self.client(settings) as client:
+                body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+                response = client.post(START, json=body)
+                self.assertEqual(response.status_code, 201, response.text)
+                run_id = response.json()["run_id"]
+                first = self.completed(client, run_id)["items"]["rows"][0]
+                self.assertIsNotNone(first["alert_id"])
+                id_column = {"run_items": "run_item_id", "requests": "request_id", "alerts": "alert_id"}[table]
+                with closing(sqlite3.connect(settings.db_path)) as db, db:
+                    db.execute(f"DELETE FROM {table} WHERE {id_column} = ?", (first[id_column],))
+                self.assert_error(client.get(f"{START}/{run_id}", params={"page": 2, "page_size": 1}),
+                                  500, "STORAGE_FAILED")
                 self.assert_error(client.get(f"{OPERATIONS}/{body['operation_key']}"), 500, "STORAGE_FAILED")
                 self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
 

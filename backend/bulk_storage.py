@@ -21,7 +21,7 @@ DEFAULT_BULK_PAGE_SIZE = 50
 _PREDICTION_FIELDS = ("analyzed_at", "class_id", "class_label", "classification", "confidence", "inference_time_ms")
 _ITEM_PREDICTION_JOINS = (
     " FROM run_items AS item LEFT JOIN requests AS req ON req.request_id = item.request_id "
-    "AND item.save_state = 'saved' LEFT JOIN bulk_unsaved_predictions AS unsaved "
+    "AND req.run_id = item.run_id AND item.save_state = 'saved' LEFT JOIN bulk_unsaved_predictions AS unsaved "
     "ON unsaved.run_item_id = item.run_item_id AND item.save_state = 'failed' "
 )
 
@@ -46,6 +46,10 @@ class StageNotFound(LookupError):
     """The validated CSV is missing or expired."""
 
 
+class BulkItemOutcomeUnverified(StorageError):
+    """The worker could not confirm the durable outcome of a claimed item."""
+
+
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -58,11 +62,16 @@ def _snapshot(
         "LEFT JOIN bulk_runs USING (run_id) WHERE run_id = ? AND mode = 'bulk'", (run_id,),
     ).fetchone()
     if run is None:
+        if connection.execute("SELECT 1 FROM bulk_runs WHERE run_id = ?", (run_id,)).fetchone() is not None:
+            raise StorageError("Bulk run could not be loaded.")
         return None
     if run["staging_id"] is None:
         raise StorageError("Bulk run provenance could not be loaded.")
     validation = json.loads(run["validation_summary"])
     matching_count = validation["data_records"]
+    item_count = connection.execute("SELECT count(*) FROM run_items WHERE run_id = ?", (run_id,)).fetchone()[0]
+    if item_count != matching_count:
+        raise StorageError("Bulk run items could not be loaded.")
     total_pages = (matching_count + page_size - 1) // page_size
     items = []
     if page <= total_pages:
@@ -97,16 +106,23 @@ def _snapshot(
     verdict_counts = {"normal": 0, "malicious": 0}
     category_counts: dict[str, int] = {}
     totals = connection.execute(
-        "SELECT COALESCE(req.classification, unsaved.classification), COALESCE(req.class_id, unsaved.class_id), count(*)"
+        "SELECT COALESCE(req.classification, unsaved.classification), COALESCE(req.class_id, unsaved.class_id), "
+        "count(*), count(req.request_id)"
         + _ITEM_PREDICTION_JOINS
+        + "LEFT JOIN alerts AS alert ON alert.alert_id = item.alert_id AND alert.request_id = req.request_id "
         + "WHERE item.run_id = ? AND item.inference_state = 'succeeded' "
-        "AND (req.request_id IS NOT NULL OR unsaved.run_item_id IS NOT NULL) "
+        "AND (unsaved.run_item_id IS NOT NULL OR (req.request_id IS NOT NULL "
+        "AND CASE WHEN req.classification = 'malicious' THEN alert.alert_id IS NOT NULL ELSE item.alert_id IS NULL END)) "
         "GROUP BY 1, 2", (run_id,),
     )
-    for verdict, class_id, count in totals:
+    confirmed_saved = 0
+    for verdict, class_id, count, saved in totals:
         verdict_counts[verdict] += count
         category_counts[class_id] = category_counts.get(class_id, 0) + count
+        confirmed_saved += saved
     predicted = sum(verdict_counts.values())
+    if (confirmed_saved, predicted - confirmed_saved) != (run["saved_count"], run["storage_failed_count"]):
+        raise StorageError("Bulk prediction evidence could not be loaded.")
     return {
         **model,
         **{field: run[field] for field in ("run_id", "mode", "bundle_id", "state", "created_at", "updated_at", "finished_at")},
@@ -352,7 +368,7 @@ def record_bulk_inference_failure(path: Path, run_id: str, record_number: int) -
             _settle_item(connection, run_id, record_number, outcome, _timestamp())
     except (sqlite3.Error, StorageError) as exc:
         if _read_item_outcome(path, run_id, record_number) != outcome:
-            raise StorageError("Bulk inference failure could not be recorded.") from exc
+            raise BulkItemOutcomeUnverified("Bulk inference failure could not be confirmed.") from exc
 
 
 def _record_unsaved_prediction(
@@ -375,7 +391,7 @@ def _record_unsaved_prediction(
             _settle_item(connection, run_id, record_number, outcome, analyzed_at)
     except (sqlite3.Error, StorageError) as exc:
         if _read_item_outcome(path, run_id, record_number) != outcome:
-            raise StorageError("Bulk unsaved prediction could not be recorded.") from exc
+            raise BulkItemOutcomeUnverified("Bulk unsaved prediction could not be confirmed.") from exc
 
 
 def _read_item_outcome(path: Path, run_id: str, record_number: int) -> _ItemOutcome | None:
@@ -385,8 +401,8 @@ def _read_item_outcome(path: Path, run_id: str, record_number: int) -> _ItemOutc
                 "SELECT inference_state, save_state, request_id, alert_id FROM run_items "
                 "WHERE run_id = ? AND record_number = ?", (run_id, record_number),
             ).fetchone()
-    except sqlite3.Error as exc:
-        raise StorageError("Bulk item outcome could not be verified.") from exc
+    except (sqlite3.Error, StorageError) as exc:
+        raise BulkItemOutcomeUnverified("Bulk item outcome could not be verified.") from exc
     return _ItemOutcome(*row) if row is not None else None
 
 
@@ -416,11 +432,13 @@ def save_bulk_item(path: Path, run_id: str, row: StagedRow, prediction: Inferenc
         if outcome == saved:
             return
         if outcome != _ItemOutcome("pending", "pending"):
-            raise StorageError("Bulk save outcome could not be verified.") from exc
+            raise BulkItemOutcomeUnverified("Bulk save outcome could not be verified.") from exc
         _record_unsaved_prediction(path, run_id, record_number, prediction, now)
 
 
-def finish_bulk(path: Path, run_id: str, *, failure_code: str | None = None) -> None:
+def finish_bulk(
+    path: Path, run_id: str, *, failure_code: str | None = None, item_outcome_unverified: bool = False,
+) -> None:
     """Settle the run and release raw staging data, retaining the ownership link."""
     now = _timestamp()
     failure_reason = json.dumps({"code": failure_code}) if failure_code is not None else None
@@ -435,7 +453,7 @@ def finish_bulk(path: Path, run_id: str, *, failure_code: str | None = None) -> 
                 "failure_reason = coalesce(?, CASE WHEN saved_count + storage_failed_count = 0 THEN ? END) "
                 "WHERE run_id = ? AND mode = 'bulk' AND state IN ('starting', 'running') "
                 f"AND (? IS NOT NULL OR NOT {has_pending})",
-                (failure_code, now, now, failure_code == "STORAGE_FAILED", failure_reason,
+                (failure_code, now, now, item_outcome_unverified, failure_reason,
                  json.dumps({"code": "PREDICTION_FAILED"}), run_id, failure_code),
             )
             if updated.rowcount != 1:
