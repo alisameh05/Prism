@@ -30,6 +30,11 @@ class VerifiedSplit:
     handoff: VerifiedHandoff
     manifest: dict[str, Any]
     partition_by_group: dict[str, str]
+    train_groups: tuple[Group, ...]
+
+    @property
+    def split_ids(self) -> dict[str, str]:
+        return {name: self.manifest["partitions"][name]["split_id"] for name in PARTITIONS}
 
 
 def _seed(value: object) -> int:
@@ -243,7 +248,9 @@ def verify_split(
             raise PreparationError("split", "split_allocation_mismatch", "Membership differs from the recorded allocation rule and seed.")
     except (OSError, ValueError, RecursionError):
         raise PreparationError("split", "invalid_split_manifest", "Cannot read the frozen split evidence.") from None
-    return VerifiedSplit(handoff, expected, assignments)
+    return VerifiedSplit(handoff, expected, assignments, tuple(
+        group for group in groups if assignments[group.group_id] == "train"
+    ))
 
 
 def freeze_split(

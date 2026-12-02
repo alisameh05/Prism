@@ -11,6 +11,7 @@ from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import freeze_split, verify_split
 from .split_allocation import DEFAULT_SEED
+from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,11 +41,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     split = subparsers.add_parser("split", help="Freeze train, validation and test membership from a complete M1 handoff.")
     verify = subparsers.add_parser("verify-split", help="Verify a frozen split against its complete M1 handoff.")
-    for command in (split, verify):
+    pilot = subparsers.add_parser("pilot", help="Fit and publish shared artifacts for a whole-group training candidate.")
+    verify_export = subparsers.add_parser("verify-pilot", help="Verify and load a published training candidate and its artifacts.")
+    for command in (split, verify, pilot, verify_export):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
     split.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"Unsigned allocation seed (default {DEFAULT_SEED}).")
-    verify.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen split.")
+    for command in (verify, pilot, verify_export):
+        command.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen split.")
+    pilot.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the pilot.")
+    pilot.add_argument("--target-rows", type=int, default=DEFAULT_TARGET_ROWS,
+                       help=f"Approximate candidate size in rows (default {DEFAULT_TARGET_ROWS}).")
+    verify_export.add_argument("--pilot-dir", type=Path, required=True, help="Directory containing the published pilot.")
     return parser
 
 
@@ -70,13 +78,25 @@ def main(argv: Sequence[str] | None = None, *, source: SourceSpec = WAMM_SOURCE)
     try:
         if args.command == "split":
             manifest = freeze_split(args.handoff_dir, args.output_dir, seed=args.seed, source=source)
-        else:
+        elif args.command == "verify-split":
             manifest = verify_split(args.split_dir, args.handoff_dir, source=source).manifest
+        else:
+            if args.command == "pilot":
+                export = publish_pilot(args.split_dir, args.handoff_dir, args.output_dir, target_rows=args.target_rows, source=source)
+            else:
+                export = verify_pilot(args.split_dir, args.handoff_dir, args.pilot_dir, source=source)
+            evidence = export.manifest
+            print(
+                f"Training pilot verified. Candidate ID={evidence['candidate_id']}, rows={evidence['rows']}, "
+                f"groups={evidence['groups']}, features={evidence['feature_dimension']}, "
+                f"classes={evidence['class_count']}, budget={evidence['budget_status']}"
+            )
+            return 0
     except PreparationError as exc:
         print(f"[{exc.stage}] {exc.reason}: {exc.safe_message}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("[split] interrupted: The split workflow was interrupted.", file=sys.stderr)
+        print(f"[{args.command}] interrupted: The workflow was interrupted.", file=sys.stderr)
         return 1
 
     print(f"Frozen split verified. Run ID={manifest['run_id']}, rows={manifest['retained_rows']}, groups={manifest['groups']}")

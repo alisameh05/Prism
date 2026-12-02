@@ -109,3 +109,49 @@ The versioned allocator targets 70% train, 15% validation and 15% test by row co
 `split_manifest.json` records the verified M1 input digests, source revision, rule versions, seed, IDs, row and group totals, proportions, and per-class counts. The manifest binds `group_membership.csv`, which lists each stable group ID and its partition in group ID order. The two files contain no request text. Later Python workflows can call `prism_ml.frozen_split.verify_split(split_dir, handoff_dir)` to check that the recorded rule and seed reproduce the frozen membership and join `partition_by_group` to the original `grouped_rows.jsonl`. Each M1 row keeps its `row_id`, `group_id`, and row-level `class_id`, including rows in mixed-class groups. Keep the M1 handoff in `data/` and the split under `runs/` for reuse.
 
 The pinned handoff yields 493,265 train rows, 105,700 validation rows, and 105,700 test rows at the default seed, with all nine classes in each partition. If a split fails or is interrupted before publication, the CLI returns a nonzero exit code and earlier published splits stay available.
+
+## Publish and verify the M2 training pilot
+
+From `ML/`, reuse the verified M1 handoff and its frozen split.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml pilot --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01 --output-dir .\runs\m2-pilot-01
+..\.venv\Scripts\python.exe -m prism_ml verify-pilot --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01 --pilot-dir .\runs\m2-pilot-01
+```
+
+The default target is 25,000 rows. The selection reserves small training groups for class coverage, then fills toward the target in stable group ID order. If there is a gap, it also tries prioritizing larger groups and using fewer rows per newly covered class. The best of those passes may still leave a gap or overshoot. To try a different size, supply `--target-rows` and a fresh `--output-dir` with the same handoff and split. All three partition IDs and memberships stay fixed. Repeating the same inputs and target produces identical evidence and artifacts in the same software environment.
+
+| File | What to inspect |
+| --- | --- |
+| `candidate_groups.csv` | Selected training group IDs in sorted order and the full row count for each group. |
+| `pilot_manifest.json` | Candidate and artifact IDs, fitted subset ID, frozen split IDs, target and actual counts, class distribution, any deviation, schemas, shared file digests, and `pending_qualification` budget status. |
+| `preprocessor.json` | Bundle-v1 feature order and scaling fitted on the candidate's rows. |
+| `labels.json` | Bundle-v1 label map from the M1 handoff, including `normal` at index zero. |
+
+`prism_ml.training_pilot.verify_pilot(split_dir, handoff_dir, pilot_dir)` replays the candidate from the verified split and loads the digest-checked artifacts through the same shared-artifact reader as the B2 bundle loader. It checks the saved scaling statistics against a fresh fit on the selected rows using the shared numerical parity tolerances. Use the returned preprocessor's `transform` and `transform_one` methods for validation, test, and runtime inputs with the saved fitted state. The CLI publishes to a fresh path after verification, so a failed attempt leaves previous splits and pilots available. Keep the outputs under `ML/runs/` and share aggregate results and inert fixtures.
+
+### Pinned WAMM pilot evidence
+
+Two runs from the verified `m1-88-a` handoff and seed `114` produced byte-identical split and pilot files. All nine verified classes appeared in train, validation, test, and the pilot. Train/validation, train/test, and validation/test each shared zero groups. The pilot matched the target of 25,000 rows across 6,568 complete training groups. The B2 bundle loader accepted the shared files with feature schema v1 (36 features) and label schema v1 in the class order below. Laptop budget qualification is pending.
+
+| Label index | Class ID | Pilot rows |
+| ---: | --- | ---: |
+| 0 | `normal` | 18,451 |
+| 1 | `code_injection` | 35 |
+| 2 | `command_injection` | 45 |
+| 3 | `cross_site_scripting` | 15 |
+| 4 | `os_command_injection` | 1,188 |
+| 5 | `path_traversal` | 519 |
+| 6 | `server_side_request_forgery` | 139 |
+| 7 | `server_side_template_injection` | 14 |
+| 8 | `sql_injection` | 4,594 |
+
+| Identity or file | ID or SHA-256 |
+| --- | --- |
+| Frozen split run | `c61072987468b2e37dacfb799bb03c4374e97d892b8d0f761c2d55b72cdd8e0d` |
+| Training split | `b5c963e646054ac8f759e4f59cb85a57706810c2cb87707482e17fb88332b8e2` |
+| Candidate and fitted subset | `c4639a2192b013ba1ee6cb117ff8995cb710fb1a89cd869c25f4586d85f9462c` |
+| Pilot artifacts | `9dba6353fa4bb4992cd63a7057cf110165a63b733a32333bce8927154ab84101` |
+| `candidate_groups.csv` | `00159d18de801ede0c2e987449c1d7b05c7cae73db3610f850f41de217e95438` |
+| `preprocessor.json` | `d429b9b0d524904399236da782a5a6b9b93c00305af9ad2b44bbf685b9be55f7` |
+| `labels.json` | `df7a4a0eba01103cdf84b8393509556375ca8737d2e344d8295f9ad937c9ab70` |
