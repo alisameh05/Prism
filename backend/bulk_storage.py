@@ -55,10 +55,12 @@ def _snapshot(
 ) -> dict[str, object] | None:
     run = connection.execute(
         "SELECT runs.*, bulk_runs.staging_id, bulk_runs.validation_summary FROM runs "
-        "JOIN bulk_runs USING (run_id) WHERE run_id = ? AND mode = 'bulk'", (run_id,),
+        "LEFT JOIN bulk_runs USING (run_id) WHERE run_id = ? AND mode = 'bulk'", (run_id,),
     ).fetchone()
     if run is None:
         return None
+    if run["staging_id"] is None:
+        raise StorageError("Bulk run provenance could not be loaded.")
     validation = json.loads(run["validation_summary"])
     matching_count = validation["data_records"]
     total_pages = (matching_count + page_size - 1) // page_size
@@ -428,11 +430,13 @@ def finish_bulk(path: Path, run_id: str, *, failure_code: str | None = None) -> 
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
                 "UPDATE runs SET state = CASE WHEN ? IS NOT NULL OR saved_count + storage_failed_count = 0 "
-                f"THEN 'failed' ELSE 'completed' END, updated_at = ?, finished_at = ?, progress_incomplete = {has_pending}, "
+                "THEN 'failed' ELSE 'completed' END, updated_at = ?, finished_at = ?, "
+                f"progress_incomplete = (? OR {has_pending}), "
                 "failure_reason = coalesce(?, CASE WHEN saved_count + storage_failed_count = 0 THEN ? END) "
                 "WHERE run_id = ? AND mode = 'bulk' AND state IN ('starting', 'running') "
                 f"AND (? IS NOT NULL OR NOT {has_pending})",
-                (failure_code, now, now, failure_reason, json.dumps({"code": "PREDICTION_FAILED"}), run_id, failure_code),
+                (failure_code, now, now, failure_code == "STORAGE_FAILED", failure_reason,
+                 json.dumps({"code": "PREDICTION_FAILED"}), run_id, failure_code),
             )
             if updated.rowcount != 1:
                 raise StorageError("Bulk run result could not be recorded.")

@@ -1,7 +1,7 @@
 """Public FastAPI verification for staged CSV execution."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -17,11 +17,12 @@ from fastapi.testclient import TestClient
 import numpy as np
 from starlette.types import Message, Receive, Scope, Send
 
-from backend.bulk_storage import admit_bulk
+from backend.bulk_storage import admit_bulk, save_bulk_item
 from backend.config import Settings
 from backend.main import create_app
 from backend.services.development_mock import predict_mock
 from backend.services.inference import PredictionFailedError
+from backend.storage import ManagedConnection, StorageError
 from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays, write_valid_sample_pack
 
 
@@ -481,6 +482,147 @@ class BulkRunApiTests(unittest.TestCase):
             self.assertEqual(self.read(client, run_id), result)
             self.assert_recovered(client, body, result)
 
+    @contextmanager
+    def lose_first_bulk_save_confirmation(self):
+        confirmation_lost = Event()
+        original_exit = ManagedConnection.__exit__
+
+        def lose_confirmation(connection, exc_type, exc_value, traceback):
+            lose = (
+                exc_type is None and connection.in_transaction and not confirmation_lost.is_set()
+                and connection.execute("SELECT 1 FROM runs WHERE mode = 'bulk' AND saved_count = 1").fetchone() is not None
+            )
+            result = original_exit(connection, exc_type, exc_value, traceback)
+            if lose:
+                confirmation_lost.set()
+                raise sqlite3.OperationalError("PRIVATE_VALUE")
+            return result
+
+        with patch.object(ManagedConnection, "__exit__", new=lose_confirmation):
+            yield confirmation_lost
+
+    @contextmanager
+    def deny_bulk_item_outcome_read(self, record_number):
+        verification_denied = Event()
+        original_execute = ManagedConnection.execute
+
+        def deny_item_lookup(connection, sql, parameters=()):
+            if sql.startswith("SELECT inference_state, save_state") and parameters[1] == record_number:
+                verification_denied.set()
+                raise sqlite3.OperationalError("PRIVATE_VALUE")
+            return original_execute(connection, sql, parameters)
+
+        with patch.object(ManagedConnection, "execute", new=deny_item_lookup):
+            yield verification_denied
+
+    def test_reuses_committed_request_and_exact_alert_after_lost_save_confirmation(self):
+        with (
+            self.client() as client,
+            self.lose_first_bulk_save_confirmation() as confirmation_lost,
+            patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer,
+        ):
+            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            result = self.completed(client, response.json()["run_id"])
+            self.assertTrue(confirmation_lost.is_set())
+            self.assertEqual([call.args for call in infer.call_args_list], [("first",), ("second",)])
+            self.assertEqual(result["counts"]["saved"], 2)
+            self.assertEqual(result["counts"]["failed_at_save"], 0)
+            self.assertEqual(result["observed"]["verdict_counts"], {"normal": 1, "malicious": 1})
+            first, second = result["items"]["rows"]
+            self.assertIsNotNone(first["alert_id"])
+            self.assertIsNone(second["alert_id"])
+            self.assert_recovered(client, body, result)
+        with closing(sqlite3.connect(self.settings.db_path)) as db:
+            self.assertCountEqual(db.execute("SELECT request_id FROM requests").fetchall(),
+                                  [(first["request_id"],), (second["request_id"],)])
+            self.assertEqual(db.execute("SELECT alert_id, request_id FROM alerts").fetchall(),
+                             [(first["alert_id"], first["request_id"])])
+
+    def test_unverified_last_save_records_incomplete_progress(self):
+        with (
+            self.client() as client,
+            self.lose_first_bulk_save_confirmation() as confirmation_lost,
+            self.deny_bulk_item_outcome_read(2) as verification_denied,
+            patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer,
+        ):
+            body = self.body(self.stage(client)["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            result = self.settled(client, response.json()["run_id"])
+            self.assertTrue(confirmation_lost.is_set())
+            self.assertTrue(verification_denied.is_set())
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(result["failure_reason"], {"code": "STORAGE_FAILED"})
+            self.assertTrue(result["progress_incomplete"])
+            # The later snapshot independently sees committed evidence.
+            self.assertEqual(result["counts"]["saved"], 1)
+            self.assertIsNotNone(result["items"]["rows"][0]["request_id"])
+            self.assert_recovered(client, body, result)
+            infer.assert_called_once_with("first")
+
+    def test_unverified_rollback_stops_dispatch_without_publishing_attempted_ids(self):
+        second_started = Event()
+        release = Event()
+
+        def hold_second(request_text):
+            if request_text == "first again":
+                second_started.set()
+                if not release.wait(5):
+                    raise TimeoutError("Second inference was not released")
+            return 1, 0.91
+
+        with (
+            self.client() as client,
+            self.deny_bulk_item_outcome_read(3) as verification_denied,
+            patch("backend.services.inference.predict_mock", side_effect=hold_second) as infer,
+        ):
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                # Fail after the request and its alert have been inserted in the same transaction.
+                db.execute("CREATE TRIGGER refuse_second_save BEFORE UPDATE OF save_state ON run_items "
+                           "WHEN NEW.record_number = 3 BEGIN SELECT RAISE(ABORT, 'PRIVATE_VALUE'); END")
+            stage = self.stage(client, b"request,label\nfirst,malicious\nfirst again,malicious\nlast,normal\n")
+            body = self.body(stage["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            run_id = response.json()["run_id"]
+            try:
+                self.assertTrue(second_started.wait(5))
+                active = self.read(client, run_id)
+                self.assertEqual(active["counts"]["submitted_for_inference"], 2)
+                self.assertEqual(active["counts"]["saved"], 1)
+            finally:
+                release.set()
+            result = self.settled(client, run_id)
+            self.assertTrue(verification_denied.is_set())
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(result["failure_reason"], {"code": "STORAGE_FAILED"})
+            self.assertTrue(result["progress_incomplete"])
+            self.assertEqual(result["counts"], active["counts"])
+            self.assertEqual(result["observed"], {
+                "verdict_counts": {"normal": 0, "malicious": 1}, "category_counts": {"malicious": 1},
+                "verdict_denominator": 1, "complete": False,
+            })
+            self.assertEqual(result["items"], active["items"])
+            first, *pending = result["items"]["rows"]
+            for item in pending:
+                self.assertEqual((item["inference_state"], item["save_state"]), ("pending", "pending"))
+                self.assertIsNone(item["prediction"])
+                self.assertIsNone(item["request_id"])
+                self.assertIsNone(item["alert_id"])
+            self.assert_recovered(client, body, result)
+            replay = client.post(START, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json(), result)
+            self.assertNotIn("PRIVATE_VALUE", replay.text)
+            self.assertEqual([call.args for call in infer.call_args_list], [("first",), ("first again",)])
+        with closing(sqlite3.connect(self.settings.db_path)) as db:
+            self.assertEqual(db.execute("SELECT request_id FROM requests").fetchall(), [(first["request_id"],)])
+            self.assertEqual(db.execute("SELECT alert_id, request_id FROM alerts").fetchall(),
+                             [(first["alert_id"], first["request_id"])])
+            self.assertEqual(db.execute("SELECT count(*) FROM bulk_unsaved_predictions").fetchone(), (0,))
+
     def test_preexisting_bulk_run_keeps_saved_prediction_after_schema_upgrade(self):
         with self.client() as client:
             body = self.body(self.stage(client)["staging_id"])
@@ -497,15 +639,21 @@ class BulkRunApiTests(unittest.TestCase):
 
     def test_interrupted_run_keeps_its_start_committed_with_saved_progress(self):
         app = create_app(self.settings)
-        started = Event()
+        second_started = Event()
         shutdown_started = Event()
         release = Event()
 
         def pause_inference(request_text: str):
-            started.set()
-            if not release.wait(5):
-                raise TimeoutError("Inference was not released")
+            if request_text == "second":
+                second_started.set()
+                if not release.wait(5):
+                    raise TimeoutError("Inference was not released")
             return predict_mock(request_text)
+
+        def lose_storage_during_second_save(path, run_id, row, prediction, metadata):
+            if row["record_number"] == 3:
+                raise StorageError("PRIVATE_VALUE")
+            save_bulk_item(path, run_id, row, prediction, metadata)
 
         def release_on_shutdown():
             shutdown_started.wait(5)
@@ -513,9 +661,13 @@ class BulkRunApiTests(unittest.TestCase):
 
         with (
             patch("backend.services.inference.predict_mock", side_effect=pause_inference) as infer,
+            patch("backend.services.bulk.save_bulk_item", side_effect=lose_storage_during_second_save),
             ThreadPoolExecutor(max_workers=1) as worker,
             TestClient(app, base_url="http://127.0.0.1:8000") as client,
         ):
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("CREATE TRIGGER refuse_failed_run BEFORE UPDATE OF state ON runs "
+                           "WHEN NEW.state = 'failed' BEGIN SELECT RAISE(ABORT, 'PRIVATE_VALUE'); END")
             shutdown = app.state.bulk_coordinator.shutdown
 
             async def observe_shutdown():
@@ -524,25 +676,55 @@ class BulkRunApiTests(unittest.TestCase):
 
             app.state.bulk_coordinator.shutdown = observe_shutdown
             worker.submit(release_on_shutdown)
-            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            stage = self.stage(client, b"request,label\nfirst,malicious\nsecond,normal\n,normal\nthird,normal\n")
+            body = self.body(stage["staging_id"])
             response = client.post(START, json=body)
             self.assertEqual(response.status_code, 201, response.text)
             run_id = response.json()["run_id"]
-            self.assertTrue(started.wait(5))
+            self.assertTrue(second_started.wait(5))
+            active = self.read(client, run_id)
+            self.assertEqual(active["state"], "running")
+            self.assertEqual(active["counts"]["saved"], 1)
+            self.assertEqual(active["counts"]["submitted_for_inference"], 2)
 
-        infer.assert_called_once_with("first")
-        with self.client(replace(self.settings, allow_mocks=False)) as client:
+        self.assertEqual([call.args for call in infer.call_args_list], [("first",), ("second",)])
+        with closing(sqlite3.connect(self.settings.db_path)) as db:
+            self.assertEqual(db.execute("SELECT state FROM runs WHERE run_id = ?", (run_id,)).fetchone(), ("running",))
+            self.assertEqual(db.execute("SELECT staging_id FROM bulk_staging").fetchall(), [(body["staging_id"],)])
+        with self.client() as client, patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer:
             interrupted = self.read(client, run_id)
             self.assertEqual(interrupted["state"], "interrupted")
+            self.assertIsNotNone(interrupted["finished_at"])
             self.assertTrue(interrupted["progress_incomplete"])
-            self.assertEqual(interrupted["counts"]["saved"], 1)
-            first, second = interrupted["items"]["rows"]
+            for field in ("run_id", "mode", "input_source", "model_id", "model_version", "source", "bundle_id",
+                          "created_at", "validation", "counts", "observed", "items"):
+                self.assertEqual(interrupted[field], active[field], field)
+            first, second, rejected, third = interrupted["items"]["rows"]
             self.assertIsNotNone(first["alert_id"])
-            self.assertEqual(second["inference_state"], "pending")
+            self.assertEqual(rejected["validation_state"], "rejected")
+            for item in (second, third):
+                self.assertEqual((item["inference_state"], item["save_state"]), ("pending", "pending"))
+                self.assertIsNone(item["request_id"])
+                self.assertIsNone(item["alert_id"])
+            with closing(sqlite3.connect(self.settings.db_path)) as db:
+                self.assertEqual(db.execute("SELECT staging_id FROM bulk_staging").fetchall(), [])
+                self.assertEqual(db.execute("SELECT alert_id, request_id FROM alerts").fetchall(),
+                                 [(first["alert_id"], first["request_id"])])
             self.assert_recovered(client, body, interrupted)
             replay = client.post(START, json=body)
             self.assertEqual(replay.status_code, 200, replay.text)
             self.assertEqual(replay.json(), interrupted)
+            self.assert_error(client.post(START, json={**body, "operation_key": "fresh-bulk-key"}),
+                              409, "STAGING_ALREADY_USED")
+            infer.assert_not_called()
+
+            fresh = self.body(self.stage(client, b"request\nsecond\n")["staging_id"], operation_key="fresh-bulk-key")
+            start = client.post(START, json=fresh)
+            self.assertEqual(start.status_code, 201, start.text)
+            self.assertNotEqual(start.json()["run_id"], run_id)
+            self.assertEqual(self.completed(client, start.json()["run_id"])["counts"]["saved"], 1)
+            self.assert_recovered(client, body, interrupted)
+            infer.assert_called_once_with("second")
 
     def test_known_unresolved_bulk_key_blocks_dispatch_and_preserves_binding(self):
         with self.client() as client, patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer:
@@ -578,6 +760,7 @@ class BulkRunApiTests(unittest.TestCase):
 
             with closing(sqlite3.connect(self.settings.db_path)) as db, db:
                 db.execute("DROP TABLE run_items")
+            self.assert_error(client.get(f"{START}/{completed['run_id']}"), 500, "STORAGE_FAILED")
             self.assert_error(client.get(operation_url), 500, "STORAGE_FAILED")
             self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
 
@@ -601,6 +784,8 @@ class BulkRunApiTests(unittest.TestCase):
                         db.execute("UPDATE operation_keys SET run_id = NULL WHERE operation_key = ?", (body["operation_key"],))
                     else:
                         db.execute(f"DELETE FROM {missing} WHERE run_id = ?", (completed["run_id"],))
+                if missing == "bulk_runs":
+                    self.assert_error(client.get(f"{START}/{completed['run_id']}"), 500, "STORAGE_FAILED")
                 self.assert_error(client.get(f"{OPERATIONS}/{body['operation_key']}"), 500, "STORAGE_FAILED")
                 self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
 
