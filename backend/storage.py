@@ -374,6 +374,7 @@ END;
 CREATE INDEX IF NOT EXISTS requests_analyzed_at_idx ON requests(analyzed_at);
 CREATE INDEX IF NOT EXISTS requests_run_cursor_idx ON requests(run_id, commit_cursor);
 CREATE INDEX IF NOT EXISTS alerts_analyzed_at_idx ON alerts(analyzed_at);
+CREATE INDEX IF NOT EXISTS alerts_time_category_endpoint_idx ON alerts(analyzed_at DESC, category, endpoint);
 CREATE INDEX IF NOT EXISTS run_items_run_record_idx ON run_items(run_id, record_number);
 """
 
