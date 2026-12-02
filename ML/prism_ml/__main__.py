@@ -7,9 +7,11 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
+from .baseline_jobs import MeasurementRuntime
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import freeze_split, verify_split
+from .measure_baselines import measure_baselines
 from .split_allocation import DEFAULT_SEED
 from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
 
@@ -43,20 +45,26 @@ def build_parser() -> argparse.ArgumentParser:
     verify = subparsers.add_parser("verify-split", help="Verify a frozen split against its complete M1 handoff.")
     pilot = subparsers.add_parser("pilot", help="Fit and publish shared artifacts for a whole-group training candidate.")
     verify_export = subparsers.add_parser("verify-pilot", help="Verify and load a published training candidate and its artifacts.")
-    for command in (split, verify, pilot, verify_export):
+    measure = subparsers.add_parser("measure-baselines", help="Measure three baseline fits on one verified training candidate.")
+    for command in (split, verify, pilot, verify_export, measure):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
     split.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"Unsigned allocation seed (default {DEFAULT_SEED}).")
-    for command in (verify, pilot, verify_export):
+    for command in (verify, pilot, verify_export, measure):
         command.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen split.")
     pilot.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the pilot.")
     pilot.add_argument("--target-rows", type=int, default=DEFAULT_TARGET_ROWS,
                        help=f"Approximate candidate size in rows (default {DEFAULT_TARGET_ROWS}).")
     verify_export.add_argument("--pilot-dir", type=Path, required=True, help="Directory containing the published pilot.")
+    measure.add_argument("--candidate-dir", type=Path, required=True, help="Directory published by the pilot command.")
+    measure.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate measurements.")
     return parser
 
 
-def main(argv: Sequence[str] | None = None, *, source: SourceSpec = WAMM_SOURCE) -> int:
+def main(
+    argv: Sequence[str] | None = None, *, source: SourceSpec = WAMM_SOURCE,
+    measurement_runtime: MeasurementRuntime | None = None,
+) -> int:
     """Run the prism_ml CLI and return a process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -80,6 +88,16 @@ def main(argv: Sequence[str] | None = None, *, source: SourceSpec = WAMM_SOURCE)
             manifest = freeze_split(args.handoff_dir, args.output_dir, seed=args.seed, source=source)
         elif args.command == "verify-split":
             manifest = verify_split(args.split_dir, args.handoff_dir, source=source).manifest
+        elif args.command == "measure-baselines":
+            report = measure_baselines(
+                args.handoff_dir, args.split_dir, args.candidate_dir, args.output_dir,
+                source=source, runtime=measurement_runtime,
+            )
+            print(f"Baseline measurement {report['status']}. Evidence: measurement.json")
+            for fit in report["fits"]:
+                if fit["reason"]:
+                    print(f"[{fit['stage']}] {fit['model_id']}: {fit['reason']}", file=sys.stderr)
+            return 0 if report["within_budget"] else 1
         else:
             if args.command == "pilot":
                 export = publish_pilot(args.split_dir, args.handoff_dir, args.output_dir, target_rows=args.target_rows, source=source)
