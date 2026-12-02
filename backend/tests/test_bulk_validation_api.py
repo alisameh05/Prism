@@ -144,6 +144,31 @@ class TestBulkValidation(unittest.TestCase):
         self.assertEqual([row["mapped_reference_class_id"] for row in staged["rows"]], ["normal", None, "malicious"])
         self.assertRegex(staged["label_map_identity"], r"^[0-9a-f]{64}$")
 
+    def test_mock_only_operation_uses_mock_map_even_with_installed_labels(self):
+        bundle = self.db_path.parent / "bundle"
+        build_valid_bundle(bundle)
+        (bundle / "logistic_regression.npz").unlink()
+
+        client = self.create_client(allow_mocks=True)
+        models = client.get("/api/v1/models").json()["models"]
+        self.assertEqual([model["source"] for model in models], ["mock", "mock", "mock"])
+        response = self.upload_csv(b"request,label\nfirst,malicious\nsecond,sql_injection", client=client)
+        self.assertEqual(response.status_code, 200)
+        staged = self.staged_data(response.json()["staging_id"])
+        self.assertEqual([row["mapped_reference_class_id"] for row in staged["rows"]], ["malicious", None])
+
+    def test_matching_trims_the_supplied_value_and_compares_stored_aliases_case_insensitively(self):
+        build_valid_bundle(self.db_path.parent / "bundle", classes=[
+            {"index": 0, "class_id": "normal", "display_label": "Normal", "source_labels": ["Routine"]},
+            {"index": 1, "class_id": "malicious", "display_label": " Normal ", "source_labels": ["Suspicious"]},
+        ])
+        client = self.create_client()
+        response = self.upload_csv(b"request,label\nvalid, NoRmAl ", client=client)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["label_coverage"]["eligible_count"], 1)
+        staged = self.staged_data(response.json()["staging_id"])
+        self.assertEqual(staged["rows"][0]["mapped_reference_class_id"], "normal")
+
     def test_labeled_stage_identity_tracks_changes_to_the_installed_map(self):
         bundle = self.db_path.parent / "bundle"
         build_valid_bundle(bundle)

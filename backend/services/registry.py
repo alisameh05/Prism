@@ -95,9 +95,12 @@ class ModelRegistry:
     @property
     def bulk_label_map(self) -> LabelMap | None:
         """Resolve the class map before a bulk model is selected."""
-        if self._installed_label_map is not None:
+        if any(entry.source == "trained" for entry in self._models.values()):
             return self._installed_label_map
-        return next((entry.label_map for entry in self._models.values() if entry.source == "mock"), None)
+        return next(
+            (entry.label_map for entry in self._models.values() if entry.source == "mock"),
+            self._installed_label_map,
+        )
 
     def check_storage_readiness(self) -> ComponentReadiness:
         """Perform a non-mutating check against the initialized SQLite store."""
