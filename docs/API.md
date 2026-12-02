@@ -449,7 +449,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "type": "object",
       "required": [
         "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "state",
-        "created_at", "updated_at", "finished_at", "validation", "counts", "observed", "progress_incomplete",
+        "created_at", "updated_at", "finished_at", "validation", "counts", "observed", "evaluation", "progress_incomplete",
         "failure_reason", "items"
       ],
       "additionalProperties": false,
@@ -505,6 +505,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "complete": { "type": "boolean" }
           }
         },
+        "evaluation": { "$ref": "#/$defs/BulkEvaluation" },
         "progress_incomplete": { "type": "boolean" },
         "failure_reason": {
           "type": ["object", "null"], "required": ["code"], "additionalProperties": false,
@@ -522,6 +523,33 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "total_pages": { "type": "integer", "minimum": 1, "maximum": 1000 }
           }
         }
+      }
+    },
+    "BulkEvaluation": {
+      "type": "object",
+      "required": [
+        "eligible_for_evaluation", "coverage_denominator", "accuracy", "macro_f1", "included_class_ids",
+        "reference_support", "complete", "unavailable_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "eligible_for_evaluation": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "coverage_denominator": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "accuracy": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "macro_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "included_class_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "reference_support": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["class_id", "support"], "additionalProperties": false,
+            "properties": {
+              "class_id": { "type": "string" },
+              "support": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
+          }
+        },
+        "complete": { "type": "boolean" },
+        "unavailable_reason": { "enum": [null, "no_eligible_predictions", "class_order_unavailable"] }
       }
     },
     "BulkItem": {
@@ -830,7 +858,7 @@ Host and supplied mutation Origin checks precede JSON decoding (`400 INVALID_JSO
 
 Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. The initial snapshot is `starting` and claimed work enters `running`. An exhausted run with at least one prediction becomes `completed`, including when every save failed. If every usable row fails inference, the run becomes `failed` with reason `PREDICTION_FAILED` and complete item outcomes. `progress_incomplete` flags a run that ended with pending rows or an item outcome the worker could not verify. `failure_reason` is nullable. Unknown run IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
 
-`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. The run-ID read accepts a single positive decimal integer for each of `page` and `page_size`, defaults to page `1` and size `50`, and caps the size at `100`. Invalid parameters return `422 INVALID_INPUT`. A positive page beyond `total_pages` returns empty `rows` with the requested page and the same totals. Start and operation recovery return page `1` with size `50`. Pages include rejected and pending rows, with stable `run_item_id` values and ascending CSV record numbers as outcomes settle. Counts and validation cover the whole run on every page.
+`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. The run-ID read accepts a single positive decimal integer for each of `page` and `page_size`, defaults to page `1` and size `50`, and caps the size at `100`. Invalid parameters return `422 INVALID_INPUT`. A positive page beyond `total_pages` returns empty `rows` with the requested page and the same totals. Start and operation recovery return page `1` with size `50`. Pages include rejected and pending rows, with stable `run_item_id` values and ascending CSV record numbers as outcomes settle. Validation, counts, observed totals and evaluation cover the whole run on every page.
 
 #### Recover a bulk Start
 
@@ -872,6 +900,11 @@ Example recovery after a one-row bulk run was interrupted
       "verdict_counts": { "normal": 0, "malicious": 0 }, "category_counts": {},
       "verdict_denominator": 0, "complete": false
     },
+    "evaluation": {
+      "eligible_for_evaluation": 0, "coverage_denominator": 0, "accuracy": null, "macro_f1": null,
+      "included_class_ids": [], "reference_support": [], "complete": false,
+      "unavailable_reason": "no_eligible_predictions"
+    },
     "progress_incomplete": true,
     "failure_reason": null,
     "items": {
@@ -898,6 +931,10 @@ Each item reports independent validation, inference and save states with nullabl
 
 After a save error, the worker reads the durable item outcome before claiming another row. A confirmed commit keeps the existing request, alert and item, and a confirmed rollback follows the failed-save behavior above. An unverifiable outcome stops dispatch. If the failure transition can be committed, the run becomes `failed` with `failure_reason.code` set to `STORAGE_FAILED` and `progress_incomplete` set to `true`. Items without a confirmed outcome stay pending and carry null prediction and saved IDs. Later reads can independently confirm a committed outcome even when the worker could not do so. When progress is incomplete, observed totals and any labeled-subset evaluation describe only the confirmed predictions available in the snapshot.
 
+`evaluation.eligible_for_evaluation` counts confirmed predictions with valid mapped references, including available predictions from confirmed failed saves. `evaluation.coverage_denominator` equals `counts.predicted` and `evaluation.complete` equals `observed.complete`. Accuracy is the share of eligible predictions whose class ID exactly matches the reference. Macro F1 is the unweighted mean of `2 TP / (2 TP + FP + FN)` across the union of reference and predicted class IDs on eligible rows. `included_class_ids` follows the admitted model's label-map order. The `reference_support` array follows the same order and includes zero support for classes represented only by predictions on eligible rows.
+
+When eligibility is zero, `accuracy` and `macro_f1` are `null`, both arrays are empty, and `unavailable_reason` is `no_eligible_predictions`. Admitted runs retain the class order so reads can evaluate after the original model is removed. Older runs without a retained class order still expose coverage and scores. If more than one represented class is malicious, both arrays are empty and `unavailable_reason` is `class_order_unavailable`. Otherwise the known order puts `normal` first when present. A report with scores and ordered class support uses a `null` reason. These metrics describe the uploaded run. Benchmark evidence retains its own evaluation split and provenance.
+
 | Logical record | Required data |
 | --- | --- |
 | Validation summary | Data record count, usable and rejected counts, rejection reasons by original record number, and reference-label coverage. |
@@ -906,7 +943,7 @@ After a save error, the worker reads the durable item outcome before claiming an
 | Observed bulk totals | Verdict and category counts over available successful predictions with that denominator. A successful inference may contribute even if storage failed. |
 | Labeled-subset evaluation | Accuracy, macro F1, classes included in the macro average and per-class reference support over successful predictions with valid mapped references. Report eligible count out of successful predictions. Disclose which outcomes incomplete recovery includes. Undefined values display N/A. Evaluation is unavailable with zero eligible labels. |
 
-Example counts and observed totals for a completed run with a validation rejection, an inference failure and a failed save
+Example results for a completed run with a validation rejection, an inference failure and a failed save. Two eligible rows were predicted as `normal`, with one `normal` reference and one `sql_injection` reference. The third prediction has no mapped reference.
 
 ```json
 {
@@ -915,9 +952,15 @@ Example counts and observed totals for a completed run with a validation rejecti
     "failed_at_inference": 1, "saved": 2, "failed_at_save": 1
   },
   "observed": {
-    "verdict_counts": { "normal": 1, "malicious": 2 },
-    "category_counts": { "normal": 1, "sql_injection": 2 },
+    "verdict_counts": { "normal": 2, "malicious": 1 },
+    "category_counts": { "normal": 2, "other": 1 },
     "verdict_denominator": 3, "complete": true
+  },
+  "evaluation": {
+    "eligible_for_evaluation": 2, "coverage_denominator": 3, "accuracy": 0.5, "macro_f1": 0.3333333333333333,
+    "included_class_ids": ["normal", "sql_injection"],
+    "reference_support": [{ "class_id": "normal", "support": 1 }, { "class_id": "sql_injection", "support": 1 }],
+    "complete": true, "unavailable_reason": null
   }
 }
 ```
@@ -1041,7 +1084,7 @@ The application workstream owns wire contracts before independent frontend and b
 | --- | --- | --- |
 | D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5.4 publishes [bulk Start binding and recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
-| D3 | Bulk interruption recovery and labeled-subset evaluation. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). B5.5 publishes [item outcomes, progress and observed counts](#bulk-run-results). B5.6 publishes [restart recovery](#recover-a-bulk-start) and [uncertain item outcomes](#bulk-run-results). Labeled-subset evaluation remains open. |
+| D3 | Bulk interruption recovery and labeled-subset evaluation. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). B5.5 publishes [item outcomes, progress and observed counts](#bulk-run-results). B5.6 publishes [restart recovery](#recover-a-bulk-start) and [uncertain item outcomes](#bulk-run-results). B5.7 publishes [labeled-subset evaluation](#bulk-run-results). |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
 | D5 | Pagination for traffic and alert lists, and the live catch-up mechanism. | B5.5 publishes [bulk item page parameters, limits, totals and ordering](#start-and-read-a-staged-bulk-run). Finish the remaining list and stream contracts before integration. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |

@@ -91,7 +91,8 @@ class BulkCoordinator:
             or (stage.label_map_identity is not None and stage.label_map_identity != label_map_identity(model.label_map))
         ):
             raise BulkModelError("MODEL_REVISION_MISMATCH")
-        snapshot, admitted = admit_bulk(self.registry.db_path, start, stage, bundle_id)
+        class_ids = tuple(entry.class_id for entry in model.label_map.classes)
+        snapshot, admitted = admit_bulk(self.registry.db_path, start, stage, bundle_id, class_ids)
         return snapshot, admitted, model
 
     async def _admit_and_schedule(self, start: BulkStart) -> tuple[dict[str, object], bool]:
