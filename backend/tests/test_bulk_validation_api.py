@@ -35,12 +35,8 @@ class TestBulkValidation(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.db_path = Path(directory) / "prism.sqlite3"
-        self.app = create_app(Settings(
-            db_path=self.db_path, bundle_dir=Path(directory) / "bundle", samples_dir=Path(directory) / "samples",
-        ))
-        self.client = self.enterContext(TestClient(
-            self.app, base_url="http://127.0.0.1:8000",
-        ))
+        self.client = self.create_client()
+        self.app = self.client.app
 
     def upload_csv(self, content: bytes, *, client: TestClient | None = None):
         return (client or self.client).post(VALIDATE, content=content, headers={"Content-Type": "text/csv"})
@@ -50,7 +46,7 @@ class TestBulkValidation(unittest.TestCase):
             VALIDATE, content=body, headers={"Content-Type": "multipart/form-data; boundary=prism-boundary"},
         )
 
-    def client_with_models(self, *, allow_mocks: bool = False):
+    def create_client(self, *, allow_mocks: bool = False) -> TestClient:
         directory = self.db_path.parent
         app = create_app(Settings(
             db_path=self.db_path,
@@ -81,7 +77,7 @@ class TestBulkValidation(unittest.TestCase):
             {"index": 0, "class_id": "normal", "display_label": "Safe Traffic", "source_labels": ["shared"]},
             {"index": 1, "class_id": "malicious", "display_label": "Shared", "source_labels": ["Malicious", "Attack"]},
         ])
-        client = self.client_with_models(allow_mocks=True)
+        client = self.create_client(allow_mocks=True)
         content = (
             b'request,label\nfirst,"  MaLiCiOuS  "\nsecond," SAFE TRAFFIC "\nthird,AtTaCk\n'
             b'fourth, LEGITIMATE \nfifth,NoRmAl\nsixth,Shared\nseventh,PRIVATE_UNKNOWN_LABEL\n'
@@ -136,7 +132,7 @@ class TestBulkValidation(unittest.TestCase):
         })
         self.assertIsNone(self.staged_data(unlabeled.json()["staging_id"])["label_map_identity"])
 
-        mocks = self.client_with_models(allow_mocks=True)
+        mocks = self.create_client(allow_mocks=True)
         with patch("backend.services.inference.predict_mock") as mock_predict:
             response = self.upload_csv(content, client=mocks)
         mock_predict.assert_not_called()
@@ -152,7 +148,7 @@ class TestBulkValidation(unittest.TestCase):
         bundle = self.db_path.parent / "bundle"
         build_valid_bundle(bundle)
         content = b"request,label\nvalid,legitimate\n"
-        binary_client = self.client_with_models()
+        binary_client = self.create_client()
         binary = self.upload_csv(content, client=binary_client)
         self.assertEqual(binary.status_code, 200)
         self.assertEqual(binary.json()["label_coverage"]["eligible_count"], 1)
@@ -164,7 +160,7 @@ class TestBulkValidation(unittest.TestCase):
             {"index": 1, "class_id": "first", "display_label": "First", "source_labels": ["First"]},
             {"index": 2, "class_id": "second", "display_label": "Second", "source_labels": ["Second"]},
         ])
-        multiclass_client = self.client_with_models()
+        multiclass_client = self.create_client()
         multiclass = self.upload_csv(content, client=multiclass_client)
         self.assertEqual(multiclass.status_code, 200)
         self.assertEqual(multiclass.json()["label_coverage"]["unrecognized_count"], 1)
@@ -216,7 +212,7 @@ class TestBulkValidation(unittest.TestCase):
         self.assertIsNone(staged["label_map_identity"])
 
     def test_multipart_uses_basename_and_preserves_supplied_reference(self):
-        response = self.client_with_models(allow_mocks=True).post(VALIDATE, files={
+        response = self.create_client(allow_mocks=True).post(VALIDATE, files={
             "file": (r"C:\private\example.csv", b" Class , RaW_ReQuEsT \n Known ,GET /demo HTTP/1.1"),
         })
         self.assertEqual(response.status_code, 200)
@@ -441,7 +437,7 @@ class TestBulkValidation(unittest.TestCase):
                 "CREATE TRIGGER reject_stage BEFORE INSERT ON bulk_staging "
                 "BEGIN SELECT RAISE(ABORT, 'PRIVATE_STORAGE_DETAIL'); END"
             )
-        client = self.client_with_models(allow_mocks=True)
+        client = self.create_client(allow_mocks=True)
         with self.assertLogs("prism", level="INFO") as logs:
             response = self.upload_csv(b"request,label\nPRIVATE_REQUEST_TEXT,PRIVATE_REFERENCE_LABEL", client=client)
         self.assert_rejected(response, 500, "STORAGE_FAILED")

@@ -112,11 +112,15 @@ def label_map_identity(label_map: LabelMap) -> str:
     return sha256(canonical_json.encode("utf-8")).hexdigest()
 
 
+def _normalize_reference_label(label: str) -> str:
+    return label.strip().casefold()
+
+
 def _unique_reference_aliases(label_map: LabelMap) -> dict[str, str]:
     matches: defaultdict[str, set[str]] = defaultdict(set)
     for label in label_map.classes:
         for alias in (label.class_id, label.display_label, *label.source_labels):
-            matches[alias.strip().casefold()].add(label.class_id)
+            matches[_normalize_reference_label(alias)].add(label.class_id)
     if len(label_map.classes) == 2:
         matches["legitimate"].add("normal")
         matches["normal"].add("normal")
@@ -130,7 +134,7 @@ def _map_references(
     coverage: LabelCoverage = {"eligible_count": 0, "unrecognized_count": 0, "absent_count": 0}
     staged: list[StagedRow] = []
     for row in rows:
-        reference = (row["reference_label"] or "").strip().casefold()
+        reference = _normalize_reference_label(row["reference_label"] or "")
         class_id = aliases.get(reference)
         if not reference:
             coverage["absent_count"] += 1

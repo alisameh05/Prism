@@ -450,7 +450,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `415` | `UNSUPPORTED_MEDIA_TYPE` | The CSV validation route received an unsupported upload media type. |
 | `422` | `INVALID_INPUT` | A required field is absent, has the wrong type, contains blank request text, or includes an unknown mutation field. Also used for invalid CSV or multipart uploads. |
 | `422` | `UNKNOWN_MODEL` | A string model ID is outside the v1 set. |
-| `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load. |
+| `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load, or labeled CSV validation has no applicable class map. |
 | `409` | `MODEL_REVISION_MISMATCH` | A new or retryable tracked submission expects a different model revision or provider than the runnable model. |
 | `409` | `OPERATION_KEY_CONFLICT` | An operation key is already bound to another input or model selection. |
 | `409` | `OPERATION_IN_PROGRESS` | The same operation is active or its outcome remains uncertain. |
