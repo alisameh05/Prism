@@ -12,18 +12,19 @@ from typing import Any, Awaitable, Callable, TypeVar
 
 from starlette.concurrency import run_in_threadpool
 
-from backend.services.inference import PredictionFailedError, run_inference
+from backend.services.inference import run_inference
 from backend.services.registry import ModelEntry, ModelRegistry
 from backend.services.sample_pack import ValidatedSamplePack
 from backend.storage import (
     OperationConflict,
+    PredictionSaveError,
     StorageError,
     admit_simulation,
     claim_simulation_item,
     complete_simulation_if_running,
     control_simulation,
-    get_simulation_snapshot,
     fail_simulation_item,
+    get_simulation_snapshot,
     mark_simulation_running,
     resolve_simulation_start,
     save_simulation_prediction,
@@ -245,18 +246,6 @@ class SimulationCoordinator:
                     schedule.next_due = self.clock() + 1.0 / schedule.rate
                 try:
                     prediction = await run_in_threadpool(run_inference, model, sample.request_text)
-                except PredictionFailedError:
-                    await run_in_threadpool(
-                        fail_simulation_item,
-                        db_path,
-                        run_id=run_id,
-                        sample_id=sample.sample_id,
-                        inference_failed=True,
-                        updated_at=_timestamp(),
-                    )
-                    await run_in_threadpool(settle_simulation_control, db_path, run_id, updated_at=_timestamp())
-                    index += 1
-                    continue
                 except Exception:
                     logger.error("Simulation inference failed")
                     await run_in_threadpool(
@@ -302,8 +291,10 @@ class SimulationCoordinator:
                         request_text=sample.request_text,
                         parsed_metadata=metadata,
                     )
-                except Exception:
-                    logger.error("Simulation prediction could not be saved")
+                except PredictionSaveError as exc:
+                    if exc.save_status != "failed":
+                        raise
+                    logger.error("Simulation prediction save rolled back")
                     await run_in_threadpool(
                         fail_simulation_item,
                         db_path,
