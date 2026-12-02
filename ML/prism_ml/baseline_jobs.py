@@ -202,14 +202,33 @@ def _run_fit(
 def _check_budget(measurement: JobMeasurement) -> JobMeasurement:
     if measurement.status != "completed":
         return measurement
-    fit, preprocess, peak = (
+    status = fit_resource_status(
         measurement.fit_wall_seconds, measurement.preprocess_wall_seconds, measurement.peak_ram_bytes,
     )
-    if fit is None or preprocess is None or peak is None:
+    if status == "incomplete":
         return replace(measurement, status="incomplete", stage="measurement", reason="missing_measurement")
-    if fit > FIT_LIMIT_SECONDS or peak > PEAK_LIMIT_BYTES:
+    if status == "limit_exceeded":
         return replace(measurement, status="limit_exceeded", stage="measurement", reason="budget_exceeded")
     return replace(measurement, status="passed", stage=None)
+
+
+def fit_resource_status(fit: object, preprocess: object, peak: object) -> str:
+    """Check resource evidence consistently for fresh jobs and saved reports."""
+    if not (
+        (type(fit) is int or type(fit) is float) and 0 <= fit < math.inf
+        and (type(preprocess) is int or type(preprocess) is float) and 0 <= preprocess < math.inf
+        and type(peak) is int and peak > 0
+    ):
+        return "incomplete"
+    return "limit_exceeded" if resource_limit_exceeded(fit, peak) else "passed"
+
+
+def resource_limit_exceeded(fit: object, peak: object) -> bool:
+    """Recognize a measured overage even when another reading is unavailable."""
+    return (
+        ((type(fit) is int or type(fit) is float) and FIT_LIMIT_SECONDS < fit < math.inf)
+        or (type(peak) is int and peak > PEAK_LIMIT_BYTES)
+    )
 
 
 def _quiet_worker(

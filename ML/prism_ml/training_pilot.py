@@ -31,7 +31,7 @@ from .split_allocation import Group
 
 DEFAULT_TARGET_ROWS = 25_000
 _RULE_VERSION = "train_group_pilot_v1"
-_MANIFEST = "pilot_manifest.json"
+CANDIDATE_MANIFEST = "pilot_manifest.json"
 _MEMBERSHIP = "candidate_groups.csv"
 _SHARED_FILES = {"preprocessor": "preprocessor.json", "labels": "labels.json"}
 
@@ -88,6 +88,13 @@ class _Candidate:
     def membership(self) -> bytes:
         lines = "".join(f"{group.group_id},{group.rows}\n" for group in self.groups)
         return ("group_id,rows\n" + lines).encode("ascii")
+
+    def candidate_id(self, train_split_id: str) -> str:
+        return _candidate_id(train_split_id, hashlib.sha256(self.membership()).hexdigest())
+
+
+def _candidate_id(train_split_id: str, membership_sha256: str) -> str:
+    return _identity([train_split_id, membership_sha256])
 
 
 def _fill_groups(
@@ -248,7 +255,7 @@ def _manifest(
     refs: dict[str, ComponentRef], preprocessor: Preprocessor, label_map: LabelMap,
 ) -> dict[str, Any]:
     split_ids = split.split_ids
-    candidate_id = _identity([split_ids["train"], membership.sha256])
+    candidate_id = _candidate_id(split_ids["train"], membership.sha256)
     shared = {key: asdict(ref) for key, ref in refs.items()}
     return {
         "pilot_manifest_version": 1,
@@ -281,12 +288,18 @@ def publish_pilot(
     target_rows: int = DEFAULT_TARGET_ROWS, source: SourceSpec = WAMM_SOURCE,
 ) -> VerifiedPilot:
     """Fit on the chosen whole train groups and atomically publish a fresh export."""
+    if output_dir.exists() or output_dir.is_symlink():
+        raise PreparationError("pilot", "output_dir_exists", "Supply a fresh output directory.")
+    split = verify_split(split_dir, handoff_dir, source=source)
+    return _publish_candidate(split, _select_candidate(split, target_rows), output_dir).pilot
+
+
+def _publish_candidate(split: VerifiedSplit, candidate: _Candidate, output_dir: Path) -> ResolvedCandidate:
+    """Publish a canonical selection computed by _select_candidate for this split."""
     output_dir = output_dir.absolute()
     if output_dir.exists() or output_dir.is_symlink():
         raise PreparationError("pilot", "output_dir_exists", "Supply a fresh output directory.")
     try:
-        split = verify_split(split_dir, handoff_dir, source=source)
-        candidate = _select_candidate(split, target_rows)
         expected_groups = {group.group_id: group.rows for group in candidate.groups}
         preprocessor = Preprocessor.fit(_training_rows(split.handoff, expected_groups, candidate.class_rows).request_texts)
         label_map = split.handoff.label_map
@@ -303,10 +316,10 @@ def publish_pilot(
                 (staged / name).write_bytes(payload)
                 refs[key] = _ref(name, payload)
             manifest = _manifest(split, candidate, _ref(_MEMBERSHIP, membership), refs, preprocessor, label_map)
-            (staged / _MANIFEST).write_bytes(_json_bytes(manifest) + b"\n")
+            (staged / CANDIDATE_MANIFEST).write_bytes(_json_bytes(manifest) + b"\n")
             verified = _load_export(staged.resolve(strict=True), split, candidate, manifest)
             _publish(staged, output_dir, stage="pilot")
-        return verified
+        return ResolvedCandidate(verified, split.handoff, expected_groups)
     except ArtifactValidationError as exc:
         raise PreparationError("pilot", exc.code, exc.safe_message) from None
     except (OSError, KeyboardInterrupt) as exc:
@@ -325,10 +338,14 @@ def resolve_candidate(
     split_dir: Path, handoff_dir: Path, candidate_dir: Path, *, source: SourceSpec = WAMM_SOURCE
 ) -> ResolvedCandidate:
     """Verify the frozen split and export before resolving rows inside a training job."""
-    split = verify_split(split_dir, handoff_dir, source=source)
+    return resolve_split_candidate(verify_split(split_dir, handoff_dir, source=source), candidate_dir)
+
+
+def resolve_split_candidate(split: VerifiedSplit, candidate_dir: Path) -> ResolvedCandidate:
+    """Reconcile the candidate with an already verified split."""
     try:
         root = candidate_dir.resolve(strict=True)
-        manifest_path = root / _MANIFEST
+        manifest_path = root / CANDIDATE_MANIFEST
         if manifest_path.is_symlink():
             raise ValueError
         recorded = json.loads(manifest_path.read_bytes())
