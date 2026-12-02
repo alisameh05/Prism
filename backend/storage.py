@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+from typing import NamedTuple
 from uuid import uuid4
 
 
@@ -1117,6 +1118,37 @@ def claim_simulation_item(
         raise StorageError("Simulation item could not be claimed.") from exc
 
 
+class SimulationItemOutcome(NamedTuple):
+    """Persisted inference and save states with their committed record links."""
+
+    inference_state: str
+    save_state: str
+    request_id: str | None
+    alert_id: str | None
+
+
+def _simulation_item_outcome(
+    connection: sqlite3.Connection,
+    run_id: str,
+    sample_id: str,
+) -> SimulationItemOutcome | None:
+    row = connection.execute(
+        "SELECT inference_state, save_state, request_id, alert_id FROM run_items "
+        "WHERE run_item_id = ? AND run_id = ?",
+        (f"{run_id}:{sample_id}", run_id),
+    ).fetchone()
+    return SimulationItemOutcome(*row) if row is not None else None
+
+
+def get_simulation_item_outcome(path: Path, run_id: str, sample_id: str) -> SimulationItemOutcome | None:
+    """Read the durable outcome for the simulation's fixed run and sample identity."""
+    try:
+        with connect_database(path) as connection:
+            return _simulation_item_outcome(connection, run_id, sample_id)
+    except sqlite3.Error as exc:
+        raise StorageError("Simulation item outcome could not be read.") from exc
+
+
 def save_simulation_prediction(
     path: Path,
     *,
@@ -1161,17 +1193,31 @@ def save_simulation_prediction(
                 )
             updated_item = connection.execute(
                 "UPDATE run_items SET inference_state = 'succeeded', save_state = 'saved', "
-                "request_id = ?, alert_id = ? WHERE run_item_id = ? AND run_id = ?",
+                "request_id = ?, alert_id = ? WHERE run_item_id = ? AND run_id = ? "
+                "AND inference_state = 'pending' AND save_state = 'pending' "
+                "AND request_id IS NULL AND alert_id IS NULL",
                 (request_id, alert_id, item_id, run_id),
             )
             if updated_item.rowcount != 1:
                 raise sqlite3.IntegrityError("Simulation item claim is unavailable.")
-            connection.execute(
+            updated_run = connection.execute(
                 "UPDATE runs SET saved_count = saved_count + 1, updated_at = ? WHERE run_id = ?",
                 (analyzed_at, run_id),
             )
-    except sqlite3.Error as exc:
-        raise PredictionSaveError("failed") from exc
+            if updated_run.rowcount != 1:
+                raise StorageError("Simulation save counter could not be recorded.")
+    except (sqlite3.Error, StorageError) as exc:
+        try:
+            outcome = get_simulation_item_outcome(path, run_id, sample_id)
+        except StorageError:
+            raise PredictionSaveError("unresolved") from exc
+        # Every prediction write is in the transaction that settles the item.
+        if outcome == SimulationItemOutcome("succeeded", "saved", request_id, alert_id):
+            return
+        # A still-pending claim after that transaction closed proves it did not commit.
+        if outcome == SimulationItemOutcome("pending", "pending", None, None):
+            raise PredictionSaveError("failed") from exc
+        raise PredictionSaveError("unresolved") from exc
 
 
 def fail_simulation_item(
@@ -1184,21 +1230,31 @@ def fail_simulation_item(
 ) -> None:
     """Record a settled inference or storage failure exactly once."""
     item_id = f"{run_id}:{sample_id}"
+    outcome = (
+        SimulationItemOutcome("failed", "not_applicable", None, None)
+        if inference_failed else SimulationItemOutcome("succeeded", "failed", None, None)
+    )
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 "UPDATE run_items SET inference_state = ?, save_state = ? "
-                "WHERE run_item_id = ? AND run_id = ? AND save_state = 'pending'",
-                ("failed" if inference_failed else "succeeded", "not_applicable" if inference_failed else "failed",
-                 item_id, run_id),
+                "WHERE run_item_id = ? AND run_id = ? AND inference_state = 'pending' AND save_state = 'pending' "
+                "AND request_id IS NULL AND alert_id IS NULL",
+                (outcome.inference_state, outcome.save_state, item_id, run_id),
             )
-            if cursor.rowcount:
-                column = "inference_failed_count" if inference_failed else "storage_failed_count"
-                connection.execute(
-                    f"UPDATE runs SET failed_count = failed_count + 1, {column} = {column} + 1, updated_at = ? "
-                    "WHERE run_id = ?",
-                    (updated_at, run_id),
-                )
+            if cursor.rowcount != 1:
+                if _simulation_item_outcome(connection, run_id, sample_id) == outcome:
+                    return
+                raise StorageError("Simulation outcome could not be recorded.")
+            column = "inference_failed_count" if inference_failed else "storage_failed_count"
+            updated_run = connection.execute(
+                f"UPDATE runs SET failed_count = failed_count + 1, {column} = {column} + 1, updated_at = ? "
+                "WHERE run_id = ?",
+                (updated_at, run_id),
+            )
+            if updated_run.rowcount != 1:
+                raise StorageError("Simulation outcome counters could not be recorded.")
     except sqlite3.Error as exc:
-        raise StorageError("Simulation outcome could not be recorded.") from exc
+        if get_simulation_item_outcome(path, run_id, sample_id) != outcome:
+            raise StorageError("Simulation outcome could not be recorded.") from exc

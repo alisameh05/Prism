@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from queue import Queue
+import sqlite3
 import tempfile
 from threading import Barrier, Event, Lock
 import time
@@ -16,7 +17,7 @@ import numpy as np
 
 from backend.config import load_settings
 from backend.main import create_app
-from backend.storage import PredictionSaveError, connect_database
+from backend.storage import ManagedConnection, connect_database, get_simulation_item_outcome
 from backend.tests.test_bundle_and_readiness import (
     build_valid_bundle,
     default_ann_arrays,
@@ -84,6 +85,25 @@ class TestSimulationApi(unittest.TestCase):
                 return snapshot
             time.sleep(0.02)
         self.fail("simulation did not settle before timeout")
+
+    @contextmanager
+    def lose_confirmation_after_first_count(self, count_column):
+        confirmation_lost = Event()
+        original_exit = ManagedConnection.__exit__
+
+        def lose_confirmation(connection, exc_type, exc_value, traceback):
+            inject = (
+                exc_type is None and connection.in_transaction and not confirmation_lost.is_set()
+                and connection.execute(f"SELECT 1 FROM runs WHERE {count_column} = 1").fetchone() is not None
+            )
+            result = original_exit(connection, exc_type, exc_value, traceback)
+            if inject:
+                confirmation_lost.set()
+                raise sqlite3.OperationalError("private commit confirmation detail")
+            return result
+
+        with patch.object(ManagedConnection, "__exit__", new=lose_confirmation):
+            yield confirmation_lost
 
     def test_start_saves_verified_pack_and_status_is_replayable(self):
         response = self.client.post("/api/v1/runs/simulation", json=self.start_body())
@@ -352,49 +372,131 @@ class TestSimulationApi(unittest.TestCase):
         self.assertGreaterEqual(starts[1] - starts[0], 0.14)
         self.assertEqual(max_in_flight, 1)
 
-    def test_inference_failure_is_counted_and_does_not_stop_the_next_sample(self):
+    def test_confirmed_inference_and_save_failures_preserve_committed_progress(self):
         from backend.services import simulation
         from backend.services.inference import PredictionFailedError, run_inference as actual_inference
 
-        calls = 0
-        def fail_once(model, request_text):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise PredictionFailedError("private sample text must not escape")
+        self.write_numbered_sample_pack(("normal", "sql_injection", "sql_injection", "normal"))
+        db_path = self.root / "prism.sqlite3"
+        with connect_database(db_path) as connection:
+            connection.execute("""
+                CREATE TRIGGER abort_third_save BEFORE UPDATE OF saved_count ON runs
+                WHEN EXISTS (
+                    SELECT 1 FROM run_items AS item
+                    JOIN requests AS request ON request.request_id = item.request_id
+                    JOIN alerts AS alert ON alert.alert_id = item.alert_id AND alert.request_id = request.request_id
+                    WHERE item.run_id = NEW.run_id AND item.record_number = 3 AND item.save_state = 'saved'
+                )
+                BEGIN
+                    SELECT RAISE(ABORT, 'private SQLite fault detail');
+                END
+            """)
+
+        later_sample_started = Event()
+        release_later_sample = Event()
+
+        def infer(model, request_text):
+            if "/sample-1" in request_text:
+                raise PredictionFailedError(f"private inference detail: {request_text} ({self.root})")
+            if "/sample-3" in request_text:
+                later_sample_started.set()
+                if not release_later_sample.wait(5):
+                    raise AssertionError("later sample was not released")
             return actual_inference(model, request_text)
 
-        with patch.object(simulation, "run_inference", side_effect=fail_once):
-            response = self.client.post("/api/v1/runs/simulation", json=self.start_body())
+        with (
+            patch.object(simulation, "run_inference", side_effect=infer),
+            self.lose_confirmation_after_first_count("inference_failed_count") as confirmation_lost,
+            self.assertLogs("prism.simulation", level="ERROR") as logs,
+        ):
+            response = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10))
             self.assertEqual(response.status_code, 201, response.text)
-            settled = self.wait_for_terminal(response.json()["run_id"])
+            run_id = response.json()["run_id"]
+            try:
+                self.assertTrue(later_sample_started.wait(5))
+                self.assertTrue(confirmation_lost.is_set())
+                progress = self.client.get(f"/api/v1/runs/simulation/{run_id}")
+                self.assertEqual(progress.status_code, 200, progress.text)
+                self.assertEqual(progress.json()["state"], "running")
+                self.assertEqual(progress.json()["saved_count"], 1)
+                self.assertEqual(progress.json()["failed_count"], 2)
+                self.assertEqual(progress.json()["inference_failed_count"], 1)
+                self.assertEqual(progress.json()["storage_failed_count"], 1)
+            finally:
+                release_later_sample.set()
+            settled = self.wait_for_terminal(run_id)
+
         self.assertEqual(settled["state"], "completed")
-        self.assertEqual(settled["saved_count"], 1)
-        self.assertEqual(settled["failed_count"], 1)
+        self.assertEqual(settled["sample_count"], 4)
+        self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(settled["failed_count"], 2)
         self.assertEqual(settled["inference_failed_count"], 1)
-        self.assertEqual(settled["storage_failed_count"], 0)
-
-    def test_storage_failure_is_counted_without_fabricating_a_saved_link(self):
-        from backend.services import simulation
-        from backend.storage import save_simulation_prediction as actual_save
-
-        calls = 0
-        def fail_once(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise PredictionSaveError("failed")
-            return actual_save(*args, **kwargs)
-
-        with patch.object(simulation, "save_simulation_prediction", side_effect=fail_once):
-            response = self.client.post("/api/v1/runs/simulation", json=self.start_body())
-            self.assertEqual(response.status_code, 201, response.text)
-            settled = self.wait_for_terminal(response.json()["run_id"])
-        self.assertEqual(settled["state"], "completed")
-        self.assertEqual(settled["saved_count"], 1)
-        self.assertEqual(settled["failed_count"], 1)
-        self.assertEqual(settled["inference_failed_count"], 0)
         self.assertEqual(settled["storage_failed_count"], 1)
+        self.assertFalse(settled["progress_incomplete"])
+        self.assertIsNone(settled["failure_reason"])
+
+        first = get_simulation_item_outcome(db_path, run_id, "sample-0")
+        last = get_simulation_item_outcome(db_path, run_id, "sample-3")
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(last)
+        assert first is not None and last is not None
+        self.assertEqual(first[:2], ("succeeded", "saved"))
+        self.assertEqual(get_simulation_item_outcome(db_path, run_id, "sample-1"),
+                         ("failed", "not_applicable", None, None))
+        self.assertEqual(get_simulation_item_outcome(db_path, run_id, "sample-2"),
+                         ("succeeded", "failed", None, None))
+        self.assertEqual(last[:2], ("succeeded", "saved"))
+        with connect_database(db_path) as connection:
+            requests = connection.execute(
+                "SELECT request_id, run_id, request_text FROM requests ORDER BY commit_cursor",
+            ).fetchall()
+            alerts = connection.execute("SELECT alert_id, request_id, run_id FROM alerts").fetchall()
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual([(row[0], row[1]) for row in requests],
+                         [(first.request_id, run_id), (last.request_id, run_id)])
+        self.assertIn("GET /sample-0 ", requests[0][2])
+        self.assertIn("GET /sample-3 ", requests[1][2])
+        self.assertCountEqual(alerts, [
+            (first.alert_id, first.request_id, run_id), (last.alert_id, last.request_id, run_id),
+        ])
+        for private_value in (
+            "/sample-", "example.test", self.root.name, "private inference detail", "private SQLite fault detail",
+            "private commit confirmation detail",
+        ):
+            for payload in (response.text, progress.text, json.dumps(settled), *logs.output):
+                self.assertNotIn(private_value, payload)
+
+    def test_worker_does_not_advance_when_an_inference_failure_is_not_recorded(self):
+        from backend.services import simulation
+        from backend.services.inference import PredictionFailedError
+
+        with connect_database(self.root / "prism.sqlite3") as connection:
+            connection.execute("""
+                CREATE TRIGGER ignore_inference_failure BEFORE UPDATE ON run_items
+                WHEN NEW.inference_state = 'failed'
+                BEGIN
+                    SELECT RAISE(IGNORE);
+                END
+            """)
+
+        with patch.object(simulation, "run_inference", side_effect=PredictionFailedError), self.assertLogs(
+            "prism.simulation", level="ERROR"
+        ):
+            response = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10))
+            self.assertEqual(response.status_code, 201, response.text)
+            run_id = response.json()["run_id"]
+            settled = self.wait_for_terminal(run_id)
+            self.assertEqual(settled["state"], "failed")
+
+        self.assertTrue(settled["progress_incomplete"])
+        self.assertEqual(settled["saved_count"], 0)
+        self.assertEqual(settled["failed_count"], 0)
+        with connect_database(self.root / "prism.sqlite3") as connection:
+            items = connection.execute(
+                "SELECT record_number, inference_state, save_state FROM run_items WHERE run_id = ?",
+                (run_id,),
+            ).fetchall()
+        self.assertEqual(items, [(1, "pending", "pending")])
 
     def test_wrong_mode_run_id_is_not_exposed_by_simulation_read(self):
         with connect_database(self.root / "prism.sqlite3") as connection:
@@ -432,7 +534,7 @@ class TestSimulationApi(unittest.TestCase):
         with patch.object(coordinator, "_wait_until", side_effect=observe_wait):
             yield now, deadlines
 
-    def write_three_sample_pack(self):
+    def write_numbered_sample_pack(self, classes=("normal", "sql_injection", "normal")):
         manifest = json.loads((self.bundle_dir / "manifest.json").read_text(encoding="utf-8"))
         write_valid_sample_pack(self.samples_dir, manifest, samples=[
             {
@@ -440,14 +542,14 @@ class TestSimulationApi(unittest.TestCase):
                 "class_id": class_id,
                 "request_text": f"GET /sample-{index} HTTP/1.1\r\nHost: example.test\r\n\r\n",
             }
-            for index, class_id in enumerate(("normal", "sql_injection", "normal"))
+            for index, class_id in enumerate(classes)
         ])
 
     def test_speed_control_persists_fractional_rate_during_slow_inference(self):
         from backend.services import simulation
         from backend.services.inference import run_inference as actual_inference
 
-        self.write_three_sample_pack()
+        self.write_numbered_sample_pack()
         entered = Event()
         release = Event()
         second_started = Event()
@@ -504,7 +606,7 @@ class TestSimulationApi(unittest.TestCase):
         from backend.services import simulation
         from backend.services.inference import run_inference as actual_inference
 
-        self.write_three_sample_pack()
+        self.write_numbered_sample_pack()
         coordinator = self.app.state.simulation_coordinator
         starts = []
 
@@ -641,7 +743,7 @@ class TestSimulationApi(unittest.TestCase):
                 snapshot = self.client.get("/api/v1/runs/simulation/fixture-run").json()
                 self.assertEqual(snapshot["effective_requests_per_second"], 2.0)
 
-    def test_pause_settles_in_flight_item_and_resume_continues_same_run(self):
+    def test_pause_settles_committed_save_even_if_connection_close_raises(self):
         from backend.services import simulation
         from backend.services.inference import run_inference as actual_inference
 
@@ -656,27 +758,33 @@ class TestSimulationApi(unittest.TestCase):
                 release.wait(timeout=3)
             return actual_inference(model, request_text)
 
-        with patch.object(simulation, "run_inference", side_effect=held_inference):
+        with (
+            patch.object(simulation, "run_inference", side_effect=held_inference),
+            self.lose_confirmation_after_first_count("saved_count") as confirmation_lost,
+        ):
             started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
             self.assertEqual(started.status_code, 201, started.text)
             run_id = started.json()["run_id"]
-            self.assertTrue(entered.wait(timeout=2))
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                paused = self.control(run_id, "pause")
+                self.assertEqual(paused.status_code, 200, paused.text)
+                self.assertEqual(paused.json()["state"], "pausing")
+                self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json()["state"], "pausing")
+                self.assertEqual(self.control(run_id, "resume").status_code, 409)
+            finally:
+                release.set()
 
-            paused = self.control(run_id, "pause")
-            self.assertEqual(paused.status_code, 200, paused.text)
-            self.assertEqual(paused.json()["state"], "pausing")
-            self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json()["state"], "pausing")
-            self.assertEqual(self.control(run_id, "resume").status_code, 409)
-
-            release.set()
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 paused = self.client.get(f"/api/v1/runs/simulation/{run_id}")
-                if paused.json()["state"] == "paused":
+                if paused.json()["state"] in {"paused", "failed"}:
                     break
                 time.sleep(0.01)
+            self.assertTrue(confirmation_lost.is_set())
             self.assertEqual(paused.json()["state"], "paused")
             self.assertEqual(paused.json()["saved_count"], 1)
+            self.assertEqual(paused.json()["failed_count"], 0)
             self.assertEqual(len(starts), 1)
 
             resumed = self.control(run_id, "resume")
@@ -686,6 +794,7 @@ class TestSimulationApi(unittest.TestCase):
 
         self.assertEqual(settled["state"], "completed")
         self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(settled["failed_count"], 0)
         self.assertEqual(len(starts), 2)
 
     def test_stop_settles_in_flight_item_and_terminal_controls_conflict(self):
