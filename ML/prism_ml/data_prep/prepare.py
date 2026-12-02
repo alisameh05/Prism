@@ -120,7 +120,7 @@ def _write_failure_record(
     archive_name: str,
 ) -> None:
     try:
-        record = {
+        record: dict[str, Any] = {
             "status": "failed",
             "stage": stage,
             "reason": reason,
@@ -142,17 +142,17 @@ def _write_failure_record(
         return
 
 
-def _publish(staged_dir: Path, output_dir: Path) -> None:
+def _publish(staged_dir: Path, output_dir: Path, *, stage: str = "prepare_output") -> None:
     if output_dir.exists() or output_dir.is_symlink():
-        raise PreparationError("prepare_output", "output_dir_exists", "Supply a fresh output directory.")
+        raise PreparationError(stage, "output_dir_exists", "Supply a fresh output directory.")
     # Windows refuses existing destinations. On POSIX, competing published
     # outputs are non-empty directories, which rename also refuses to replace.
     try:
         staged_dir.rename(output_dir)
     except OSError:
         if output_dir.exists() or output_dir.is_symlink():
-            raise PreparationError("prepare_output", "output_dir_exists", "Supply a fresh output directory.") from None
-        raise PreparationError("prepare_output", "publication_failed", "Cannot publish the staged output.") from None
+            raise PreparationError(stage, "output_dir_exists", "Supply a fresh output directory.") from None
+        raise PreparationError(stage, "publication_failed", "Cannot publish the staged output.") from None
 
 
 def _shares(counts: dict[str, int], total: int) -> dict[str, float]:
