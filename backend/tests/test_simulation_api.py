@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from queue import Queue
+import sqlite3
 import tempfile
 from threading import Barrier, Event, Lock
 import time
@@ -16,7 +17,7 @@ import numpy as np
 
 from backend.config import load_settings
 from backend.main import create_app
-from backend.storage import connect_database, get_simulation_item_outcome
+from backend.storage import ManagedConnection, connect_database, get_simulation_item_outcome
 from backend.tests.test_bundle_and_readiness import (
     build_valid_bundle,
     default_ann_arrays,
@@ -84,6 +85,25 @@ class TestSimulationApi(unittest.TestCase):
                 return snapshot
             time.sleep(0.02)
         self.fail("simulation did not settle before timeout")
+
+    @contextmanager
+    def lose_confirmation_after_first_count(self, count_column):
+        confirmation_lost = Event()
+        original_exit = ManagedConnection.__exit__
+
+        def lose_confirmation(connection, exc_type, exc_value, traceback):
+            inject = (
+                exc_type is None and connection.in_transaction and not confirmation_lost.is_set()
+                and connection.execute(f"SELECT 1 FROM runs WHERE {count_column} = 1").fetchone() is not None
+            )
+            result = original_exit(connection, exc_type, exc_value, traceback)
+            if inject:
+                confirmation_lost.set()
+                raise sqlite3.OperationalError("private commit confirmation detail")
+            return result
+
+        with patch.object(ManagedConnection, "__exit__", new=lose_confirmation):
+            yield confirmation_lost
 
     def test_start_saves_verified_pack_and_status_is_replayable(self):
         response = self.client.post("/api/v1/runs/simulation", json=self.start_body())
@@ -384,14 +404,17 @@ class TestSimulationApi(unittest.TestCase):
                     raise AssertionError("later sample was not released")
             return actual_inference(model, request_text)
 
-        with patch.object(simulation, "run_inference", side_effect=infer), self.assertLogs(
-            "prism.simulation", level="ERROR"
-        ) as logs:
+        with (
+            patch.object(simulation, "run_inference", side_effect=infer),
+            self.lose_confirmation_after_first_count("inference_failed_count") as confirmation_lost,
+            self.assertLogs("prism.simulation", level="ERROR") as logs,
+        ):
             response = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10))
             self.assertEqual(response.status_code, 201, response.text)
             run_id = response.json()["run_id"]
             try:
                 self.assertTrue(later_sample_started.wait(5))
+                self.assertTrue(confirmation_lost.is_set())
                 progress = self.client.get(f"/api/v1/runs/simulation/{run_id}")
                 self.assertEqual(progress.status_code, 200, progress.text)
                 self.assertEqual(progress.json()["state"], "running")
@@ -438,6 +461,7 @@ class TestSimulationApi(unittest.TestCase):
         ])
         for private_value in (
             "/sample-", "example.test", self.root.name, "private inference detail", "private SQLite fault detail",
+            "private commit confirmation detail",
         ):
             for payload in (response.text, progress.text, json.dumps(settled), *logs.output):
                 self.assertNotIn(private_value, payload)
@@ -719,7 +743,7 @@ class TestSimulationApi(unittest.TestCase):
                 snapshot = self.client.get("/api/v1/runs/simulation/fixture-run").json()
                 self.assertEqual(snapshot["effective_requests_per_second"], 2.0)
 
-    def test_pause_settles_in_flight_item_and_resume_continues_same_run(self):
+    def test_pause_settles_committed_save_even_if_connection_close_raises(self):
         from backend.services import simulation
         from backend.services.inference import run_inference as actual_inference
 
@@ -734,27 +758,33 @@ class TestSimulationApi(unittest.TestCase):
                 release.wait(timeout=3)
             return actual_inference(model, request_text)
 
-        with patch.object(simulation, "run_inference", side_effect=held_inference):
+        with (
+            patch.object(simulation, "run_inference", side_effect=held_inference),
+            self.lose_confirmation_after_first_count("saved_count") as confirmation_lost,
+        ):
             started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))
             self.assertEqual(started.status_code, 201, started.text)
             run_id = started.json()["run_id"]
-            self.assertTrue(entered.wait(timeout=2))
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                paused = self.control(run_id, "pause")
+                self.assertEqual(paused.status_code, 200, paused.text)
+                self.assertEqual(paused.json()["state"], "pausing")
+                self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json()["state"], "pausing")
+                self.assertEqual(self.control(run_id, "resume").status_code, 409)
+            finally:
+                release.set()
 
-            paused = self.control(run_id, "pause")
-            self.assertEqual(paused.status_code, 200, paused.text)
-            self.assertEqual(paused.json()["state"], "pausing")
-            self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json()["state"], "pausing")
-            self.assertEqual(self.control(run_id, "resume").status_code, 409)
-
-            release.set()
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 paused = self.client.get(f"/api/v1/runs/simulation/{run_id}")
-                if paused.json()["state"] == "paused":
+                if paused.json()["state"] in {"paused", "failed"}:
                     break
                 time.sleep(0.01)
+            self.assertTrue(confirmation_lost.is_set())
             self.assertEqual(paused.json()["state"], "paused")
             self.assertEqual(paused.json()["saved_count"], 1)
+            self.assertEqual(paused.json()["failed_count"], 0)
             self.assertEqual(len(starts), 1)
 
             resumed = self.control(run_id, "resume")
@@ -764,6 +794,7 @@ class TestSimulationApi(unittest.TestCase):
 
         self.assertEqual(settled["state"], "completed")
         self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(settled["failed_count"], 0)
         self.assertEqual(len(starts), 2)
 
     def test_stop_settles_in_flight_item_and_terminal_controls_conflict(self):

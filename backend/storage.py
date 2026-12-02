@@ -1212,6 +1212,8 @@ def save_simulation_prediction(
         except StorageError:
             raise PredictionSaveError("unresolved") from exc
         # Every prediction write is in the transaction that settles the item.
+        if outcome == SimulationItemOutcome("succeeded", "saved", request_id, alert_id):
+            return
         # A still-pending claim after that transaction closed proves it did not commit.
         if outcome == SimulationItemOutcome("pending", "pending", None, None):
             raise PredictionSaveError("failed") from exc
@@ -1254,4 +1256,5 @@ def fail_simulation_item(
             if updated_run.rowcount != 1:
                 raise StorageError("Simulation outcome counters could not be recorded.")
     except sqlite3.Error as exc:
-        raise StorageError("Simulation outcome could not be recorded.") from exc
+        if get_simulation_item_outcome(path, run_id, sample_id) != outcome:
+            raise StorageError("Simulation outcome could not be recorded.") from exc
