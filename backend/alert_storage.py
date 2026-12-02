@@ -82,6 +82,25 @@ def project_alert(row: sqlite3.Row) -> dict[str, object]:
     return {**dict(row), "analyzed_at": project_saved_timestamp(row["analyzed_at"])}
 
 
+def _read_alert_rows(
+    connection: sqlite3.Connection, selection: str, parameters: tuple[int | str, ...], page: SavedPage,
+) -> list[dict[str, object]]:
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
+        f"SELECT {ALERT_PROJECTION} {selection} "
+        "ORDER BY analyzed_at DESC, request.commit_cursor DESC LIMIT ? OFFSET ?",
+        (*parameters, page.page_size, page.offset),
+    )
+    return [project_alert(row) for row in rows]
+
+
+def read_recent_alerts(connection: sqlite3.Connection, scope: SavedScope) -> list[dict[str, object]]:
+    """Read the first five alerts within an already resolved saved-record snapshot."""
+    selection, parameters = _select_alerts(connection, scope, AlertFilters())
+    return _read_alert_rows(connection, selection, parameters, SavedPage(page_size=5))
+
+
 def read_alert_detail(path: Path, alert_id: str) -> dict[str, object]:
     try:
         with connect_database(path, read_only=True) as connection:
@@ -113,13 +132,8 @@ def read_alerts(path: Path, scope: SavedScope, page: SavedPage, filters: AlertFi
             resolved_scope = scope.resolve(connection)
             selection, parameters = _select_alerts(connection, resolved_scope, filters)
             count = connection.execute(f"SELECT COUNT(*) {selection}", parameters).fetchone()[0]
-            connection.row_factory = sqlite3.Row
-            rows = connection.execute(
-                f"SELECT {ALERT_PROJECTION} {selection} "
-                "ORDER BY analyzed_at DESC, request.commit_cursor DESC LIMIT ? OFFSET ?",
-                (*parameters, page.page_size, page.offset),
-            )
-            return page.payload([project_alert(row) for row in rows], count, resolved_scope)
+            rows = _read_alert_rows(connection, selection, parameters, page)
+            return page.payload(rows, count, resolved_scope)
     except sqlite3.Error as exc:
         raise StorageError("Saved alerts could not be loaded.") from exc
 

@@ -84,6 +84,10 @@ class ModelRegistry:
             raise KeyError(f"Unknown model_id: {model_id}")
         return self._models[model_id]
 
+    @property
+    def benchmark_evidence(self) -> ComponentReadiness:
+        return self._benchmark_evidence_state
+
     def trained_model_versions(self) -> dict[str, str]:
         """Return the installed revisions eligible for trained demo and evidence checks."""
         return {
@@ -157,7 +161,7 @@ class ModelRegistry:
             "storage": self.check_storage_readiness().to_dict(),
             "sample_pack": self.validate_sample_pack().readiness.to_dict(),
             "models": [self._models[model_id].to_readiness_dict() for model_id in MODEL_IDS],
-            "benchmark_evidence": self._benchmark_evidence_state.to_dict(),
+            "benchmark_evidence": self.benchmark_evidence.to_dict(),
         }
 
 

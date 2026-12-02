@@ -18,6 +18,7 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | --- | --- | --- | --- |
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
+| `GET /api/v1/overview` | Optional time bounds, provider, run ID, snapshot cutoff and selected benchmark model. | `200`, [Overview with per-section availability](#read-overview). | Up to five recent alerts. |
 | `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
 | `GET /api/v1/operations/{operation_key}` | Original tracked operation key. | `200` recovery envelope. | One operation. Bulk recovery includes the first 50 items. |
 | `POST /api/v1/runs/simulation` | JSON start body with operation key, model identity and optional rate. | `201` new run, `200` replay. | One durable run. |
@@ -148,6 +149,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Saved request detail | `#/$defs/SavedRequestDetail` |
 | Saved alert detail | `#/$defs/SavedAlertDetail` |
 | Threat summary response | `#/$defs/ThreatSummary` |
+| Overview response | `#/$defs/OverviewResponse` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -693,18 +695,19 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "page": { "type": "integer", "minimum": 1 },
         "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
         "total_pages": { "type": "integer", "minimum": 0 },
-        "scope": {
-          "type": "object",
-          "required": ["from_ts", "to_ts", "provider", "run_id"],
-          "additionalProperties": false,
-          "properties": {
-            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
-            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
-            "provider": { "enum": ["trained", "mock", "all"] },
-            "run_id": { "type": ["string", "null"] }
-          }
-        },
+        "scope": { "$ref": "#/$defs/SavedRecordScope" },
         "as_of_commit_seq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SavedRecordScope": {
+      "type": "object",
+      "required": ["from_ts", "to_ts", "provider", "run_id"],
+      "additionalProperties": false,
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+        "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+        "provider": { "enum": ["trained", "mock", "all"] },
+        "run_id": { "type": ["string", "null"] }
       }
     },
     "SavedAlertRow": {
@@ -782,6 +785,133 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "then": { "properties": { "request": { "type": "object" } } },
       "else": { "properties": { "request": { "type": "null" } } }
     },
+    "OverviewResponse": {
+      "type": "object",
+      "required": ["scope", "as_of_commit_seq", "read_at", "activity", "recent_alerts", "readiness", "benchmark"],
+      "additionalProperties": false,
+      "properties": {
+        "scope": { "anyOf": [{ "$ref": "#/$defs/SavedRecordScope" }, { "type": "null" }] },
+        "as_of_commit_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "read_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "activity": {
+          "$ref": "#/$defs/OverviewSection",
+          "properties": { "data": { "anyOf": [{ "$ref": "#/$defs/OverviewActivity" }, { "type": "null" }] } }
+        },
+        "recent_alerts": {
+          "$ref": "#/$defs/OverviewSection",
+          "properties": { "data": { "anyOf": [{ "$ref": "#/$defs/OverviewRecentAlerts" }, { "type": "null" }] } }
+        },
+        "readiness": {
+          "$ref": "#/$defs/OverviewSection",
+          "properties": { "data": { "anyOf": [{ "$ref": "#/$defs/ReadinessResponse" }, { "type": "null" }] } }
+        },
+        "benchmark": {
+          "type": "object",
+          "required": ["status", "reason", "selected_model_id", "model", "evidence_readiness"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unavailable" },
+            "reason": { "$ref": "#/$defs/ReadinessReason" },
+            "selected_model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
+            "model": { "anyOf": [{ "$ref": "#/$defs/ModelReadinessEntry" }, { "type": "null" }] },
+            "evidence_readiness": { "anyOf": [{ "$ref": "#/$defs/ComponentReadiness" }, { "type": "null" }] }
+          }
+        }
+      }
+    },
+    "OverviewSection": {
+      "type": "object",
+      "required": ["status", "reason", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["available", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+        "data": { "type": ["object", "null"] }
+      },
+      "if": { "properties": { "status": { "const": "available" } } },
+      "then": { "properties": { "reason": { "type": "null" }, "data": { "type": "object" } } },
+      "else": { "properties": { "reason": { "$ref": "#/$defs/ReadinessReason" }, "data": { "type": "null" } } }
+    },
+    "OverviewScopeFilter": {
+      "type": "object",
+      "required": ["provider", "as_of_commit_seq"],
+      "additionalProperties": false,
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "provider": { "enum": ["trained", "mock", "all"] },
+        "run_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+        "as_of_commit_seq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "OverviewRecentAlerts": {
+      "type": "object",
+      "required": ["alert_filter", "rows"],
+      "additionalProperties": false,
+      "properties": {
+        "alert_filter": { "$ref": "#/$defs/OverviewScopeFilter" },
+        "rows": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/SavedAlertRow" } }
+      }
+    },
+    "OverviewActivity": {
+      "type": "object",
+      "required": [
+        "has_saved_traffic", "history_filter", "total_predictions", "normal_predictions", "malicious_predictions",
+        "malicious_share", "mean_inference_time_ms", "mean_inference_sample_count", "categories", "timeline"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "has_saved_traffic": { "type": "boolean" },
+        "history_filter": { "$ref": "#/$defs/OverviewScopeFilter" },
+        "total_predictions": { "type": "integer", "minimum": 0 },
+        "normal_predictions": { "type": "integer", "minimum": 0 },
+        "malicious_predictions": { "type": "integer", "minimum": 0 },
+        "malicious_share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "mean_inference_time_ms": { "type": ["number", "null"], "minimum": 0 },
+        "mean_inference_sample_count": { "type": "integer", "minimum": 0 },
+        "categories": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SavedCategoryBucket" }
+        },
+        "timeline": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "interval_minutes", "zone", "bins"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "interval_minutes": { "type": ["integer", "null"], "minimum": 1 },
+            "zone": { "const": "UTC" },
+            "bins": {
+              "type": "array",
+              "maxItems": 120,
+              "items": {
+                "type": "object",
+                "required": ["from_ts", "to_ts", "count", "history_filter"],
+                "additionalProperties": false,
+                "properties": {
+                  "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+                  "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+                  "count": { "type": "integer", "minimum": 0 },
+                  "history_filter": { "$ref": "#/$defs/OverviewScopeFilter" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "SavedCategoryBucket": {
+      "type": "object",
+      "required": ["category", "category_label", "count", "alert_filter"],
+      "additionalProperties": false,
+      "properties": {
+        "category": { "type": "string" },
+        "category_label": { "type": ["string", "null"] },
+        "count": { "type": "integer", "minimum": 1 },
+        "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+      }
+    },
     "ThreatSummary": {
       "type": "object",
       "required": [
@@ -840,17 +970,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         },
         "categories": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["category", "category_label", "count", "alert_filter"],
-            "additionalProperties": false,
-            "properties": {
-              "category": { "type": "string" },
-              "category_label": { "type": ["string", "null"] },
-              "count": { "type": "integer", "minimum": 1 },
-              "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
-            }
-          }
+          "items": { "$ref": "#/$defs/SavedCategoryBucket" }
         },
         "known_endpoints": {
           "type": "array",
@@ -967,7 +1087,7 @@ The table lists published backend capabilities and the wire details still owned 
 | Search Request History | Optional search, filters, sort, page and commit cutoff. | Saved request summaries and matching count. | [`POST /api/v1/requests/query`](#search-request-history). |
 | Read Live Stream | Optional run ID for bootstrap, or explicit run ID and cursor for catch-up and waiting count. | Saved simulation results and run context. | [`GET /api/v1/traffic/live`](#read-live-stream). |
 | [Read a saved request or alert](#read-saved-request-and-alert-details) | Opaque request or alert ID. | Detail and exact record linkage. | `GET /api/v1/requests/{request_id}` or `GET /api/v1/alerts/{alert_id}`. |
-| Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
+| Read Overview activity | Time, provider, run and cutoff scope, plus optional benchmark model. | Scoped saved activity and recent alerts, component readiness and benchmark availability. | [`GET /api/v1/overview`](#read-overview). |
 | Read Threat Analysis | Time, predicted category, endpoint including unknown, applicable provider/run scope and alert page. | Scoped totals, bins, distributions and paginated alerts. | Open D4–D6. |
 | Read benchmark, experiments or a file | Installed evidence and any selected model or indexed entry. | Benchmark and experiment metadata, readiness and indexed local files. | Open D7. |
 
@@ -1752,7 +1872,7 @@ An available request text or related request summary has availability `available
 ### Overview, Threat Analysis and readiness
 
 - **Readiness** (`GET /api/v1/readiness`) uses the [component readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
-- **Overview** derives total, normal and malicious prediction counts, malicious share, mean inference time and its contributing count, traffic time bins, attack-category counts and recent alerts from confirmed records. The share denominator is all saved successfully classified predictions in scope. A zero denominator displays N/A. Use the same scope for drill-downs. The independently loaded benchmark snapshot shows matching held-out accuracy and macro F1 for the selected revision and identifies the split.
+- **Overview** uses the [Overview response](#read-overview) for saved prediction counts, traffic bins, categories, recent alerts, readiness and the selected model's benchmark availability.
 - **Threat Analysis** uses the [threat summary](#read-threat-summary) and [saved alerts](#list-saved-alerts) from the same saved alert population. Bin selection applies the corresponding time scope. Include the interval and zone context so drill-downs reproduce the counts.
 
 #### Read threat summary
@@ -1767,21 +1887,19 @@ Threat Analysis and Overview use UTC half-open bins aligned to the Unix epoch an
 
 Errors follow the saved alert list contract for invalid filters, unresolved records and unreadable storage. Responses carry `Cache-Control: no-store`.
 
-#### Overview counters
+#### Read Overview
 
-This logical example shows a scope with one saved normal prediction.
+`GET /api/v1/overview` accepts `from_ts`, `to_ts`, `provider`, `run_id` and `as_of_commit_seq` with the [saved alert list scope and cutoff rules](#list-saved-alerts). The optional `selected_model_id` accepts a stable model ID and applies to `benchmark`. The response follows `#/$defs/OverviewResponse`. `scope` contains normalized time bounds, the effective provider and the run ID. Omitted bounds and run IDs appear as null. `read_at` records the read in UTC. The observed activity and recent alerts share one SQLite snapshot and one `as_of_commit_seq`.
 
-```json
-{
-  "totalPredictions": 1,
-  "normalPredictions": 1,
-  "maliciousPredictions": 0,
-  "maliciousShare": 0,
-  "meanInferenceTimeMs": 1.4,
-  "meanInferenceSampleCount": 1,
-  "recentAlerts": []
-}
-```
+`activity.data` gives `total_predictions`, `normal_predictions`, `malicious_predictions`, and `malicious_share` as a fraction of the saved predictions in scope. `mean_inference_time_ms` averages recorded inference durations and `mean_inference_sample_count` gives the number of contributing predictions. An empty selection has zero counts and null share and mean. `has_saved_traffic` checks the effective provider and run population at the cutoff across all dates. `timeline` counts all matching saved predictions using the [shared UTC bin rule](#read-threat-summary). `categories` counts captured category IDs from saved malicious predictions. It ranks by descending count and then ascending category ID, using the first non-null captured label by commit sequence.
+
+Send the activity `history_filter` or a bin's `history_filter` as the JSON body of [Request History](#search-request-history). Pass a category's `alert_filter` to [Threat Analysis](#read-threat-summary) or the [alert list](#list-saved-alerts). `recent_alerts.data` contains the first five alert-list rows in normal list order and an `alert_filter` for the full scoped Threat Analysis summary or alert list. Each row provides its `alert_id` and the linked `request_id` for the [exact saved records](#read-saved-request-and-alert-details). Every drill-down carries the effective provider, cutoff and applicable time bounds and run ID.
+
+`activity`, `recent_alerts` and `readiness` each carry `status`, `reason` and `data`. An `available` section has data and a null reason. An `unavailable` section has null data and a safe reason. If the saved scope cannot be loaded, `scope` and `as_of_commit_seq` are null and both saved-record sections report `STORAGE_FAILED`. If the readiness read fails, its section reports `READINESS_UNAVAILABLE`. A successful `readiness.data` follows the [component readiness contract](#read-component-readiness-d6-b2), including `active_simulation` and each component's own status.
+
+`benchmark` carries its status and reason, the requested model ID, the selected model's readiness entry, and the verified `evidence_readiness` for the installed bundle. The reason distinguishes an omitted selection (`MODEL_NOT_SELECTED`), an unavailable model (`MODEL_UNAVAILABLE`), unavailable matching evidence (`EVIDENCE_UNAVAILABLE`), and verified evidence identity with unavailable held-out scores (`BENCHMARK_SCORES_UNAVAILABLE`). A failed benchmark readiness read reports `BENCHMARK_UNAVAILABLE`. B7 supplies the matching held-out measurement values and evidence access.
+
+Section failures return `200` with all readable sections. Repeated, unsupported or invalid parameters and invalid cutoffs return `422 INVALID_INPUT`. An unsupported selected model ID returns `422 UNKNOWN_MODEL`. A missing run returns `404 RECORD_NOT_FOUND`. Responses use `Cache-Control: no-store`.
 
 [TR-UI-02–04](TRD.md#dashboard-and-accessibility) · [Overview](EXPERIENCE.md#overview)
 
@@ -1860,7 +1978,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D3 | Bulk interruption recovery and labeled-subset evaluation. | B5 backend closed. See [validation and class-map compatibility](#validate-and-stage-csv), [stage ownership and run status](#start-and-read-a-staged-bulk-run), [restart recovery](#recover-a-bulk-start), and [item outcomes, observations and labeled-subset evaluation](#bulk-run-results). |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | [Request History](#search-request-history), [Live Stream](#read-live-stream), [saved alerts](#list-saved-alerts), and [saved request and alert details](#read-saved-request-and-alert-details) publish their routes and wire fields. |
 | D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. [Request History](#search-request-history) and [saved alerts](#list-saved-alerts) publish pinned paging. [Live Stream](#read-live-stream) publishes commit-ordered catch-up. Verify the contracts during integration. |
-| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 publishes the [Threat Analysis aggregate and UTC bin rule](#read-threat-summary). Overview remains open. |
+| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 publishes [Threat Analysis and the UTC bin rule](#read-threat-summary) and [Overview](#read-overview). Manual sample distribution remains open. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |

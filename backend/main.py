@@ -13,6 +13,7 @@ from backend.api.routes_alerts import router as alerts_router
 from backend.api.routes_bulk import router as bulk_router
 from backend.api.routes_bulk_runs import router as bulk_runs_router
 from backend.api.routes_models import router as models_router
+from backend.api.routes_overview import router as overview_router
 from backend.api.routes_requests import router as requests_router
 from backend.api.routes_simulation import router as simulation_router
 from backend.api.routes_traffic import router as traffic_router
@@ -53,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(models_router)
+    app.include_router(overview_router)
     app.include_router(simulation_router)
     app.include_router(bulk_router)
     app.include_router(bulk_runs_router)
