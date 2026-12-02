@@ -314,10 +314,17 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       }
     },
     "Prediction": {
+      "$ref": "#/$defs/PredictionFields",
+      "required": ["save_receipt"],
+      "properties": {
+        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
+      }
+    },
+    "PredictionFields": {
       "type": "object",
       "required": [
         "model_id", "model_version", "source", "class_id", "class_label",
-        "classification", "confidence", "inference_time_ms", "save_receipt"
+        "classification", "confidence", "inference_time_ms"
       ],
       "properties": {
         "model_id": { "$ref": "#/$defs/ModelId" },
@@ -327,8 +334,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "class_label": { "type": "string" },
         "classification": { "enum": ["normal", "malicious"] },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 },
-        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
+        "inference_time_ms": { "type": "number", "minimum": 0 }
       },
       "if": { "properties": { "class_id": { "const": "normal" } } },
       "then": { "properties": { "classification": { "const": "normal" } } },
@@ -467,6 +473,10 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "expected_source": { "$ref": "#/$defs/Provider" }
       }
     },
+    "BulkTimestamp": {
+      "type": "string", "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z(?![\\s\\S])"
+    },
     "BulkRunSnapshot": {
       "type": "object",
       "required": [
@@ -487,9 +497,9 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           "properties": { "staging_id": { "type": "string" }, "file_name": { "type": "string" } }
         },
         "state": { "enum": ["starting", "running", "completed", "interrupted", "failed"] },
-        "created_at": { "type": "string", "format": "date-time" },
-        "updated_at": { "type": "string", "format": "date-time" },
-        "finished_at": { "type": ["string", "null"], "format": "date-time" },
+        "created_at": { "$ref": "#/$defs/BulkTimestamp" },
+        "updated_at": { "$ref": "#/$defs/BulkTimestamp" },
+        "finished_at": { "anyOf": [{ "$ref": "#/$defs/BulkTimestamp" }, { "type": "null" }] },
         "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
         "counts": {
           "type": "object",
@@ -572,6 +582,20 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         },
         "complete": { "type": "boolean" },
         "unavailable_reason": { "enum": [null, "no_eligible_predictions", "class_order_unavailable"] }
+      },
+      "if": { "properties": { "eligible_for_evaluation": { "const": 0 } } },
+      "then": { "properties": {
+        "accuracy": { "type": "null" }, "macro_f1": { "type": "null" },
+        "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 },
+        "unavailable_reason": { "const": "no_eligible_predictions" }
+      } },
+      "else": { "properties": {
+        "accuracy": { "type": "number" }, "macro_f1": { "type": "number" },
+        "unavailable_reason": { "enum": [null, "class_order_unavailable"] }
+      },
+        "if": { "properties": { "unavailable_reason": { "const": "class_order_unavailable" } } },
+        "then": { "properties": { "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 } } },
+        "else": { "properties": { "included_class_ids": { "minItems": 1 }, "reference_support": { "minItems": 1 } } }
       }
     },
     "BulkItem": {
@@ -599,25 +623,42 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "reference_class_id": { "type": ["string", "null"] },
         "evaluation_eligible": { "type": "boolean" },
         "evaluation_exclusion_reason": { "enum": [null, "absent_reference_label", "unrecognized_reference_label"] }
-      }
+      },
+      "allOf": [
+        { "if": { "properties": { "validation_state": { "const": "rejected" } } },
+          "then": { "properties": {
+            "validation_reason": { "type": "string" }, "inference_state": { "const": "skipped" }
+          } },
+          "else": { "properties": { "validation_reason": { "type": "null" }, "inference_state": { "not": { "const": "skipped" } } } } },
+        { "if": { "properties": { "inference_state": { "const": "succeeded" } } },
+          "then": { "properties": { "prediction": { "$ref": "#/$defs/BulkPrediction" }, "save_state": { "enum": ["saved", "failed"] } } },
+          "else": { "properties": { "prediction": { "type": "null" } } } },
+        { "if": { "properties": { "inference_state": { "const": "pending" } } },
+          "then": { "properties": { "save_state": { "const": "pending" } } } },
+        { "if": { "properties": { "inference_state": { "enum": ["skipped", "failed"] } } },
+          "then": { "properties": { "save_state": { "const": "not_applicable" } } } },
+        { "if": { "properties": { "inference_state": { "const": "failed" } } },
+          "then": { "properties": { "inference_reason": { "const": "prediction_failed" } } },
+          "else": { "properties": { "inference_reason": { "type": "null" } } } },
+        { "if": { "properties": { "save_state": { "const": "failed" } } },
+          "then": { "properties": { "save_reason": { "const": "storage_failed" } } },
+          "else": { "properties": { "save_reason": { "type": "null" } } } },
+        { "if": { "properties": { "save_state": { "const": "saved" } } },
+          "then": {
+            "properties": { "request_id": { "type": "string", "minLength": 1 }, "inference_state": { "const": "succeeded" } },
+            "if": { "properties": { "prediction": { "properties": { "classification": { "const": "malicious" } } } } },
+            "then": { "properties": { "alert_id": { "type": "string", "minLength": 1 } } },
+            "else": { "properties": { "alert_id": { "type": "null" } } }
+          },
+          "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } } }
+      ]
     },
     "BulkPrediction": {
-      "type": "object",
-      "required": [
-        "model_id", "model_version", "source", "class_id", "class_label", "classification", "confidence",
-        "inference_time_ms", "analyzed_at"
-      ],
-      "additionalProperties": false,
+      "$ref": "#/$defs/PredictionFields",
+      "required": ["analyzed_at"],
+      "unevaluatedProperties": false,
       "properties": {
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "class_id": { "type": "string" },
-        "class_label": { "type": "string" },
-        "classification": { "enum": ["normal", "malicious"] },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 },
-        "analyzed_at": { "type": "string", "format": "date-time" }
+        "analyzed_at": { "$ref": "#/$defs/BulkTimestamp" }
       }
     },
     "BulkApiError": {
@@ -1009,8 +1050,8 @@ Replay after both unlabeled rows settle. An identical Start returns `200` with t
   "input_source": {
     "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994", "file_name": "upload.csv"
   },
-  "created_at": "2026-12-02T15:00:00.000Z", "updated_at": "2026-12-02T15:00:01.000Z",
-  "finished_at": "2026-12-02T15:00:01.000Z",
+  "created_at": "2026-12-02T15:00:00.000Z", "updated_at": "2026-12-02T15:00:04.000Z",
+  "finished_at": "2026-12-02T15:00:04.000Z",
   "validation": {
     "file_name": "upload.csv", "data_records": 2, "usable_records": 2, "rejected_records": 0,
     "rejections": [],
@@ -1096,8 +1137,8 @@ Committed recovery after restart returns `200` with the current interrupted run.
     "input_source": {
       "staging_id": "53d2cab3-3931-4a10-a2b2-000000000008", "file_name": "upload.csv"
     },
-    "created_at": "2026-12-02T15:00:04.000Z", "updated_at": "2026-12-02T15:00:05.000Z",
-    "finished_at": "2026-12-02T15:00:05.000Z",
+    "created_at": "2026-12-02T15:00:04.000Z", "updated_at": "2026-12-02T15:00:07.000Z",
+    "finished_at": "2026-12-02T15:00:07.000Z",
     "validation": {
       "file_name": "upload.csv", "data_records": 4, "usable_records": 3, "rejected_records": 1,
       "rejections": [{"record_number": 4, "reason": "blank_request"}],
@@ -1215,7 +1256,7 @@ For the following two snapshots, the run has five data records, including one va
   "input_source": {
     "staging_id": "53d2cab3-3931-4a10-a2b2-000000000016", "file_name": "upload.csv"
   },
-  "created_at": "2026-12-02T15:00:07.000Z", "updated_at": "2026-12-02T15:00:08.000Z",
+  "created_at": "2026-12-02T15:00:07.000Z", "updated_at": "2026-12-02T15:00:10.000Z",
   "finished_at": null,
   "validation": {
     "file_name": "upload.csv", "data_records": 5, "usable_records": 4, "rejected_records": 1,
@@ -1282,8 +1323,8 @@ After the same run completes, its default page includes all five items. Both eli
   "input_source": {
     "staging_id": "53d2cab3-3931-4a10-a2b2-000000000016", "file_name": "upload.csv"
   },
-  "created_at": "2026-12-02T15:00:07.000Z", "updated_at": "2026-12-02T15:00:10.000Z",
-  "finished_at": "2026-12-02T15:00:10.000Z",
+  "created_at": "2026-12-02T15:00:07.000Z", "updated_at": "2026-12-02T15:00:13.000Z",
+  "finished_at": "2026-12-02T15:00:13.000Z",
   "validation": {
     "file_name": "upload.csv", "data_records": 5, "usable_records": 4, "rejected_records": 1,
     "rejections": [{"record_number": 3, "reason": "blank_request"}],
@@ -1321,7 +1362,7 @@ After the same run completes, its default page includes all five items. Both eli
         "save_reason": null,
         "prediction": {
           "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
-          "analyzed_at": "2026-12-02T15:00:11.000Z", "class_id": "normal", "class_label": "Normal",
+          "analyzed_at": "2026-12-02T15:00:08.000Z", "class_id": "normal", "class_label": "Normal",
           "classification": "normal", "confidence": 0.8, "inference_time_ms": 0.3
         },
         "evaluation_eligible": true, "evaluation_exclusion_reason": null
@@ -1486,7 +1527,6 @@ Use the application error envelope for new application errors. [Errors and readi
 | Required distinction | Decision |
 | --- | --- |
 | Dashboard adapter behavior for an unreachable upstream | I2, D10 |
-| Unreadable/malformed CSV, limit violation, missing request column, zero usable rows and per-item failures | D3, D8, D10 |
 | Invalid scope, sort or page, missing request/alert/run, storage or query error and unavailable request evidence | D4–D6, D10 |
 | Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
 
@@ -1521,7 +1561,7 @@ Load numeric arrays with `allow_pickle=False`. Verify supported schema versions,
 
 The application workstream owns wire contracts before independent frontend and backend integration. The exporter owner participates where runtime and training exchange artifacts. Both workstreams confirm measured limits and align proxy and backend settings before enabling affected modes. [TRD contract gates](TRD.md#open-implementation-contracts) · [Architecture deferred decisions](ARCHITECTURE.md#deferred)
 
-| ID | Decision still needed | Gate |
+| ID | Decision | Resolution or remaining gate |
 | --- | --- | --- |
 | D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 backend closed with [bulk Start binding, replay and `bulk_start` recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
@@ -1545,6 +1585,7 @@ The optional `benchmark` member of bundle `manifest.json` is a component referen
 ## Integration acceptance
 
 Use the [B4 backend handoff](PHASE_B4_HANDOFF.md) for the simulation regression, laptop pacing and dashboard-origin release evidence.
+Use the [B5 backend handoff](PHASE_B5_HANDOFF.md) for bulk acceptance, dashboard upload and demo-laptop limit checks.
 
 Export sanitized fixture input and training-side results for all three model revisions. Compare feature vectors at the preprocessing boundary and confidence at the API within a documented floating-point tolerance. Require exact class ID, classification and model revision matches. Measure inference timings separately.
 

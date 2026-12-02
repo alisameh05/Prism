@@ -1,5 +1,6 @@
 """Check the published B5 contract against the public FastAPI test seam."""
 
+from datetime import datetime
 from functools import cache
 import json
 from pathlib import Path
@@ -7,13 +8,21 @@ import re
 from typing import Any
 from unittest import TestCase
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 
 GENERATED_FIELDS = {
     "staging_id", "run_id", "run_item_id", "request_id", "alert_id",
     "created_at", "updated_at", "finished_at", "analyzed_at", "inference_time_ms",
 }
+FORMATS = FormatChecker()
+
+
+@FORMATS.checks("date-time", raises=ValueError)
+def _check_date_time(value: Any) -> bool:
+    if isinstance(value, str):
+        datetime.fromisoformat(value)
+    return True
 
 
 @cache
@@ -27,7 +36,7 @@ def _validator(name: str) -> Draft202012Validator:
     schema = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
     schema["$ref"] = f"#/$defs/{name}"
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    return Draft202012Validator(schema, format_checker=FORMATS)
 
 
 def assert_b5_schema(test: TestCase, name: str, body: Any) -> None:
@@ -55,8 +64,24 @@ def b5_example_text(name: str, language: str) -> str:
     return match[1] + "\n"
 
 
+def _assert_snapshot_timestamps(test: TestCase, snapshot: dict[str, Any]) -> None:
+    created_at = datetime.fromisoformat(snapshot["created_at"])
+    updated_at = datetime.fromisoformat(snapshot["updated_at"])
+    test.assertLessEqual(created_at, updated_at)
+    if snapshot["finished_at"] is not None:
+        test.assertEqual(datetime.fromisoformat(snapshot["finished_at"]), updated_at)
+    for row in snapshot["items"]["rows"]:
+        if row["prediction"] is not None:
+            analyzed_at = datetime.fromisoformat(row["prediction"]["analyzed_at"])
+            test.assertLessEqual(created_at, analyzed_at)
+            test.assertLessEqual(analyzed_at, updated_at)
+
+
 def assert_b5_example(test: TestCase, example: str, schema: str, body: Any) -> None:
     published = json.loads(b5_example_text(example, "json"))
     assert_b5_schema(test, schema, published)
     assert_b5_schema(test, schema, body)
+    snapshot = published.get("result", published)
+    if snapshot and snapshot.get("mode") == "bulk":
+        _assert_snapshot_timestamps(test, snapshot)
     test.assertEqual(_omit_generated_values(body), _omit_generated_values(published), example)
