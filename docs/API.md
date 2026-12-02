@@ -1,6 +1,6 @@
 # Prism API and artifact contracts
 
-The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) and [experience specification](EXPERIENCE.md) define the scope. The checked-in TRD is marked `draft`. The two published routes below have exact wire schemas. The required extensions have logical schemas and a [decision register](#decision-register). Names and values in logical JSON examples illustrate the data without defining wire names or enum values.
+The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) and [experience specification](EXPERIENCE.md) define the scope. The checked-in TRD is marked `draft`. Published backend routes have [wire schemas](#json-schemas). Logical examples for future phases illustrate their data without defining wire names or enum values. The [decision register](#decision-register) tracks the remaining contracts.
 
 ## Transport and versioning
 
@@ -19,7 +19,9 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
 | `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
+| `GET /api/v1/operations/{operation_key}` | Original tracked operation key. | `200` recovery envelope. | One operation. |
 | `POST /api/v1/runs/simulation` | JSON start body with operation key, model identity and optional rate. | `201` new run, `200` replay. | One durable run. |
+| `GET /api/v1/runs/simulation/current` | No application input. | `200` with the active or newest simulation, or JSON `null`. | At most one run. |
 | `GET /api/v1/runs/simulation/{run_id}` | Opaque run ID. | `200` current durable snapshot. | One run. |
 | `PATCH /api/v1/runs/simulation/{run_id}` | JSON body with `action` (`pause`, `resume`, `stop`, or `set_speed`). Include `requests_per_second` for `set_speed` only. | `200` committed control snapshot. | One control. |
 
@@ -39,7 +41,7 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
 
 ### Read component readiness (D6 B2)
 
-`GET /api/v1/readiness` returns `200` with `Cache-Control: no-store` and independent status objects for `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation`. Every component status has `status` (`"ready"` or `"unavailable"`) and `reason` (`null` when ready, or `{ "code", "message" }` when unavailable). Each entry in `models` matches `ModelDiscovery` ordering (`logistic_regression`, `decision_tree`, `ann`), preserves `model_version` and `source` nullability, and adds `reason`. `active_simulation` is `null` until B4 supplies active simulation context. Safe reason codes and messages never expose raw request text, local filesystem paths, or exception details.
+`GET /api/v1/readiness` returns `200` with `Cache-Control: no-store`. Each component has `status` (`"ready"` or `"unavailable"`) and `reason` (`null` when ready, or `{ "code", "message" }` when unavailable). Model entries follow `ModelDiscovery` ordering (`logistic_regression`, `decision_tree`, `ann`), preserve `model_version` and `source` nullability, and add `reason`. In B4, `active_simulation` holds the nonterminal simulation snapshot or `null`. If storage readiness or the active-run read fails, `storage` reports `STORAGE_UNAVAILABLE` and `active_simulation` is `null`. Other component states are still reported. Safe reason codes and messages omit raw request text, local filesystem paths, and exception details.
 
 | Scope | Reason code | Meaning |
 | --- | --- | --- |
@@ -63,16 +65,16 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
   "storage": { "status": "ready", "reason": null },
   "sample_pack": {
     "status": "unavailable",
-    "reason": { "code": "SAMPLE_PACK_UNAVAILABLE", "message": "Sample pack readiness is not verified." }
+    "reason": { "code": "SAMPLE_PACK_UNAVAILABLE", "message": "Sample pack is missing, malformed, or not verified for the installed held-out split." }
   },
   "models": [
     { "model_id": "logistic_regression", "status": "ready", "model_version": "lr-demo-1", "source": "trained", "reason": null },
-    { "model_id": "decision_tree", "status": "unavailable", "model_version": null, "source": null, "reason": { "code": "MODEL_NOT_SUPPORTED", "message": "Decision Tree inference is not enabled in this build." } },
-    { "model_id": "ann", "status": "unavailable", "model_version": null, "source": null, "reason": { "code": "MODEL_NOT_SUPPORTED", "message": "ANN inference is not enabled in this build." } }
+    { "model_id": "decision_tree", "status": "unavailable", "model_version": null, "source": null, "reason": { "code": "MODEL_ARTIFACT_MISSING", "message": "Decision Tree is not configured in the installed bundle." } },
+    { "model_id": "ann", "status": "unavailable", "model_version": null, "source": null, "reason": { "code": "MODEL_ARTIFACT_MISSING", "message": "ANN is not configured in the installed bundle." } }
   ],
   "benchmark_evidence": {
     "status": "unavailable",
-    "reason": { "code": "EVIDENCE_UNAVAILABLE", "message": "Benchmark evidence readiness is not verified." }
+    "reason": { "code": "EVIDENCE_UNAVAILABLE", "message": "Benchmark evidence is not verified for the installed trained bundle." }
   },
   "active_simulation": null
 }
@@ -125,10 +127,14 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Body | Schema pointer |
 | --- | --- |
 | Model discovery response | `#/$defs/ModelDiscovery` |
-| Readiness response (B2 D6) | `#/$defs/ReadinessResponse` |
+| Readiness response | `#/$defs/ReadinessResponse` |
 | Prediction request | `#/$defs/PredictionRequest` |
 | Prediction response | `#/$defs/Prediction` |
 | Operation recovery response | `#/$defs/OperationRecovery` |
+| Simulation Start request | `#/$defs/SimulationStartRequest` |
+| Simulation control request | `#/$defs/SimulationControlRequest` |
+| Start, run-ID read and control response | `#/$defs/SimulationSnapshot` |
+| Current simulation response | `#/$defs/CurrentSimulation` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -221,7 +227,17 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           ]
         },
         "benchmark_evidence": { "$ref": "#/$defs/ComponentReadiness" },
-        "active_simulation": { "type": ["object", "null"] }
+        "active_simulation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SimulationSnapshot",
+              "properties": {
+                "state": { "enum": ["starting", "running", "pausing", "paused", "stopping"] }
+              }
+            },
+            { "type": "null" }
+          ]
+        }
       }
     },
     "PredictionRequest": {
@@ -280,7 +296,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
       "properties": {
         "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
-        "kind": { "enum": ["prediction", "run"] },
+        "kind": { "enum": ["prediction", "run", "simulation_start"] },
         "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
         "retry_eligible": { "type": "boolean" },
         "result": { "type": ["object", "null"] }
@@ -291,8 +307,80 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         { "if": { "properties": { "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted"] } } },
           "then": { "properties": { "result": { "type": "null" } } } },
         { "if": { "properties": { "state": { "const": "uncertain" } } },
-          "then": { "properties": { "retry_eligible": { "const": false } } } }
+          "then": { "properties": { "retry_eligible": { "const": false } } } },
+        { "if": { "properties": { "kind": { "const": "simulation_start" } } },
+          "then": {
+            "properties": {
+              "state": { "const": "committed" },
+              "result": { "$ref": "#/$defs/SimulationSnapshot" }
+            }
+          } }
       ]
+    },
+    "SimulationRate": { "type": "number", "minimum": 0.5, "maximum": 10.0 },
+    "SimulationStartRequest": {
+      "type": "object",
+      "required": ["operation_key", "model_id", "expected_model_version", "expected_source"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "model_id": { "type": "string", "pattern": "\\S" },
+        "expected_model_version": { "type": "string", "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" },
+        "requests_per_second": { "$ref": "#/$defs/SimulationRate", "default": 2.0 }
+      }
+    },
+    "SimulationControlRequest": {
+      "type": "object",
+      "required": ["action"],
+      "additionalProperties": false,
+      "properties": {
+        "action": { "enum": ["pause", "resume", "stop", "set_speed"] },
+        "requests_per_second": { "$ref": "#/$defs/SimulationRate" }
+      },
+      "if": { "properties": { "action": { "const": "set_speed" } } },
+      "then": { "required": ["requests_per_second"] },
+      "else": { "not": { "required": ["requests_per_second"] } }
+    },
+    "SimulationSnapshot": {
+      "type": "object",
+      "required": [
+        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source",
+        "state", "effective_requests_per_second", "sample_count", "saved_count", "failed_count",
+        "inference_failed_count", "storage_failed_count", "progress_incomplete", "failure_reason"
+      ],
+      "properties": {
+        "run_id": { "type": "string" },
+        "mode": { "const": "simulation" },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "bundle_id": { "type": "string" },
+        "input_source": {
+          "type": "object",
+          "required": ["sample_pack_id", "dataset_revision", "split", "split_id"],
+          "properties": {
+            "sample_pack_id": { "type": "string" },
+            "dataset_revision": { "type": ["string", "null"] },
+            "split": { "enum": ["test", null] },
+            "split_id": { "type": ["string", "null"] }
+          }
+        },
+        "state": { "enum": [
+          "starting", "running", "pausing", "paused", "stopping", "stopped", "completed", "interrupted", "failed"
+        ] },
+        "effective_requests_per_second": { "type": ["number", "null"], "minimum": 0 },
+        "sample_count": { "type": "integer", "minimum": 0 },
+        "saved_count": { "type": "integer", "minimum": 0 },
+        "failed_count": { "type": "integer", "minimum": 0 },
+        "inference_failed_count": { "type": "integer", "minimum": 0 },
+        "storage_failed_count": { "type": "integer", "minimum": 0 },
+        "progress_incomplete": { "type": "boolean" },
+        "failure_reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] }
+      }
+    },
+    "CurrentSimulation": {
+      "anyOf": [{ "$ref": "#/$defs/SimulationSnapshot" }, { "type": "null" }]
     },
     "ApiError": {
       "type": "object",
@@ -328,6 +416,9 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `409` | `MODEL_REVISION_MISMATCH` | A new or retryable tracked submission expects a different model revision or provider than the runnable model. |
 | `409` | `OPERATION_KEY_CONFLICT` | An operation key is already bound to another input or model selection. |
 | `409` | `OPERATION_IN_PROGRESS` | The same operation is active or its outcome remains uncertain. |
+| `409` | `RUN_ALREADY_ACTIVE` | A new simulation key is submitted while a nonterminal simulation owns admission. |
+| `409` | `INVALID_RUN_TRANSITION` | The requested simulation control is incompatible with the persisted state. |
+| `503` | `SAMPLE_PACK_UNAVAILABLE` | A new simulation cannot verify the installed sample pack against the bundle. |
 | `500` | `PREDICTION_FAILED` | A ready model failed while processing otherwise valid input. |
 | `500` | `STORAGE_FAILED` | A required operation lookup, reservation, or save could not be safely completed or verified. |
 | `500` | `INTERNAL_ERROR` | An unexpected application failure occurred; response and operational log omit request data and exception details. |
@@ -345,17 +436,17 @@ Unavailable entries remain part of a successful `200` discovery response.
 }
 ```
 
-## Required API operations with open wire details
+## Required API operations and remaining wire details
 
-The table names capabilities. A route may serve several of them. The prediction and operation recovery routes below are assigned; remaining route and method details are open unless stated otherwise.
+The table lists published backend capabilities and the wire details still owned by later phases. A route may serve several capabilities.
 
 | Operation | Required input concepts | Result or effect | Route and method |
 | --- | --- | --- | --- |
 | Submit and save a manual prediction | Published inputs. For dashboard work, retained operation key, expected revision and expected provider. | Prediction plus save receipt. | Extend `POST /api/v1/predictions`. Placement under D1. |
-| Recover a prediction or run start | Retained operation or start key. | Attempt state, retry eligibility and the original committed prediction or run ID when available. | Prediction: `GET /api/v1/operations/{operation_key}`. Run-start recovery remains open under D1. |
-| Read resource readiness or load a manual example | Local setup. Example selection if exposed. | Independent readiness and reasons. Bundled sanitized example loading performs no inference. | Open D2, D6. The example may ship as a static asset. |
-| Start simulation | Start key, selected model, expected identity and requested scheduling speed. | Durable run ID, fixed provenance, state and effective speed. | Open D2. |
-| Read simulation state | Run ID or current/most-recent lookup for unscoped Live Stream. | State, effective speed, saved and failed counts and applicable failure context. | Open D2. |
+| Recover a prediction or simulation start | Retained operation or start key. | Attempt state, retry eligibility and the original committed prediction or linked simulation snapshot when available. | `GET /api/v1/operations/{operation_key}`. B5 owns bulk-start recovery. |
+| Read resource readiness or load a manual example | Local setup. Example selection if exposed. | Independent readiness and reasons. Bundled sanitized example loading performs no inference. | `GET /api/v1/readiness`. Manual example delivery remains open and may use a static asset. |
+| Start simulation | Start key, selected model, expected identity and optional scheduling rate. | Durable run ID, fixed provenance, state and effective rate. | `POST /api/v1/runs/simulation`. |
+| Read simulation state | Run ID or current/most-recent lookup for unscoped Live Stream. | State, effective rate, saved and failed counts and applicable failure context. | `GET /api/v1/runs/simulation/{run_id}` or `GET /api/v1/runs/simulation/current`. |
 | Control simulation | Run ID and action. Required rate for `set_speed`. | Updated state and effective rate. | Published under [Simulation and run recovery](#simulation-and-run-recovery). |
 | Validate or stage CSV | CSV content within agreed limits. | Validation summary, record-numbered reasons, and usable input or staging reference. | Open D3, including whether staging has a route. |
 | Start bulk analysis | Start key, selected model, expected identity and validated input source. | Durable run ID and initial state. | Open D3. |
@@ -435,13 +526,17 @@ FastAPI stores the request and prediction as one logical record. A malicious pre
 
 **Run status data.** A run has an opaque ID, mode, fixed input-source provenance, model ID, immutable revision, provider, bundle identity and lifecycle state. Simulation also reports effective requests per second, saved and failed counts, and applicable failure or readiness reasons. A failed sample distinguishes inference from storage failure. Use stable run-item IDs.
 
-**B4.2 start and status routes.** `POST /api/v1/runs/simulation` requires `operation_key` (8–128 ASCII letters, digits, `_` or `-`), `model_id`, `expected_model_version`, and `expected_source` (`trained` or `mock`). Optional `requests_per_second` defaults to `2.0` and accepts finite JSON numbers from `0.5` through `10.0`, including fractional values. Unknown fields, booleans, strings, malformed keys, and out-of-range rates return `422 INVALID_INPUT`; an unsupported model ID returns `422 UNKNOWN_MODEL`. A new verified run returns `201`; a replay of a committed key returns `200` with the current snapshot of the original run. A key is bound to the simulation-start kind, model identity, provider and normalized initial rate. A key reused for a different operation or input returns `409 OPERATION_KEY_CONFLICT`. A different key cannot start while a simulation is nonterminal (`409 RUN_ALREADY_ACTIVE`).
+**Start.** Send `application/json` to `POST /api/v1/runs/simulation` with `operation_key` (8–128 ASCII letters, digits, `_` or `-`), nonblank `model_id` and `expected_model_version`, and `expected_source` (`trained` or `mock`). Optional `requests_per_second` defaults to `2.0` and accepts finite JSON numbers from `0.5` through `10.0`, including fractional values. Unknown fields, malformed keys, and booleans, strings or out-of-range numbers used as rates return `422 INVALID_INPUT`. A new verified run returns `201`. A replay of a committed key returns `200` with the current snapshot of the original run. A key is bound to the simulation-start kind, model ID, expected revision and provider, and normalized initial rate. An omitted rate and an explicit `2.0` have the same identity. The server binds the current validated pack to the run at admission.
 
-For new work, the service checks the runnable model identity and revalidates the held-out sample pack before admission. Unavailable models return `503 MODEL_UNAVAILABLE`; changed revisions or providers return `409 MODEL_REVISION_MISMATCH`; an unusable pack returns `503 SAMPLE_PACK_UNAVAILABLE`. The admitted ordered pack snapshot and model handle stay fixed for that run. The starting run and its start-operation link are committed together before the lifespan-owned worker is scheduled.
+The starting run and its start-operation link commit together before the worker is scheduled. The admitted ordered pack snapshot and model handle stay fixed for that run. A later pack or model change affects future starts. The worker handoff survives a disconnected caller. Simultaneous starts recheck key and active-run ownership within the admission transaction.
 
-`GET /api/v1/runs/simulation/{run_id}` returns a durable snapshot, including after terminal state. Unknown IDs and IDs belonging to another run mode return `404 RECORD_NOT_FOUND`. It includes `run_id`, `mode`, `model_id`, `model_version`, `source`, `bundle_id`, `input_source` (`sample_pack_id`, `dataset_revision`, `split`, `split_id`), `state`, `effective_requests_per_second`, `sample_count`, `saved_count`, `failed_count`, `inference_failed_count`, `storage_failed_count`, `progress_incomplete`, and nullable safe `failure_reason` (`code`, `message`). `sample_count` is the admitted pack size; outcome counters reflect durable item outcomes. The simulation worker enters `running`, claims each item before inference, processes the fixed pack sequentially, and finishes `completed` when all samples settle. Request/prediction rows, a malicious prediction’s exact alert, its run-item links and the saved counter commit atomically. Normal predictions have no alert. `GET /api/v1/operations/{operation_key}` reports simulation starts as `kind: "simulation_start"` and includes the current linked run snapshot.
+**Reads and reconnect.** `GET /api/v1/runs/simulation/{run_id}` returns the durable snapshot, including after terminal state. Unknown IDs and IDs from another mode return `404 RECORD_NOT_FOUND`. `GET /api/v1/runs/simulation/current` returns the nonterminal simulation if one exists. Otherwise it returns the newest terminal simulation by descending creation time and descending run ID, or JSON `null` when there is no simulation. Readiness exposes only the nonterminal snapshot. All three use the same [snapshot fields](#json-schemas). Pre-B4 rows can have null rate or split provenance and a zero sample count because those values were not recorded at admission.
 
-**Simulation controls.** `PATCH /api/v1/runs/simulation/{run_id}` accepts `{"action":"pause"}`, `{"action":"resume"}`, `{"action":"stop"}`, or a rate change such as `{"action":"set_speed","requests_per_second":1.25}`. Only `set_speed` accepts and requires `requests_per_second`, using the same finite JSON number range of `0.5` through `10.0` as Start, including fractions. Invalid bodies, actions, and extra fields return `422 INVALID_INPUT`. Malformed JSON returns `400 INVALID_JSON`. A committed control returns `200` with the same durable run snapshot as the status route. Unknown and wrong-mode IDs return `404 RECORD_NOT_FOUND`. A state-incompatible or terminal action returns `409 INVALID_RUN_TRANSITION`.
+**Recover a Start.** Keep the original Start body and key until ownership is confirmed. `GET /api/v1/operations/{operation_key}` returns `kind: "simulation_start"`, `state: "committed"`, `retry_eligible: false`, and the current snapshot of the linked run in `result`. An authoritative `404 RECORD_NOT_FOUND` permits resubmitting the same key and inputs. An unreadable lookup returns `500 STORAGE_FAILED`. A replay or recovery read leaves scheduling untouched even after a run completes, stops, fails, or is interrupted. Use current-run lookup to reconnect generally and the operation key to confirm ownership of a specific Start attempt. Keep the B3 prediction recovery envelope and semantics.
+
+**Error precedence.** Apply Host, supplied mutation Origin, JSON decoding when parsed, and body schema in that order. For a valid Start body, read the known key first. A changed kind or bound input returns `409 OPERATION_KEY_CONFLICT`, a known unresolved attempt returns `409 OPERATION_IN_PROGRESS`, and a committed replay returns its original run. Then check an active simulation for a fresh key (`409 RUN_ALREADY_ACTIVE`). For a new admission check supported model ID (`422 UNKNOWN_MODEL`), runnable model (`503 MODEL_UNAVAILABLE`), expected revision and provider (`409 MODEL_REVISION_MISMATCH`), then sample-pack readiness (`503 SAMPLE_PACK_UNAVAILABLE`). Unverified storage access returns `500 STORAGE_FAILED` at the failed step. For a valid control body, the persisted run and its state determine `404 RECORD_NOT_FOUND`, `409 INVALID_RUN_TRANSITION`, or the committed response. API errors, snapshots and operational logs omit sample text, parsed request endpoints, local paths and private exception details. All versioned responses carry `Cache-Control: no-store`.
+
+**Simulation controls.** Send `application/json` to `PATCH /api/v1/runs/simulation/{run_id}` with `{"action":"pause"}`, `{"action":"resume"}`, `{"action":"stop"}`, or a rate change such as `{"action":"set_speed","requests_per_second":1.25}`. Only `set_speed` accepts and requires `requests_per_second`, using the same finite JSON number range of `0.5` through `10.0` as Start, including fractions. Invalid bodies, actions, and extra fields return `422 INVALID_INPUT`. Malformed JSON returns `400 INVALID_JSON`. A committed control returns `200` with the same durable run snapshot as the status route. Unknown and wrong-mode IDs return `404 RECORD_NOT_FOUND`. A state-incompatible or terminal action returns `409 INVALID_RUN_TRANSITION`.
 
 Pause is accepted only from `running`, stop from `running` or `paused`, and resume only from `paused`. The control transaction shares SQLite's write lock with the next-item claim. A winning claim becomes the single in-flight item. A winning pause or stop prevents another claim. With an item in flight, pause and stop report `pausing` and `stopping` until that item records its saved or failed outcome, then settle as `paused` or `stopped`. Without an in-flight item, they can return the settled state immediately. Resume continues the same run at the next unclaimed pack position and preserves committed counts. If a pause settles the final sample, the run remains `paused` until explicit resume completes it. Accepted pause and stop take precedence over exhaustion. Controls wake scheduler waits promptly. After an uncertain or lost control response, read `GET /api/v1/runs/simulation/{run_id}` before issuing another action. Controls have no replay key. The API's Host, supplied mutation-Origin, JSON, schema and safe-error boundary also applies to PATCH, and responses use `Cache-Control: no-store`.
 
@@ -449,11 +544,22 @@ Pause is accepted only from `running`, stop from `running` or `paused`, and resu
 
 - Recover confirmed progress by run ID or the original start key. When an item write loses its acknowledgement, the worker checks the durable outcome by run and sample identity. If settlement remains unconfirmed, scheduling stops and `progress_incomplete` identifies claimed work still awaiting a confirmed outcome. The snapshot retains confirmed counters. Unreadable status returns `500 STORAGE_FAILED`. A fatal worker error records `failed` with a safe reason when storage confirms the transition. While a suspended run remains nonterminal, it blocks new admission and controls return `500 STORAGE_FAILED`.
 - Shutdown halts new scheduling and lets the in-flight sample settle when possible. Startup reconciles all remaining nonterminal runs to `interrupted` before serving. Committed start keys, saved results, and provenance remain available after interruption or failure. Reads and committed start replays leave scheduling idle. Explicit Start with a fresh key creates a new run after the previous run reaches a terminal state.
-- Simulate bundled legitimate and malicious requests from the frozen held-out test set. Record source and split provenance. An unusable sample pack blocks start with a reason. Admit at most one nonterminal simulation.
-- Pause and stop halt new scheduling and settle the in-flight item. Resume continues the same paused run. Speed changes affect future scheduling. Exhaustion completes the run. Terminal runs reject controls. The scheduling rate is distinct from measured throughput. Display pause only freezes presentation.
-- The UI shows ready, starting, running, pausing/paused, stopping/stopped, completed, interrupted and failed. D2 covers state tokens, transition and control-response shapes, and concurrency of controls. D8 covers measured limits.
+- The worker enters `running`, claims each sample durably, then uses shared inference on the ordered fixed pack with at most one item in flight. Reference classes are stored separately. A saved request, its linked alert when the model predicts a malicious class, the run-item outcome and the saved counter commit in one transaction.
+- `sample_count` is the admitted pack size. `failed_count` sums the confirmed `inference_failed_count` and `storage_failed_count`. A confirmed failed item has no saved IDs. Exhaustion can end in `completed` with failures. A stopped or interrupted run can have unscheduled items without incomplete progress. Only a claimed, unsettled outcome makes progress incomplete after failure or interruption.
+- Display pause only freezes Live Stream presentation. Simulation pause sends a server control and stops new dispatch. See the [B4 handoff](PHASE_B4_HANDOFF.md) for the I2 wiring and measured pacing gates.
 
-Logical simulation status example
+Published Start request
+
+```json
+{
+  "operation_key": "simulation_demo_1",
+  "model_id": "logistic_regression",
+  "expected_model_version": "lr-demo-1",
+  "expected_source": "trained"
+}
+```
+
+Published simulation snapshot example
 
 ```json
 {
@@ -464,7 +570,7 @@ Logical simulation status example
   "source": "trained",
   "bundle_id": "bundle-demo-1",
   "input_source": {
-    "sample_pack_id": "sha256:example",
+    "sample_pack_id": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "dataset_revision": "dataset-r1",
     "split": "test",
     "split_id": "example-held-out"
@@ -537,7 +643,7 @@ Logical example of an empty history page
 
 ### Overview, Threat Analysis and readiness
 
-- **Readiness** (`GET /api/v1/readiness`) reports `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence` and `active_simulation` independently using the [B2 readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
+- **Readiness** (`GET /api/v1/readiness`) uses the [component readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
 - **Overview** derives total, normal and malicious prediction counts, malicious share, mean inference time and its contributing count, traffic time bins, attack-category counts and recent alerts from confirmed records. The share denominator is all saved successfully classified predictions in scope. A zero denominator displays N/A. Use the same scope for drill-downs. The independently loaded benchmark snapshot shows matching held-out accuracy and macro F1 for the selected revision and identifies the split.
 - **Threat Analysis** uses the same saved alert population for total alerts, distinct detected categories, time bins, ranked categories, ranked known endpoints, unknown endpoint count and paginated alerts. Bin selection applies the corresponding time scope. Include interval and zone context so drill-downs reproduce the counts. Preserve applicable time, provider and run scope across reads and their drill-downs.
 
@@ -586,14 +692,11 @@ Logical example of readable benchmark evidence with a revision mismatch
 
 ### Required failure outcomes with unpublished codes
 
-Use the application error envelope for new application errors. Recovery, validation and per-item outcomes can also be data in successful reads. Their exact HTTP statuses, stable codes and state encodings are open.
+Use the application error envelope for new application errors. [Errors and readiness](#errors-and-readiness) and [simulation and run recovery](#simulation-and-run-recovery) publish B1–B4 mappings. The remaining failure wire details are listed below.
 
 | Required distinction | Decision |
 | --- | --- |
-| Unreachable upstream, invalid host or unexpected mutation origin versus an application error | D10 |
-| Stale expected revision/provider, conflicting key, active or uncertain attempt, and confirmed uncommitted retry | D1, D10 |
-| Successful inference with failed or unresolved save versus inference failure | D1, D10 |
-| Unusable sample pack, another nonterminal simulation, invalid speed, and control against an incompatible or terminal state | D2, D8, D10 |
+| Dashboard adapter behavior for an unreachable upstream | I2, D10 |
 | Unreadable/malformed CSV, limit violation, missing request column, zero usable rows and per-item failures | D3, D8, D10 |
 | Invalid scope, sort or page, missing request/alert/run, storage or query error and unavailable request evidence | D4–D6, D10 |
 | Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
@@ -631,16 +734,16 @@ The application workstream owns wire contracts before independent frontend and b
 
 | ID | Decision still needed | Gate |
 | --- | --- | --- |
-| D1 | Operation key transport, syntax, retention and input identity comparison. Expected model revision/provider field names and placement. Save receipt and recovery paths, methods, schemas, state tokens, conflict mapping and absent-key retry behavior. | B3 resolves tracked prediction fields, `GET /api/v1/operations/{operation_key}`, receipt/recovery schemas, states (`active`, `uncertain`, `failed_uncommitted`, `interrupted`, `committed`), replay, retry and conflict behavior. Run-start recovery remains for B4/B5. |
-| D2 | Simulation start/read/control paths and methods, current/most-recent lookup, state/action encoding and concurrency of controls. Sample readiness, pack schema, speed precision and default. | B2.5 resolves sample-pack readiness and held-out provenance. B4.2 resolves verified start and durable status. B4.4 resolves run-ID PATCH lifecycle transitions, in-flight settlement, serialization and conflict behavior. B4.5 resolves effective rate changes while running or paused. Current/most-recent lookup and measured laptop limits remain open for later integration. |
+| D1 | Bulk-start key binding and recovery. Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 owns the bulk extension. I2 owns browser retention. |
+| D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
 | D3 | CSV validation/staging workflow, CSV upload media type, and start/status/result paths and methods. Choose staged-input ownership/lifetime, exact validation, progress and result schemas, partial count semantics and access to row results. | Before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
 | D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
-| D6 | Readiness and aggregate routes/methods, schemas, dependency reasons, scope and freshness semantics, bin bounds/zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2.1 resolves `GET /api/v1/readiness`, its component/model readiness shape, and safe reason codes. Overview and Threat Analysis aggregate routes remain open for B6. |
+| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
-| D8 | Confirm CSV headers, encoding, dialect, duplicate/extra-column handling and reference label mapping. Measure request, file and row limits, simulation speed bounds, concurrency and timeouts on the demo laptop. Align proxy and backend limits. | B3 fixes the manual request-text ceiling at 65,536 decoded UTF-8 bytes. CSV/import limits, simulation scheduling limits, laptop measurements and proxy alignment remain before enabling B4/B5. |
+| D8 | CSV format, limits and reference label mapping. Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. See the [laptop evidence and release gate](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Map new failures to HTTP status and stable code. Confirm media-type handling, unknown-field handling, precedence when multiple validations fail, and breaking-change/deprecation policy. | B1.1 resolves Host, mutation-Origin, malformed-JSON, schema/input and generic HTTP mappings. B3 resolves prediction/operation conflicts as `409`, model identity mismatch as `409`, unavailable model as `503`, inference failure as `500 PREDICTION_FAILED`, and unverified storage/operation access as `500 STORAGE_FAILED`; see [Errors and readiness](#errors-and-readiness). Input precedence is Host → supplied mutation Origin → JSON → schema/input. Endpoint-specific media-type cases and broader breaking-change/deprecation policy remain open for affected additions. |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). See [Errors and readiness](#errors-and-readiness). |
 
 #### D2 sample-pack readiness (B2.5)
 
@@ -651,6 +754,8 @@ The application workstream owns wire contracts before independent frontend and b
 The optional `benchmark` member of bundle `manifest.json` is a component reference with exactly `path` and `sha256`. Resolve it inside the configured bundle root and verify its SHA-256 before decoding. Its file is a UTF-8 JSON object with exactly these fields: `benchmark_schema_version` (`1`), `bundle_id`, `dataset_revision`, `feature_schema_version`, `feature_names`, `label_schema_version`, `classes`, `evaluation_split` (`"test"`), `split_id`, and `models`. `feature_names` must equal the validated ordered feature names. `classes` must equal the validated ordered label definitions, including class ID, display label, and source labels. `split_id` must equal the validated bundle `split_ids.test`. `models` must contain exactly `logistic_regression`, `decision_tree`, and `ann`; each value has exactly `model_version` and `source`, where source is `"trained"` and the immutable version matches that ready trained model in the installed bundle. All three models must be ready and trained for the evidence to be current. A mock, missing model, malformed or missing reference/file, failed digest, unsupported schema, or any identity mismatch leaves `benchmark_evidence` unavailable without changing inference or other readiness states. The readiness read reports `EVIDENCE_UNAVAILABLE` with a safe generic reason. B7 owns benchmark responses, independent readable results, the evidence index and downloads.
 
 ## Integration acceptance
+
+Use the [B4 backend handoff](PHASE_B4_HANDOFF.md) for the simulation regression, laptop pacing and dashboard-origin release evidence.
 
 Export sanitized fixture input and training-side results for all three model revisions. Compare feature vectors at the preprocessing boundary and confidence at the API within a documented floating-point tolerance. Require exact class ID, classification and model revision matches. Measure inference timings separately.
 

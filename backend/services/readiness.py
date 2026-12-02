@@ -29,3 +29,9 @@ class ComponentReadiness:
             "status": self.status,
             "reason": self.reason.to_dict() if self.reason is not None else None,
         }
+
+
+STORAGE_UNAVAILABLE = ComponentReadiness(
+    status="unavailable",
+    reason=ReadinessReason(code="STORAGE_UNAVAILABLE", message="Application storage is currently unavailable."),
+)

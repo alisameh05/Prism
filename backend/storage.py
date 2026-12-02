@@ -329,21 +329,22 @@ CREATE INDEX IF NOT EXISTS run_items_run_record_idx ON run_items(run_id, record_
 """
 
 
-def _open_connection(path: Path) -> sqlite3.Connection:
+def _open_connection(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     try:
-        connection = sqlite3.connect(path, timeout=5.0, factory=ManagedConnection)
-        _enable_and_verify_pragmas(connection)
+        database = f"{path.absolute().as_uri()}?mode=ro" if read_only else path
+        connection = sqlite3.connect(database, uri=read_only, timeout=5.0, factory=ManagedConnection)
+        _enable_and_verify_pragmas(connection, read_only=read_only)
         return connection
     except sqlite3.Error as exc:
         raise StorageError("Database connection failed.") from exc
 
 
-def _enable_and_verify_pragmas(connection: sqlite3.Connection) -> None:
+def _enable_and_verify_pragmas(connection: sqlite3.Connection, *, read_only: bool = False) -> None:
     connection.execute("PRAGMA foreign_keys = ON")
     if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
         connection.close()
         raise StorageError("Database foreign-key enforcement is unavailable.")
-    mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+    mode = connection.execute("PRAGMA journal_mode" if read_only else "PRAGMA journal_mode = WAL").fetchone()[0]
     if str(mode).lower() != "wal":
         connection.close()
         raise StorageError("Database write-ahead logging is unavailable.")
@@ -893,6 +894,27 @@ def get_simulation_snapshot(path: Path, run_id: str, *, show_pending: bool = Fal
             return _simulation_snapshot(connection, run_id, show_pending=show_pending)
     except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Simulation status lookup failed.") from exc
+
+
+def get_current_simulation_snapshot(
+    path: Path, *, active_only: bool, suspended_run_id: str | None
+) -> dict[str, object] | None:
+    """Read the active simulation, or optionally the newest terminal one."""
+    try:
+        with _open_connection(path, read_only=True) as connection:
+            connection.execute("BEGIN")
+            query = "SELECT run_id FROM runs WHERE mode = 'simulation'"
+            if active_only:
+                query += f" AND {_NONTERMINAL_RUN}"
+            else:
+                query += f" ORDER BY {_NONTERMINAL_RUN} DESC, created_at DESC, run_id DESC"
+            row = connection.execute(f"{query} LIMIT 1", TERMINAL_RUN_STATES).fetchone()
+            if row is None:
+                return None
+            run_id = row[0]
+            return _simulation_snapshot(connection, run_id, show_pending=run_id == suspended_run_id)
+    except (sqlite3.Error, ValueError, TypeError) as exc:
+        raise StorageError("Current simulation status lookup failed.") from exc
 
 
 def admit_simulation(
