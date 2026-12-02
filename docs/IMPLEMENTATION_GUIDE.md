@@ -334,6 +334,7 @@ Track B can start immediately after Phase 0 using deterministic development mock
   4. Implement `GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` resolving by opaque ID independently of active table filters or current model selection ([TR-STORE-03](TRD.md#analysis-and-persistence)).
   5. Implement `GET /api/v1/overview` and `GET /api/v1/threats/summary` + `GET /api/v1/alerts` using shared time-range, provider (`trained` default when mixed), and run filter helpers so every summary count, time bin, category bar, and endpoint row matches its drill-down table count.
 - **Verification gate:** Verify timestamp tie-breaking, late commit visibility on Live Stream cursor, `Endpoint unknown` filtering in Threat Analysis, and Alert-to-Request lookup when Traffic filters exclude the request.
+- **Backend handoff:** [B6 acceptance and I2 interaction examples](PHASE_B6_HANDOFF.md).
 
 ### Phase B7: Benchmark Evidence API & Confined Local File Downloads
 

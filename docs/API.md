@@ -19,6 +19,12 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
 | `GET /api/v1/overview` | Optional time bounds, provider, run ID, snapshot cutoff and selected benchmark model. | `200`, [Overview with per-section availability](#read-overview). | Up to five recent alerts. |
+| `POST /api/v1/requests/query` | JSON body with optional search, filters, sort, page and cutoff. | `200`, [Request History page](#search-request-history). | Default 25, cap 100. |
+| `GET /api/v1/traffic/live` | Optional simulation ID for bootstrap. Catch-up requires a run ID and commit cursor. | `200`, [Live Stream batch or waiting count](#read-live-stream). | Default 50, cap 100. |
+| `GET /api/v1/alerts` | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | `200`, [saved alert page](#list-saved-alerts). | Default 25, cap 100. |
+| `GET /api/v1/requests/{request_id}` | Opaque request ID. | `200`, [Request Detail](#read-saved-request-and-alert-details). | One record. |
+| `GET /api/v1/alerts/{alert_id}` | Opaque alert ID. | `200`, [Alert Detail](#read-saved-request-and-alert-details). | One record. |
+| `GET /api/v1/threats/summary` | Saved alert filters and cutoff. | `200`, [Threat Analysis totals, bins, distributions and drill-down filters](#read-threat-summary). | One aggregate snapshot. |
 | `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
 | `GET /api/v1/operations/{operation_key}` | Original tracked operation key. | `200` recovery envelope. | One operation. Bulk recovery includes the first 50 items. |
 | `POST /api/v1/runs/simulation` | JSON start body with operation key, model identity and optional rate. | `201` new run, `200` replay. | One durable run. |
@@ -685,18 +691,162 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         }
       }
     },
-    "SavedAlertsPage": {
+    "SavedReadId": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])" },
+    "SavedReadTimestampInput": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]{1,3})?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])(?![\\s\\S])"
+    },
+    "SavedCommitSequence": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "SavedReadPage": { "type": "integer", "minimum": 1, "maximum": 9223372036854775808, "default": 1 },
+    "SavedReadPageSize": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
+    "SavedReadProvider": { "enum": ["trained", "mock", "all"] },
+    "SavedReadCategory": { "type": "string", "pattern": "\\S" },
+    "RequestHistoryQuery": {
       "type": "object",
-      "required": ["rows", "matching_count", "page", "page_size", "total_pages", "scope", "as_of_commit_seq"],
+      "additionalProperties": false,
+      "description": "The server also checks the UTF-8 byte size, JSON integer syntax, timestamp ordering, SQLite page offset and cutoff.",
+      "properties": {
+        "search": { "type": ["string", "null"], "maxLength": 1024, "description": "At most 1,024 decoded UTF-8 bytes before trimming." },
+        "from_ts": { "anyOf": [{ "$ref": "#/$defs/SavedReadTimestampInput" }, { "type": "null" }] },
+        "to_ts": { "anyOf": [{ "$ref": "#/$defs/SavedReadTimestampInput" }, { "type": "null" }] },
+        "mode": { "enum": ["manual", "simulation", "bulk", null] },
+        "model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
+        "verdict": { "enum": ["normal", "malicious", null] },
+        "category": { "anyOf": [{ "$ref": "#/$defs/SavedReadCategory" }, { "type": "null" }] },
+        "provider": { "anyOf": [{ "$ref": "#/$defs/SavedReadProvider" }, { "type": "null" }] },
+        "run_id": { "anyOf": [{ "$ref": "#/$defs/SavedReadId" }, { "type": "null" }] },
+        "sort_by": { "enum": ["timestamp", "confidence", "inference_time_ms"], "default": "timestamp" },
+        "sort_order": { "enum": ["asc", "desc"], "default": "desc" },
+        "page": { "$ref": "#/$defs/SavedReadPage" },
+        "page_size": { "$ref": "#/$defs/SavedReadPageSize" },
+        "as_of_commit_seq": { "anyOf": [{ "$ref": "#/$defs/SavedCommitSequence" }, { "type": "null" }] }
+      }
+    },
+    "SavedScopeQuery": {
+      "type": "object",
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedReadTimestampInput" },
+        "to_ts": { "$ref": "#/$defs/SavedReadTimestampInput" },
+        "provider": { "$ref": "#/$defs/SavedReadProvider" },
+        "run_id": { "$ref": "#/$defs/SavedReadId" },
+        "as_of_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" }
+      }
+    },
+    "AlertScopeQuery": {
+      "$ref": "#/$defs/SavedScopeQuery",
+      "properties": {
+        "category": { "$ref": "#/$defs/SavedReadCategory" },
+        "endpoint": { "$ref": "#/$defs/SavedReadId" },
+        "include_unknown_endpoint": { "enum": ["true", "false"] }
+      },
+      "if": { "required": ["endpoint"], "properties": { "endpoint": { "const": "unknown" } } },
+      "then": { "properties": { "include_unknown_endpoint": { "const": "true" } } }
+    },
+    "SavedAlertsQuery": {
+      "$ref": "#/$defs/AlertScopeQuery",
+      "properties": {
+        "page": { "$ref": "#/$defs/SavedReadPage" },
+        "page_size": { "$ref": "#/$defs/SavedReadPageSize" }
+      },
+      "unevaluatedProperties": false
+    },
+    "ThreatSummaryQuery": { "$ref": "#/$defs/AlertScopeQuery", "unevaluatedProperties": false },
+    "OverviewQuery": {
+      "$ref": "#/$defs/SavedScopeQuery",
+      "properties": { "selected_model_id": { "$ref": "#/$defs/ModelId" } },
+      "unevaluatedProperties": false
+    },
+    "SavedRequestDetailPath": {
+      "type": "object",
+      "required": ["request_id"],
+      "additionalProperties": false,
+      "properties": { "request_id": { "$ref": "#/$defs/SavedReadId" } }
+    },
+    "SavedAlertDetailPath": {
+      "type": "object",
+      "required": ["alert_id"],
+      "additionalProperties": false,
+      "properties": { "alert_id": { "$ref": "#/$defs/SavedReadId" } }
+    },
+    "LiveStreamQuery": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedAlertRow" } },
+        "run_id": { "$ref": "#/$defs/SavedReadId" },
+        "after_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+        "count_only": { "enum": ["true", "false"], "default": "false" }
+      },
+      "dependentRequired": { "after_commit_seq": ["run_id"] },
+      "if": { "required": ["count_only"], "properties": { "count_only": { "const": "true" } } },
+      "then": { "required": ["after_commit_seq"] }
+    },
+    "SimulationReadState": {
+      "enum": ["starting", "running", "pausing", "paused", "stopping", "stopped", "completed", "interrupted", "failed"]
+    },
+    "LiveStreamRow": {
+      "$ref": "#/$defs/SavedRequestFields",
+      "required": ["commit_seq"],
+      "properties": {
+        "commit_seq": { "$ref": "#/$defs/SavedCommitSequence", "minimum": 1 },
+        "mode": { "const": "simulation" },
+        "run_id": { "$ref": "#/$defs/SavedReadId" }
+      },
+      "unevaluatedProperties": false
+    },
+    "LiveStreamResponse": {
+      "type": "object",
+      "required": ["run_id", "state", "model_id", "model_version", "source", "bundle_id", "rows", "next_commit_seq", "waiting_count", "has_more"],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "anyOf": [{ "$ref": "#/$defs/SavedReadId" }, { "type": "null" }] },
+        "state": { "anyOf": [{ "$ref": "#/$defs/SimulationReadState" }, { "type": "null" }] },
+        "model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
+        "model_version": { "type": ["string", "null"] },
+        "source": { "anyOf": [{ "$ref": "#/$defs/Provider" }, { "type": "null" }] },
+        "bundle_id": { "type": ["string", "null"] },
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/LiveStreamRow" } },
+        "next_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" },
+        "waiting_count": { "type": "integer", "minimum": 0 },
+        "has_more": { "type": "boolean" }
+      },
+      "if": { "properties": { "run_id": { "type": "null" } } },
+      "then": { "properties": {
+        "state": { "type": "null" }, "model_id": { "type": "null" }, "model_version": { "type": "null" },
+        "source": { "type": "null" }, "bundle_id": { "type": "null" }, "rows": { "maxItems": 0 },
+        "next_commit_seq": { "const": 0 }, "waiting_count": { "const": 0 }, "has_more": { "const": false }
+      } },
+      "else": { "properties": {
+        "state": { "$ref": "#/$defs/SimulationReadState" }, "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" }, "source": { "$ref": "#/$defs/Provider" }, "bundle_id": { "type": "string" }
+      } }
+    },
+    "RequestHistoryPage": {
+      "$ref": "#/$defs/SavedTablePageFields",
+      "required": ["rows"],
+      "properties": {
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedRequestSummary" } }
+      },
+      "unevaluatedProperties": false
+    },
+    "SavedAlertsPage": {
+      "$ref": "#/$defs/SavedTablePageFields",
+      "required": ["rows"],
+      "properties": {
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedAlertRow" } }
+      },
+      "unevaluatedProperties": false
+    },
+    "SavedTablePageFields": {
+      "type": "object",
+      "required": ["matching_count", "page", "page_size", "total_pages", "scope", "as_of_commit_seq"],
+      "properties": {
         "matching_count": { "type": "integer", "minimum": 0 },
-        "page": { "type": "integer", "minimum": 1 },
-        "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
+        "page": { "$ref": "#/$defs/SavedReadPage" },
+        "page_size": { "$ref": "#/$defs/SavedReadPageSize" },
         "total_pages": { "type": "integer", "minimum": 0 },
         "scope": { "$ref": "#/$defs/SavedRecordScope" },
-        "as_of_commit_seq": { "type": "integer", "minimum": 0 }
+        "as_of_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" }
       }
     },
     "SavedRecordScope": {
@@ -733,8 +883,11 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       }
     },
     "SavedRequestSummary": {
+      "$ref": "#/$defs/SavedRequestFields",
+      "unevaluatedProperties": false
+    },
+    "SavedRequestFields": {
       "type": "object",
-      "additionalProperties": false,
       "required": [
         "request_id", "analyzed_at", "method", "endpoint", "mode", "model_id", "model_name", "model_version",
         "source", "verdict", "class_id", "class_label", "confidence", "inference_time_ms", "run_id"
@@ -817,7 +970,14 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "evidence_readiness": { "anyOf": [{ "$ref": "#/$defs/ComponentReadiness" }, { "type": "null" }] }
           }
         }
-      }
+      },
+      "if": { "properties": { "scope": { "type": "null" } } },
+      "then": { "properties": {
+        "as_of_commit_seq": { "type": "null" },
+        "activity": { "properties": { "status": { "const": "unavailable" } } },
+        "recent_alerts": { "properties": { "status": { "const": "unavailable" } } }
+      } },
+      "else": { "properties": { "as_of_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" } } }
     },
     "OverviewSection": {
       "type": "object",
@@ -833,16 +993,13 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "else": { "properties": { "reason": { "$ref": "#/$defs/ReadinessReason" }, "data": { "type": "null" } } }
     },
     "OverviewScopeFilter": {
-      "type": "object",
+      "$ref": "#/$defs/SavedScopeQuery",
       "required": ["provider", "as_of_commit_seq"],
-      "additionalProperties": false,
       "properties": {
         "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
-        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
-        "provider": { "enum": ["trained", "mock", "all"] },
-        "run_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-        "as_of_commit_seq": { "type": "integer", "minimum": 0 }
-      }
+        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }
+      },
+      "unevaluatedProperties": false
     },
     "OverviewRecentAlerts": {
       "type": "object",
@@ -989,19 +1146,13 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       }
     },
     "AlertDrillDown": {
-      "type": "object",
+      "$ref": "#/$defs/AlertScopeQuery",
       "required": ["provider", "as_of_commit_seq"],
-      "additionalProperties": false,
       "properties": {
         "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
-        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
-        "provider": { "enum": ["trained", "mock", "all"] },
-        "run_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-        "as_of_commit_seq": { "type": "integer", "minimum": 0 },
-        "category": { "type": "string", "minLength": 1 },
-        "endpoint": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-        "include_unknown_endpoint": { "enum": ["true", "false"] }
-      }
+        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }
+      },
+      "unevaluatedProperties": false
     },
     "SavedAlertScopeBound": {
       "description": "A normalized UTC query bound with exactly three fractional digits, or null.",
@@ -1011,6 +1162,25 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "type": "string",
       "description": "Normalized UTC with three fractional digits, or six when a saved timestamp includes submillisecond precision. The server validates leap-second instants.",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)\\.[0-9]{3}((?!000Z)[0-9]{3})?Z(?![\\s\\S])"
+    },
+    "B6ApiError": {
+      "type": "object",
+      "required": ["error"],
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "code": { "enum": [
+              "INVALID_HOST", "ORIGIN_FORBIDDEN", "UNSUPPORTED_MEDIA_TYPE", "INVALID_JSON", "INVALID_INPUT",
+              "RECORD_NOT_FOUND", "UNKNOWN_MODEL", "STORAGE_FAILED", "INTERNAL_ERROR", "METHOD_NOT_ALLOWED", "HTTP_ERROR"
+            ] },
+            "message": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
     },
     "ApiError": {
       "type": "object",
@@ -1086,9 +1256,11 @@ The table lists published backend capabilities and the wire details still owned 
 | Read bulk status and results | Run ID and optional page selection. | Validation, progress, observed counts and a page of item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). |
 | Search Request History | Optional search, filters, sort, page and commit cutoff. | Saved request summaries and matching count. | [`POST /api/v1/requests/query`](#search-request-history). |
 | Read Live Stream | Optional run ID for bootstrap, or explicit run ID and cursor for catch-up and waiting count. | Saved simulation results and run context. | [`GET /api/v1/traffic/live`](#read-live-stream). |
-| [Read a saved request or alert](#read-saved-request-and-alert-details) | Opaque request or alert ID. | Detail and exact record linkage. | `GET /api/v1/requests/{request_id}` or `GET /api/v1/alerts/{alert_id}`. |
+| [Read Request Detail](#read-saved-request-and-alert-details) | Opaque request ID. | Captured prediction, saved request evidence and linked alert ID. | `GET /api/v1/requests/{request_id}`. |
+| [Read Alert Detail](#read-saved-request-and-alert-details) | Opaque alert ID. | Saved alert and exact related request ID and summary. | `GET /api/v1/alerts/{alert_id}`. |
+| List saved alerts | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | Matching count and paginated alert rows. | [`GET /api/v1/alerts`](#list-saved-alerts). |
 | Read Overview activity | Time, provider, run and cutoff scope, plus optional benchmark model. | Scoped saved activity and recent alerts, component readiness and benchmark availability. | [`GET /api/v1/overview`](#read-overview). |
-| Read Threat Analysis | Time, predicted category, endpoint including unknown, applicable provider/run scope and alert page. | Scoped totals, bins, distributions and paginated alerts. | Open D4–D6. |
+| Read Threat Analysis | Optional saved alert filters and snapshot cutoff. | Scoped totals, bins, distributions and alert drill-down filters. | [`GET /api/v1/threats/summary`](#read-threat-summary). |
 | Read benchmark, experiments or a file | Installed evidence and any selected model or indexed entry. | Benchmark and experiment metadata, readiness and indexed local files. | Open D7. |
 
 ### Tracked submissions and save receipts
@@ -1795,17 +1967,54 @@ Unreadable snapshot response, `500`
 | Saved alerts | Filter by time, predicted category and endpoint, including unknown, with applicable provider and run scope. Page newest-first results. |
 | Detail lookup | Resolve by opaque ID independently of current filters and model selection. Distinguish absent records, unavailable evidence and failed reads. |
 
-The backend owns scope, filtering, sorting and pagination. Continue a list within its active scope and restart at the first page when filters change. D4 and D5 cover safe search transport, pagination, consistency during inserts and invalid or stale page behavior.
+The backend owns scope, filtering, sorting and pagination. Keep the returned effective provider, cutoff, filters and ordering for later pages. To refresh or change filters, request page 1 with the cutoff omitted. A supplied cutoff can be any nonnegative sequence at or below the current database-wide request high-water mark, including zero or a gap. A future cutoff is invalid. A pinned read excludes later inserts. Each aggregate read generates its own `read_at` independently of the cutoff. `analyzed_at` is the saved event time and can precede the event time of an earlier commit.
+
+#### B6 wire schemas and examples
+
+Schema names refer to `#/$defs` in the [Draft 2020-12 JSON schemas](#json-schemas). Query schemas describe decoded parameter values. On the wire, send each listed query parameter at most once, encode integers as unsigned ASCII decimal digits, and omit optional parameters you are leaving unset. Path schemas describe the decoded ID parameter. The field tables and route rules below specify transport and runtime checks such as byte limits, combined offsets, timestamp ordering and stored ID lookups.
+
+| Operation | Request schema | `200` response schema | Checked example cases |
+| --- | --- | --- | --- |
+| [Request History](#search-request-history) | `RequestHistoryQuery` body | `RequestHistoryPage` | `history-empty`, `history-first-page`, `history-pinned-page`, `history-refresh` |
+| [Live Stream](#read-live-stream) | `LiveStreamQuery` query | `LiveStreamResponse` | `live-empty`, `live-bootstrap`, `live-paused`, `live-catch-up` |
+| [Saved alerts](#list-saved-alerts) | `SavedAlertsQuery` query | `SavedAlertsPage` | `alerts-empty`, `alerts-unknown` |
+| [Request Detail](#read-saved-request-and-alert-details) | `SavedRequestDetailPath` path | `SavedRequestDetail` | `request-detail-simulation`, `request-evidence-unavailable`, `request-missing` |
+| [Alert Detail](#read-saved-request-and-alert-details) | `SavedAlertDetailPath` path | `SavedAlertDetail` | `alert-detail-simulation`, `alert-evidence-unavailable`, `alert-missing` |
+| [Threat Analysis](#read-threat-summary) | `ThreatSummaryQuery` query | `ThreatSummary` | `threats-empty`, `threats-drill-down` |
+| [Overview](#read-overview) | `OverviewQuery` query | `OverviewResponse` | `overview-partial` |
+
+The [checked example file](examples/b6-api.json) gives the method, relative path, decoded request values, HTTP status and complete JSON response. The backend handoff explains the fixture IDs and links the [I2 interaction examples](PHASE_B6_HANDOFF.md#i2-integration-examples). Error cases use the `B6ApiError` schema.
+
+#### B6 validation and safe errors
+
+Every B6 route checks Host first. For Request History, the supplied Origin check follows Host. A missing Origin is accepted and a supplied Origin must match the configured dashboard origin exactly. The seven operations include six GET routes, which do not apply the mutation Origin guard. All versioned successes and failures return `Cache-Control: no-store`. JSON responses use `application/json`.
+
+| When the check fails | Outcome |
+| --- | --- |
+| Host is missing, repeated or outside the configured loopback listener | `400 INVALID_HOST` |
+| Request History has a repeated or disallowed Origin | `403 ORIGIN_FORBIDDEN` |
+| Request History lacks exactly one `Content-Type` with media type `application/json` | `415 UNSUPPORTED_MEDIA_TYPE` |
+| Request History supplies URL query fields | `422 INVALID_INPUT`, before body decoding |
+| Request History has malformed UTF-8 or JSON, including non-JSON numeric constants | `400 INVALID_JSON` |
+| Duplicate body fields, unknown or invalid parameters, invalid sort, bounds, page, cutoff or cursor | `422 INVALID_INPUT` |
+| Overview supplies an unsupported `selected_model_id` | `422 UNKNOWN_MODEL`, after query shape and duplicate checks and before saved scope resolution |
+| Required run, endpoint representative, request or alert lookup misses | `404 RECORD_NOT_FOUND` |
+| Required storage read fails | `500 STORAGE_FAILED`. Overview reports a saved-section failure within its `200` response. |
+| Unexpected unhandled failure | `500 INTERNAL_ERROR` |
+
+A valid saved table request resolves the cutoff before run and endpoint representative lookups. Scope validation uses an inclusive `from_ts` and exclusive `to_ts`, with the start strictly before the end when both are present. Use an RFC 3339 timestamp with explicit offset and zero to three fractional digits. The server checks the date, offset conversion and recognized leap-second instants. Returned bounds use UTC with three digits. Saved analyzed times use three digits, or six when needed for captured submillisecond precision.
+
+The safe error envelope contains only `error.code` and `error.message`. Errors and backend diagnostics omit supplied request text, search terms, endpoint text and private exception details. The supported backend launcher disables access logs to keep raw URLs out of diagnostics.
 
 [TR-STORE-01–03](TRD.md#analysis-and-persistence) · [Traffic and history](EXPERIENCE.md#live-traffic--request-history) · [Threat Analysis](EXPERIENCE.md#threat-analysis)
 
 #### Search Request History
 
-Send a UTF-8 JSON object to `POST /api/v1/requests/query` with `Content-Type: application/json`. All fields are optional and filters combine with AND. Send `search` in the JSON body. Search checks a literal substring of the saved request text or parsed endpoint, folds ASCII case and compares other characters exactly. The decoded value may use up to 1,024 UTF-8 bytes before trimming whitespace. Blank values match as an omitted search.
+Send a UTF-8 JSON object to `POST /api/v1/requests/query` with `Content-Type: application/json`. All fields are optional and filters combine with AND. JSON null is accepted for search, filters and cutoff, with the same meaning as omission. Sort and pagination fields require their declared values when supplied. Send `search` in the JSON body. Search checks a literal substring of the saved request text or parsed endpoint, folds ASCII case and compares other characters exactly. The decoded value may use up to 1,024 UTF-8 bytes before trimming whitespace. Blank values match as an omitted search.
 
 Filter by `mode` (`manual`, `simulation`, `bulk`), `model_id` (`logistic_regression`, `decision_tree`, `ann`), `verdict` (`normal`, `malicious`), or `category` (the exact saved malicious class ID). `from_ts` is inclusive and `to_ts` is exclusive. Each supplied bound uses an explicit offset and zero to three fractional digits, and the server normalizes bounds to UTC. If both are present, the start must precede the end. `provider` accepts `trained`, `mock`, and `all`. With `run_id` and an omitted provider, use the saved run's provider. Without a run or provider, use `mock` for a mock-only population at the cutoff and `trained` otherwise. The provider default is determined before applying filters.
 
-Sort by `timestamp` (default), `confidence`, or `inference_time_ms`. `sort_order` accepts `asc` or `desc` (default). Ties use descending request commit sequence in both directions. `page` starts at 1. `page_size` defaults to 25 and accepts up to 100. Supply the previous `as_of_commit_seq` with the same filters and sort for subsequent pages. Omit it for a fresh read at the database-wide high-water sequence. The cutoff, count and rows are read from one SQLite snapshot.
+Sort by `timestamp` (default), `confidence`, or `inference_time_ms`. `sort_order` accepts `asc` or `desc` (default). Ties use descending request commit sequence in both directions. `page` defaults to 1. `page_size` defaults to 25 and accepts up to 100. `page`, `page_size` and a non-null `as_of_commit_seq` use JSON integer syntax such as `1`. The cutoff, count and rows are read from one SQLite snapshot.
 
 Each row has `request_id`, `analyzed_at`, `method`, `endpoint`, `mode`, `model_id`, `model_name`, `model_version`, `source`, `verdict`, `class_id`, `class_label`, `confidence`, `inference_time_ms` and `run_id`. The timestamp is UTC. The method is `UNKNOWN` when unavailable. The endpoint, captured class label and run ID are nullable. Model name, revision, provider and class values come from the saved prediction. Older predictions saved before model name capture use the canonical name for the stored model ID. Request Detail provides full request text and any reference label.
 
@@ -1823,7 +2032,7 @@ An empty database returns the following for `{}`. A page past the end has empty 
 }
 ```
 
-Unsupported media returns `415 UNSUPPORTED_MEDIA_TYPE`. Malformed JSON returns `400 INVALID_JSON`. Invalid input, duplicate fields, URL parameters, invalid cutoffs, and offsets above SQLite's signed 64-bit maximum return `422 INVALID_INPUT`. An unknown run returns `404 RECORD_NOT_FOUND`. A known run with no matches returns an empty page. A required storage read failure returns `500 STORAGE_FAILED`. Versioned responses use `Cache-Control: no-store` and the v1 Host and supplied-Origin checks apply.
+An unknown run returns `404 RECORD_NOT_FOUND`. A known run with no matches returns an empty page. The offset `(page - 1) * page_size` must fit a signed 64-bit SQLite integer. See [B6 validation and safe errors](#b6-validation-and-safe-errors).
 
 #### Read Live Stream
 
@@ -1835,7 +2044,7 @@ Unsupported media returns `415 UNSUPPORTED_MEDIA_TYPE`. Malformed JSON returns `
 | Catch up | Supply `run_id` and `after_commit_seq`. | Return up to `limit` rows strictly after the cursor in ascending commit order. `next_commit_seq` is the last delivered sequence, or the supplied cursor when the batch is empty. `waiting_count` counts all matching rows after the supplied cursor. `has_more` indicates that some rows remain after the batch. |
 | Count while display is paused | Supply `run_id`, `after_commit_seq`, and `count_only=true`. | `rows` is empty and `next_commit_seq` stays at the supplied cursor. `waiting_count` counts all matching rows after the cursor and `has_more` is true when that count is positive. |
 
-An unscoped bootstrap uses the [current-or-most-recent simulation selection](#simulation-and-run-recovery). Explicit simulation IDs remain readable through terminal states, including `interrupted`. The response includes `run_id`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `rows`, `next_commit_seq`, `waiting_count`, and `has_more`. When no simulation exists, the six run fields are null, the batch is empty, and the cursor is `0`. A selected simulation awaiting its first save has populated run fields with the same empty batch and cursor. Each row uses the [Request History summary](#search-request-history) with the addition of `commit_seq`.
+An unscoped bootstrap uses the [current-or-most-recent simulation selection](#simulation-and-run-recovery). Explicit simulation IDs remain readable through terminal states, including `interrupted`. The response includes `run_id`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `rows`, `next_commit_seq`, `waiting_count`, and `has_more`. When no simulation exists, the six run fields are null, the batch is empty, and the cursor is `0`. A selected simulation awaiting its first save has populated run fields with the same empty batch and cursor. Each row uses the [Request History summary](#search-request-history) with the addition of its positive, database-wide `commit_seq`. Other modes and runs can leave gaps in a simulation's commit sequence.
 
 `after_commit_seq` is an unsigned decimal integer from `0` through `9223372036854775807`. Use `0` to read from the start of the selected run. A positive cursor must identify a still-saved row in that run. Keep a separate cursor for each run, and use the returned `next_commit_seq` for the next catch-up batch. Run selection, cursor validation, rows and counts use one SQLite read snapshot. Polling leaves simulation dispatch and run state untouched.
 
@@ -1861,7 +2070,7 @@ An absent run or representative alert returns `404 RECORD_NOT_FOUND`. A represen
 
 #### Read saved request and alert details
 
-`GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` read one committed record by its exact ID. IDs use one or more ASCII letters, digits, `_`, or `-`. Each read uses one SQLite snapshot and has no list scope or model selection parameters. The reads use the captured prediction and alert metadata and work when inference is unavailable.
+`GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` read one committed record by its exact ID. IDs use one or more ASCII letters, digits, `_`, or `-`. Each read uses one SQLite snapshot and ignores query parameters, including any list scope or model selection. The reads use the captured prediction and alert metadata and work when inference is unavailable.
 
 Request Detail follows `#/$defs/SavedRequestDetail`. Its `summary` has the [Request History row fields](#search-request-history). `request_text` preserves all original characters and line breaks. When the text is unavailable, `request_text_availability` is `unavailable` and `request_text` is null. The optional stored `reference_label` is separate from `summary.verdict` and the predicted class. `alert_id` contains the saved link when present. A normal prediction has a null `alert_id`.
 
@@ -1937,7 +2146,6 @@ Use the application error envelope for new application errors. [Errors and readi
 | Required distinction | Decision |
 | --- | --- |
 | Dashboard adapter behavior for an unreachable upstream | I2, D10 |
-| Invalid scope, sort or page, missing request/alert/run, storage or query error and unavailable request evidence | D4–D6, D10 |
 | Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
 
 ## Model bundle v1
@@ -1976,13 +2184,17 @@ The application workstream owns wire contracts before independent frontend and b
 | D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 backend closed with [bulk Start binding, replay and `bulk_start` recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
 | D3 | Bulk interruption recovery and labeled-subset evaluation. | B5 backend closed. See [validation and class-map compatibility](#validate-and-stage-csv), [stage ownership and run status](#start-and-read-a-staged-bulk-run), [restart recovery](#recover-a-bulk-start), and [item outcomes, observations and labeled-subset evaluation](#bulk-run-results). |
-| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | [Request History](#search-request-history), [Live Stream](#read-live-stream), [saved alerts](#list-saved-alerts), and [saved request and alert details](#read-saved-request-and-alert-details) publish their routes and wire fields. |
-| D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. [Request History](#search-request-history) and [saved alerts](#list-saved-alerts) publish pinned paging. [Live Stream](#read-live-stream) publishes commit-ordered catch-up. Verify the contracts during integration. |
-| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 publishes [Threat Analysis and the UTC bin rule](#read-threat-summary) and [Overview](#read-overview). Manual sample distribution remains open. |
+| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | B6 backend complete with [schemas and checked examples](#b6-wire-schemas-and-examples) for all seven saved-record and aggregate operations. History search uses a JSON body. Alert endpoint filters use an opaque representative ID or `unknown`. [Time bounds and validation](#b6-validation-and-safe-errors) apply across the scoped reads. |
+| D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. B6 publishes pinned [Request History](#search-request-history) and [saved alert](#list-saved-alerts) pages, default 25 and cap 100, and [run-bound Live Stream catch-up](#read-live-stream), default 50 and cap 100. I2 verifies browser paging, refresh and display pause. |
+| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 backend publishes [Threat Analysis](#read-threat-summary) and [Overview](#read-overview) with pinned drill-downs, independent section availability, UTC bins, fresh read timestamps and the five-alert limit. [Manual example delivery](#d6-manual-example-delivery) remains a separate open decision. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). See [Errors and readiness](#errors-and-readiness). |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). B6 publishes [media type, guard precedence, safe error mapping and partial reads](#b6-validation-and-safe-errors). Dashboard transport failure behavior and the breaking-change/deprecation policy remain open. |
+
+#### D6 manual example delivery
+
+Manual Analysis example distribution remains open. Decide how the dashboard receives example request text and provenance before wiring that control. The checked B6 examples demonstrate API requests and responses for integrators.
 
 #### D2 sample-pack readiness (B2.5)
 
@@ -1996,6 +2208,7 @@ The optional `benchmark` member of bundle `manifest.json` is a component referen
 
 Use the [B4 backend handoff](PHASE_B4_HANDOFF.md) for the simulation regression, laptop pacing and dashboard-origin release evidence.
 Use the [B5 backend handoff](PHASE_B5_HANDOFF.md) for bulk acceptance, dashboard upload and demo-laptop limit checks.
+Use the [B6 backend handoff](PHASE_B6_HANDOFF.md) for the combined saved-record acceptance, reproducible verification and I2 interaction examples.
 
 Export sanitized fixture input and training-side results for all three model revisions. Compare feature vectors at the preprocessing boundary and confidence at the API within a documented floating-point tolerance. Require exact class ID, classification and model revision matches. Measure inference timings separately.
 
