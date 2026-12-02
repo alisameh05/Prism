@@ -137,9 +137,13 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Simulation control request | `#/$defs/SimulationControlRequest` |
 | Start, run-ID read and control response | `#/$defs/SimulationSnapshot` |
 | Current simulation response | `#/$defs/CurrentSimulation` |
+| Raw CSV validation request body | `#/$defs/BulkRawCsvUpload` |
+| Multipart validation parts | `#/$defs/BulkMultipartUpload` |
 | CSV validation response | `#/$defs/BulkValidation` |
 | Bulk Start request | `#/$defs/BulkStartRequest` |
 | Bulk Start and run-ID read response | `#/$defs/BulkRunSnapshot` |
+| Bulk Start operation recovery response | `#/$defs/BulkOperationRecovery` |
+| Bulk application error | `#/$defs/BulkApiError` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -148,6 +152,13 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
   "$defs": {
     "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
     "Provider": { "enum": ["trained", "mock"] },
+    "BulkRawCsvUpload": { "type": "string", "contentMediaType": "text/csv" },
+    "BulkMultipartUpload": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": { "file": { "$ref": "#/$defs/BulkRawCsvUpload" } }
+    },
     "BulkValidation": {
       "allOf": [
         { "$ref": "#/$defs/BulkValidationSummary" },
@@ -303,10 +314,17 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       }
     },
     "Prediction": {
+      "$ref": "#/$defs/PredictionFields",
+      "required": ["save_receipt"],
+      "properties": {
+        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
+      }
+    },
+    "PredictionFields": {
       "type": "object",
       "required": [
         "model_id", "model_version", "source", "class_id", "class_label",
-        "classification", "confidence", "inference_time_ms", "save_receipt"
+        "classification", "confidence", "inference_time_ms"
       ],
       "properties": {
         "model_id": { "$ref": "#/$defs/ModelId" },
@@ -316,8 +334,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "class_label": { "type": "string" },
         "classification": { "enum": ["normal", "malicious"] },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 },
-        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
+        "inference_time_ms": { "type": "number", "minimum": 0 }
       },
       "if": { "properties": { "class_id": { "const": "normal" } } },
       "then": { "properties": { "classification": { "const": "normal" } } },
@@ -361,12 +378,23 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             }
           } },
         { "if": { "properties": { "kind": { "const": "bulk_start" } } },
-          "then": {
-            "properties": { "retry_eligible": { "const": false } },
-            "if": { "properties": { "state": { "const": "committed" } } },
-            "then": { "properties": { "result": { "$ref": "#/$defs/BulkRunSnapshot" } } }
-          } }
+          "then": { "$ref": "#/$defs/BulkOperationRecovery" } }
       ]
+    },
+    "BulkOperationRecovery": {
+      "type": "object",
+      "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "kind": { "const": "bulk_start" },
+        "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
+        "retry_eligible": { "const": false },
+        "result": { "anyOf": [{ "$ref": "#/$defs/BulkRunSnapshot" }, { "type": "null" }] }
+      },
+      "if": { "properties": { "state": { "const": "committed" } } },
+      "then": { "properties": { "result": { "type": "object" } } },
+      "else": { "properties": { "result": { "type": "null" } } }
     },
     "SimulationRate": { "type": "number", "minimum": 0.5, "maximum": 10.0 },
     "SimulationStartRequest": {
@@ -445,6 +473,10 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "expected_source": { "$ref": "#/$defs/Provider" }
       }
     },
+    "BulkTimestamp": {
+      "type": "string", "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z(?![\\s\\S])"
+    },
     "BulkRunSnapshot": {
       "type": "object",
       "required": [
@@ -465,9 +497,9 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           "properties": { "staging_id": { "type": "string" }, "file_name": { "type": "string" } }
         },
         "state": { "enum": ["starting", "running", "completed", "interrupted", "failed"] },
-        "created_at": { "type": "string", "format": "date-time" },
-        "updated_at": { "type": "string", "format": "date-time" },
-        "finished_at": { "type": ["string", "null"], "format": "date-time" },
+        "created_at": { "$ref": "#/$defs/BulkTimestamp" },
+        "updated_at": { "$ref": "#/$defs/BulkTimestamp" },
+        "finished_at": { "anyOf": [{ "$ref": "#/$defs/BulkTimestamp" }, { "type": "null" }] },
         "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
         "counts": {
           "type": "object",
@@ -550,6 +582,20 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         },
         "complete": { "type": "boolean" },
         "unavailable_reason": { "enum": [null, "no_eligible_predictions", "class_order_unavailable"] }
+      },
+      "if": { "properties": { "eligible_for_evaluation": { "const": 0 } } },
+      "then": { "properties": {
+        "accuracy": { "type": "null" }, "macro_f1": { "type": "null" },
+        "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 },
+        "unavailable_reason": { "const": "no_eligible_predictions" }
+      } },
+      "else": { "properties": {
+        "accuracy": { "type": "number" }, "macro_f1": { "type": "number" },
+        "unavailable_reason": { "enum": [null, "class_order_unavailable"] }
+      },
+        "if": { "properties": { "unavailable_reason": { "const": "class_order_unavailable" } } },
+        "then": { "properties": { "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 } } },
+        "else": { "properties": { "included_class_ids": { "minItems": 1 }, "reference_support": { "minItems": 1 } } }
       }
     },
     "BulkItem": {
@@ -577,25 +623,60 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "reference_class_id": { "type": ["string", "null"] },
         "evaluation_eligible": { "type": "boolean" },
         "evaluation_exclusion_reason": { "enum": [null, "absent_reference_label", "unrecognized_reference_label"] }
-      }
+      },
+      "allOf": [
+        { "if": { "properties": { "validation_state": { "const": "rejected" } } },
+          "then": { "properties": {
+            "validation_reason": { "type": "string" }, "inference_state": { "const": "skipped" }
+          } },
+          "else": { "properties": { "validation_reason": { "type": "null" }, "inference_state": { "not": { "const": "skipped" } } } } },
+        { "if": { "properties": { "inference_state": { "const": "succeeded" } } },
+          "then": { "properties": { "prediction": { "$ref": "#/$defs/BulkPrediction" }, "save_state": { "enum": ["saved", "failed"] } } },
+          "else": { "properties": { "prediction": { "type": "null" } } } },
+        { "if": { "properties": { "inference_state": { "const": "pending" } } },
+          "then": { "properties": { "save_state": { "const": "pending" } } } },
+        { "if": { "properties": { "inference_state": { "enum": ["skipped", "failed"] } } },
+          "then": { "properties": { "save_state": { "const": "not_applicable" } } } },
+        { "if": { "properties": { "inference_state": { "const": "failed" } } },
+          "then": { "properties": { "inference_reason": { "const": "prediction_failed" } } },
+          "else": { "properties": { "inference_reason": { "type": "null" } } } },
+        { "if": { "properties": { "save_state": { "const": "failed" } } },
+          "then": { "properties": { "save_reason": { "const": "storage_failed" } } },
+          "else": { "properties": { "save_reason": { "type": "null" } } } },
+        { "if": { "properties": { "save_state": { "const": "saved" } } },
+          "then": {
+            "properties": { "request_id": { "type": "string", "minLength": 1 }, "inference_state": { "const": "succeeded" } },
+            "if": { "properties": { "prediction": { "properties": { "classification": { "const": "malicious" } } } } },
+            "then": { "properties": { "alert_id": { "type": "string", "minLength": 1 } } },
+            "else": { "properties": { "alert_id": { "type": "null" } } }
+          },
+          "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } } }
+      ]
     },
     "BulkPrediction": {
-      "type": "object",
-      "required": [
-        "model_id", "model_version", "source", "class_id", "class_label", "classification", "confidence",
-        "inference_time_ms", "analyzed_at"
-      ],
-      "additionalProperties": false,
+      "$ref": "#/$defs/PredictionFields",
+      "required": ["analyzed_at"],
+      "unevaluatedProperties": false,
       "properties": {
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "class_id": { "type": "string" },
-        "class_label": { "type": "string" },
-        "classification": { "enum": ["normal", "malicious"] },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 },
-        "analyzed_at": { "type": "string", "format": "date-time" }
+        "analyzed_at": { "$ref": "#/$defs/BulkTimestamp" }
+      }
+    },
+    "BulkApiError": {
+      "$ref": "#/$defs/ApiError",
+      "unevaluatedProperties": false,
+      "properties": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "code": { "enum": [
+              "INVALID_HOST", "ORIGIN_FORBIDDEN", "UNSUPPORTED_MEDIA_TYPE", "PAYLOAD_TOO_LARGE", "INVALID_INPUT",
+              "INVALID_JSON", "OPERATION_KEY_CONFLICT", "OPERATION_IN_PROGRESS", "STAGING_ALREADY_USED",
+              "RECORD_NOT_FOUND", "UNKNOWN_MODEL", "MODEL_UNAVAILABLE", "MODEL_REVISION_MISMATCH", "STORAGE_FAILED",
+              "INTERNAL_ERROR", "METHOD_NOT_ALLOWED", "HTTP_ERROR"
+            ] },
+            "message": { "minLength": 1 }
+          }
+        }
       }
     },
     "ApiError": {
@@ -812,7 +893,7 @@ Published simulation snapshot example
 
 #### Validate and stage CSV
 
-`POST /api/v1/bulk/validate` accepts raw `text/csv` or `multipart/form-data` containing exactly one part named `file`. The CSV content limit is **5,242,880 bytes (5 MiB)** for either media type. The full multipart body, including boundaries, part headers and any epilogue, is capped at **5,308,416 bytes (5 MiB plus 64 KiB)**. The API counts bytes as they arrive, including when `Content-Length` is missing or inaccurate. The multipart filename supplies only a safe display basename. Raw uploads and missing or unsafe filenames use `upload.csv`.
+`POST /api/v1/bulk/validate` accepts UTF-8 CSV bytes as the entire `text/csv` body or as exactly one `file` part in `multipart/form-data`. The multipart envelope requires a valid boundary and `Content-Disposition: form-data; name="file"` on the part. The part's `filename` and `Content-Type` are optional. The multipart request schema describes the parts. The outer `Content-Type` and binary envelope supply the framing. The inclusive CSV content limit is **5,242,880 bytes (5 MiB)** for either media type. The full multipart body, including boundaries, part headers and any epilogue, is capped at **5,308,416 bytes (5 MiB plus 64 KiB)**. The API counts bytes as they arrive, including when `Content-Length` is missing or inaccurate. The multipart filename supplies only a safe display basename. Raw uploads and missing or unsafe filenames use `upload.csv`.
 
 Use RFC 4180 quoting, UTF-8 encoding and optional leading UTF-8 BOM. CRLF and LF are supported as record separators, and quoted fields preserve embedded line breaks, commas and doubled quotes after CSV decoding. The header is record 1. Trim header whitespace and compare case-insensitively. Exactly one request column is required (`Full_HTTP_Request`, `request`, `raw_request`, or `http_request`), and up to one reference column is allowed (`Label`, `reference_label`, or `class`). Other columns are ignored. The limit is **1,000 logical data records**, including rejected records. A quoted multiline field remains part of one logical record.
 
@@ -822,8 +903,24 @@ Validation trims supplied reference values for matching and compares them case-i
 
 Validation uses the installed trained class map. When development mocks are explicitly active and no trained model is ready, validation uses the configured mock class map. Uploads without any nonblank reference on a usable record can be staged without a map. For each usable record the stage keeps the decoded reference separately from the mapped class ID and records evaluation eligibility. Ineligible rows carry `absent_reference_label` or `unrecognized_reference_label`. If a usable row supplies a nonblank reference, the stage stores a SHA-256 identity of the validated map so bulk admission can check compatibility with the selected model.
 
-Successful validation returns `200` with this shape. The three `label_coverage` counts always sum to `usable_records` and exclude validation-rejected records.
+Save this synthetic input as `sample.csv` in UTF-8. The examples assume a ready binary map with `normal`. Record 3 is rejected. The three `label_coverage` counts sum to `usable_records` and exclude validation-rejected records.
 
+<!-- B5 example: upload-csv -->
+```csv
+Full_HTTP_Request,Label
+GET /demo HTTP/1.1,normal
+,
+GET /sample HTTP/1.1,not-in-map
+GET /health HTTP/1.1,
+```
+
+Raw upload and its `200` response
+
+```powershell
+curl.exe -i -H "Content-Type: text/csv" --data-binary "@sample.csv" http://127.0.0.1:8000/api/v1/bulk/validate
+```
+
+<!-- B5 example: raw-validation -->
 ```json
 {
   "staging_id": "6e47e4de-6a77-411c-818b-60d5849ae891",
@@ -836,15 +933,33 @@ Successful validation returns `200` with this shape. The three `label_coverage` 
 }
 ```
 
-The standard Host and supplied mutation Origin checks precede upload handling. Unsupported upload media return `415 UNSUPPORTED_MEDIA_TYPE`. A content, multipart body or data record limit breach returns `413 PAYLOAD_TOO_LARGE`. Unreadable or malformed uploads, invalid UTF-8, inconsistent field counts, missing or ambiguous headers, and zero usable records return `422 INVALID_INPUT`. Empty logical records can have zero fields and are handled as row rejections. After CSV validation, a nonblank reference on a usable record with no applicable class map returns `503 MODEL_UNAVAILABLE` and creates no stage. A storage failure returns `500 STORAGE_FAILED`. All responses use `Cache-Control: no-store`. Errors and operational logs omit filenames, paths and cell values.
+Multipart upload and its `200` response. The `-F` option sets the outer content type and boundary.
+
+```powershell
+curl.exe -i -F "file=@sample.csv;type=text/csv" http://127.0.0.1:8000/api/v1/bulk/validate
+```
+
+<!-- B5 example: multipart-validation -->
+```json
+{
+  "staging_id": "4d3346c3-63fc-4638-857c-5077455bbe60",
+  "file_name": "sample.csv",
+  "data_records": 4,
+  "usable_records": 3,
+  "rejected_records": 1,
+  "rejections": [{ "record_number": 3, "reason": "blank_request" }],
+  "label_coverage": { "eligible_count": 1, "unrecognized_count": 1, "absent_count": 1 }
+}
+```
 
 #### Start and read a staged bulk run
 
-`POST /api/v1/runs/bulk` accepts exactly these five required JSON fields. The operation key accepts 8–128 ASCII letters, digits, underscores or hyphens. The source is `trained` or `mock`.
+`POST /api/v1/runs/bulk` accepts a UTF-8 JSON object with exactly these five required fields. Send `Content-Type: application/json`. The route parses the body as JSON regardless of that header. The operation key accepts 8–128 ASCII letters, digits, underscores or hyphens. The source is `trained` or `mock`. Use the selected model's ID, revision and provider from [model discovery](#list-models).
 
+<!-- B5 example: start-request -->
 ```json
 {
-  "operation_key": "bulk-start-01",
+  "operation_key": "bulk-key-001",
   "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994",
   "model_id": "ann",
   "expected_model_version": "mock-ann-v1",
@@ -852,13 +967,70 @@ The standard Host and supplied mutation Origin checks precede upload handling. U
 }
 ```
 
-A fresh Start requires an unexpired stage and a ready model with the expected version and source. A stage with mapped references must match the selected model's class map. A successful Start claims the stage and commits the run, row identities and key binding together before inference begins. The key binds to the bulk Start, the stage ID and its input identity, and the model ID, expected revision and provider. Bulk inference uses the admitted model and can run without a sample pack. Validation prunes expired unclaimed stages and protects stages owned by admitted runs. Terminal settlement removes the temporary staged payload and retains the stage ownership, validation summary and results. A deliberate rerun requires a newly validated stage and a fresh key.
-
-Host and supplied mutation Origin checks precede JSON decoding (`400 INVALID_JSON`) and input validation (`422 INVALID_INPUT`). For a valid body, resolve known keys first (`409 OPERATION_KEY_CONFLICT` or `409 OPERATION_IN_PROGRESS` where applicable). Next check stage ownership and expiry (`409 STAGING_ALREADY_USED` or `404 RECORD_NOT_FOUND`), then model ID, readiness and identity (`422 UNKNOWN_MODEL`, `503 MODEL_UNAVAILABLE`, `409 MODEL_REVISION_MISMATCH`). Unverified storage returns `500 STORAGE_FAILED` with the safe error envelope.
+A fresh Start requires an unexpired stage and a ready model with the expected version and source. A stage created with any nonblank reference on a usable row must match the admitted model's class map, even if every supplied value was unrecognized. A successful Start claims the stage and commits the run, row identities and key binding together before inference begins. The key binds to the bulk Start, the stage ID and its input identity, and the model ID, expected revision and provider. Concurrent identical Starts recover one committed run. Competing keys can claim a given stage only once. Bulk inference uses the admitted model and can run without a sample pack. Validation prunes expired unclaimed stages and protects stages owned by admitted runs. Terminal settlement removes the temporary staged payload and retains the stage ownership, validation summary and results. A deliberate rerun requires a newly validated stage and a fresh key.
 
 Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. The initial snapshot is `starting` and claimed work enters `running`. An exhausted run with at least one prediction becomes `completed`, including when every save failed. If every usable row fails inference, the run becomes `failed` with reason `PREDICTION_FAILED` and complete item outcomes. `progress_incomplete` flags a run that ended with pending rows or an item outcome the worker could not verify. `failure_reason` is nullable. Unknown run IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
 
-`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. The run-ID read accepts a single positive decimal integer for each of `page` and `page_size`, defaults to page `1` and size `50`, and caps the size at `100`. Invalid parameters return `422 INVALID_INPUT`. A positive page beyond `total_pages` returns empty `rows` with the requested page and the same totals. Start and operation recovery return page `1` with size `50`. Pages include rejected and pending rows, with stable `run_item_id` values and ascending CSV record numbers as outcomes settle. Validation, counts, observed totals and evaluation cover the whole run on every page.
+`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. The run-ID read accepts one value per named parameter, consisting of ASCII digits and representing a positive integer. `page` defaults to `1`. `page_size` defaults to `50` and accepts at most `100`. `matching_count` equals `data_records`, and `total_pages` rounds `matching_count / page_size` up. A positive page beyond `total_pages` returns empty `rows` with the requested page and the same totals. First Start, committed replay and operation recovery return page `1` with size `50`. Pages include rejected and pending rows, with stable `run_item_id` values and ascending CSV record numbers as outcomes settle. Validation, counts, observed totals and evaluation cover the whole run on every page.
+
+First Start returns `201` with the initial snapshot. To reproduce this mock example, stage a raw CSV with one `request` column and two data records containing `first` and `second`. Use the returned stage ID in the Start body.
+
+<!-- B5 example: start-created -->
+```json
+{
+  "run_id": "53d2cab3-3931-4a10-a2b2-000000000001", "mode": "bulk", "state": "starting",
+  "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "bundle_id": "mock-v1",
+  "input_source": {
+    "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994", "file_name": "upload.csv"
+  },
+  "created_at": "2026-12-02T15:00:00.000Z", "updated_at": "2026-12-02T15:00:00.000Z",
+  "finished_at": null,
+  "validation": {
+    "file_name": "upload.csv", "data_records": 2, "usable_records": 2, "rejected_records": 0,
+    "rejections": [],
+    "label_coverage": {
+      "eligible_count": 0, "unrecognized_count": 0, "absent_count": 2
+    }
+  },
+  "counts": {
+    "data_records": 2, "rejected_at_validation": 0, "submitted_for_inference": 0, "predicted": 0,
+    "failed_at_inference": 0, "saved": 0, "failed_at_save": 0
+  },
+  "observed": {
+    "verdict_counts": {
+      "normal": 0, "malicious": 0
+    },
+    "category_counts": {}, "verdict_denominator": 0, "complete": false
+  },
+  "evaluation": {
+    "eligible_for_evaluation": 0, "coverage_denominator": 0, "accuracy": null, "macro_f1": null,
+    "included_class_ids": [], "reference_support": [], "complete": false,
+    "unavailable_reason": "no_eligible_predictions"
+  },
+  "progress_incomplete": false, "failure_reason": null,
+  "items": {
+    "rows": [
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000002", "record_number": 2,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "pending",
+        "save_state": "pending", "request_id": null, "alert_id": null, "reference_label": null,
+        "reference_class_id": null, "inference_reason": null, "save_reason": null,
+        "prediction": null,
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000003", "record_number": 3,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "pending",
+        "save_state": "pending", "request_id": null, "alert_id": null, "reference_label": null,
+        "reference_class_id": null, "inference_reason": null, "save_reason": null,
+        "prediction": null,
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
+      }
+    ],
+    "matching_count": 2, "page": 1, "page_size": 50, "total_pages": 1
+  }
+}
+```
 
 #### Recover a bulk Start
 
@@ -868,54 +1040,175 @@ An authoritative lookup `404 RECORD_NOT_FOUND` permits resending the original St
 
 Before accepting requests on startup, FastAPI marks nonterminal bulk runs `interrupted` and removes their staged payloads in the same transaction. The run retains its input and model identity, validation, row IDs, confirmed counts and evidence links. A pending row or unsettled claim sets `progress_incomplete`. Reads and identical replay return that snapshot without dispatching work. A fresh Start key for the original stage still returns `409 STAGING_ALREADY_USED`.
 
-Example recovery after a one-row bulk run was interrupted
+Replay after both unlabeled rows settle. An identical Start returns `200` with the same body shape as the run-ID read. With zero eligible labels, observed counts remain available.
 
+<!-- B5 example: committed-replay -->
 ```json
 {
-  "operation_key": "bulk-start-01",
+  "run_id": "53d2cab3-3931-4a10-a2b2-000000000001", "mode": "bulk", "state": "completed",
+  "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "bundle_id": "mock-v1",
+  "input_source": {
+    "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994", "file_name": "upload.csv"
+  },
+  "created_at": "2026-12-02T15:00:00.000Z", "updated_at": "2026-12-02T15:00:04.000Z",
+  "finished_at": "2026-12-02T15:00:04.000Z",
+  "validation": {
+    "file_name": "upload.csv", "data_records": 2, "usable_records": 2, "rejected_records": 0,
+    "rejections": [],
+    "label_coverage": {
+      "eligible_count": 0, "unrecognized_count": 0, "absent_count": 2
+    }
+  },
+  "counts": {
+    "data_records": 2, "rejected_at_validation": 0, "submitted_for_inference": 2, "predicted": 2,
+    "failed_at_inference": 0, "saved": 2, "failed_at_save": 0
+  },
+  "observed": {
+    "verdict_counts": {
+      "normal": 1, "malicious": 1
+    },
+    "category_counts": {
+      "malicious": 1, "normal": 1
+    },
+    "verdict_denominator": 2, "complete": true
+  },
+  "evaluation": {
+    "eligible_for_evaluation": 0, "coverage_denominator": 2, "accuracy": null, "macro_f1": null,
+    "included_class_ids": [], "reference_support": [], "complete": true,
+    "unavailable_reason": "no_eligible_predictions"
+  },
+  "progress_incomplete": false, "failure_reason": null,
+  "items": {
+    "rows": [
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000002", "record_number": 2,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+        "save_state": "saved", "request_id": "53d2cab3-3931-4a10-a2b2-000000000004",
+        "alert_id": "53d2cab3-3931-4a10-a2b2-000000000005", "reference_label": null,
+        "reference_class_id": null, "inference_reason": null, "save_reason": null,
+        "prediction": {
+          "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+          "analyzed_at": "2026-12-02T15:00:02.000Z", "class_id": "malicious", "class_label": "Malicious",
+          "classification": "malicious", "confidence": 0.91, "inference_time_ms": 0.3
+        },
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000003", "record_number": 3,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+        "save_state": "saved", "request_id": "53d2cab3-3931-4a10-a2b2-000000000006", "alert_id": null,
+        "reference_label": null, "reference_class_id": null, "inference_reason": null,
+        "save_reason": null,
+        "prediction": {
+          "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+          "analyzed_at": "2026-12-02T15:00:03.000Z", "class_id": "normal", "class_label": "Normal",
+          "classification": "normal", "confidence": 0.88, "inference_time_ms": 0.3
+        },
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
+      }
+    ],
+    "matching_count": 2, "page": 1, "page_size": 50, "total_pages": 1
+  }
+}
+```
+
+A known unresolved key returns `200` with its ledger state and a null result.
+
+<!-- B5 example: unresolved-recovery -->
+```json
+{
+  "operation_key": "bulk-key-001",
   "kind": "bulk_start",
-  "state": "committed",
+  "state": "uncertain",
   "retry_eligible": false,
+  "result": null
+}
+```
+
+Committed recovery after restart returns `200` with the current interrupted run. This four-record example retains the first saved prediction and its evaluation while the pending rows remain visible. The operation stays `committed` after the run is interrupted.
+
+<!-- B5 example: interrupted-recovery -->
+```json
+{
+  "operation_key": "bulk-key-001", "kind": "bulk_start", "state": "committed", "retry_eligible": false,
   "result": {
-    "run_id": "0ddb292e-405a-4fc4-b5b5-ced55bc7eeb1",
-    "mode": "bulk",
-    "model_id": "ann",
-    "model_version": "mock-ann-v1",
-    "source": "mock",
-    "bundle_id": "mock-v1",
-    "input_source": { "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994", "file_name": "upload.csv" },
-    "state": "interrupted",
-    "created_at": "2026-11-30T15:00:00Z",
-    "updated_at": "2026-11-30T15:01:00Z",
-    "finished_at": "2026-11-30T15:01:00Z",
+    "run_id": "53d2cab3-3931-4a10-a2b2-000000000007", "mode": "bulk", "state": "interrupted",
+    "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "bundle_id": "mock-v1",
+    "input_source": {
+      "staging_id": "53d2cab3-3931-4a10-a2b2-000000000008", "file_name": "upload.csv"
+    },
+    "created_at": "2026-12-02T15:00:04.000Z", "updated_at": "2026-12-02T15:00:07.000Z",
+    "finished_at": "2026-12-02T15:00:07.000Z",
     "validation": {
-      "file_name": "upload.csv", "data_records": 1, "usable_records": 1, "rejected_records": 0, "rejections": [],
-      "label_coverage": { "eligible_count": 0, "unrecognized_count": 0, "absent_count": 1 }
+      "file_name": "upload.csv", "data_records": 4, "usable_records": 3, "rejected_records": 1,
+      "rejections": [{"record_number": 4, "reason": "blank_request"}],
+      "label_coverage": {
+        "eligible_count": 3, "unrecognized_count": 0, "absent_count": 0
+      }
     },
     "counts": {
-      "data_records": 1, "rejected_at_validation": 0, "submitted_for_inference": 1, "predicted": 0,
-      "failed_at_inference": 0, "saved": 0, "failed_at_save": 0
+      "data_records": 4, "rejected_at_validation": 1, "submitted_for_inference": 2, "predicted": 1,
+      "failed_at_inference": 0, "saved": 1, "failed_at_save": 0
     },
     "observed": {
-      "verdict_counts": { "normal": 0, "malicious": 0 }, "category_counts": {},
-      "verdict_denominator": 0, "complete": false
+      "verdict_counts": {
+        "normal": 0, "malicious": 1
+      },
+      "category_counts": {
+        "malicious": 1
+      },
+      "verdict_denominator": 1, "complete": false
     },
     "evaluation": {
-      "eligible_for_evaluation": 0, "coverage_denominator": 0, "accuracy": null, "macro_f1": null,
-      "included_class_ids": [], "reference_support": [], "complete": false,
-      "unavailable_reason": "no_eligible_predictions"
+      "eligible_for_evaluation": 1, "coverage_denominator": 1, "accuracy": 1, "macro_f1": 1,
+      "included_class_ids": ["malicious"],
+      "reference_support": [{"class_id": "malicious", "support": 1}], "complete": false,
+      "unavailable_reason": null
     },
-    "progress_incomplete": true,
-    "failure_reason": null,
+    "progress_incomplete": true, "failure_reason": null,
     "items": {
-      "rows": [{
-        "run_item_id": "aae523a4-27f6-47c3-a880-a244f753e048", "record_number": 2,
-        "validation_state": "valid", "validation_reason": null, "inference_state": "pending", "inference_reason": null,
-        "save_state": "pending", "save_reason": null,
-        "prediction": null, "request_id": null, "alert_id": null, "reference_label": null, "reference_class_id": null,
-        "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
-      }],
-      "matching_count": 1, "page": 1, "page_size": 50, "total_pages": 1
+      "rows": [
+        {
+          "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000009", "record_number": 2,
+          "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+          "save_state": "saved", "request_id": "53d2cab3-3931-4a10-a2b2-000000000010",
+          "alert_id": "53d2cab3-3931-4a10-a2b2-000000000011", "reference_label": "malicious",
+          "reference_class_id": "malicious", "inference_reason": null, "save_reason": null,
+          "prediction": {
+            "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+            "analyzed_at": "2026-12-02T15:00:06.000Z", "class_id": "malicious",
+            "class_label": "Malicious", "classification": "malicious", "confidence": 0.91,
+            "inference_time_ms": 0.3
+          },
+          "evaluation_eligible": true, "evaluation_exclusion_reason": null
+        },
+        {
+          "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000012", "record_number": 3,
+          "validation_state": "valid", "validation_reason": null, "inference_state": "pending",
+          "save_state": "pending", "request_id": null, "alert_id": null, "reference_label": "normal",
+          "reference_class_id": "normal", "inference_reason": null, "save_reason": null,
+          "prediction": null,
+          "evaluation_eligible": true, "evaluation_exclusion_reason": null
+        },
+        {
+          "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000013", "record_number": 4,
+          "validation_state": "rejected", "validation_reason": "blank_request",
+          "inference_state": "skipped", "save_state": "not_applicable", "request_id": null,
+          "alert_id": null, "reference_label": "normal", "reference_class_id": null,
+          "inference_reason": null, "save_reason": null,
+          "prediction": null,
+          "evaluation_eligible": false, "evaluation_exclusion_reason": null
+        },
+        {
+          "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000014", "record_number": 5,
+          "validation_state": "valid", "validation_reason": null, "inference_state": "pending",
+          "save_state": "pending", "request_id": null, "alert_id": null, "reference_label": "normal",
+          "reference_class_id": "normal", "inference_reason": null, "save_reason": null,
+          "prediction": null,
+          "evaluation_eligible": true, "evaluation_exclusion_reason": null
+        }
+      ],
+      "matching_count": 4, "page": 1, "page_size": 50, "total_pages": 1
     }
   }
 }
@@ -925,7 +1218,17 @@ Example recovery after a one-row bulk run was interrupted
 
 A missing or unrecognized reference label leaves a usable request eligible for inference. Pass only request text to the inference core.
 
-Each item reports independent validation, inference and save states with nullable reasons. A successful inference exposes a v1 `prediction` with its UTC `analyzed_at`. A failed inference has reason `prediction_failed` and a save state of `not_applicable`. A confirmed rollback has save state `failed` and reason `storage_failed`, retaining its prediction when the item outcome commits. Rejected and pending rows and known inference failures have a null prediction. Only confirmed saves expose `request_id`, with an exact `alert_id` for each saved malicious verdict. Snapshots omit raw request text. Use the confirmed request ID to open saved evidence. `evaluation_eligible` and `evaluation_exclusion_reason` on each usable row describe its staged reference mapping, independently of the inference and save outcomes. Rejected rows retain any supplied `reference_label` with a null mapped class and false eligibility.
+Each item reports independent validation, inference and save states with nullable reasons. A successful inference exposes a v1 `prediction` with its UTC `analyzed_at`. Only confirmed saves expose `request_id`, with an exact `alert_id` for each saved malicious verdict. Snapshots omit raw request text. Use the confirmed request ID to open saved evidence. `evaluation_eligible` and `evaluation_exclusion_reason` on each usable row describe its staged reference mapping independently of the inference and save outcomes. Rejected rows retain any supplied `reference_label` with a null mapped class, false eligibility and a null exclusion reason.
+
+| Item outcome | `validation_state` | `inference_state` | `save_state` | Prediction and saved IDs |
+| --- | --- | --- | --- | --- |
+| Rejected at upload | `rejected` with `blank_request` or `request_too_large` | `skipped` | `not_applicable` | All null. |
+| Awaiting a confirmed inference outcome | `valid` | `pending` | `pending` | All null, including if the row was claimed but unsettled. |
+| Inference failed | `valid` | `failed` with `prediction_failed` | `not_applicable` | All null. |
+| Prediction saved | `valid` | `succeeded` | `saved` | Prediction and request ID. Alert ID is present only for a malicious verdict. |
+| Save rolled back and prediction retained | `valid` | `succeeded` | `failed` with `storage_failed` | Prediction is available. Both saved IDs are null. |
+
+Each reason field is null unless its reason is listed above. `reference_label` carries the decoded supplied cell or null when no cell was supplied. `reference_class_id` is null unless the value maps to exactly one class.
 
 `submitted_for_inference` counts durable claims and can exceed `predicted + failed_at_inference` while a claim awaits a confirmed outcome. `saved` counts committed request and alert evidence, while `failed_at_save` counts confirmed failed saves. `observed.verdict_counts` always includes `normal` and `malicious`. `observed.category_counts` includes each observed class ID, and `observed.verdict_denominator` equals `counts.predicted`. Both totals include confirmed predictions whose saves rolled back. `observed.complete` indicates whether every usable record has a confirmed inference outcome. While false, the totals describe the confirmed predictions available so far.
 
@@ -943,29 +1246,208 @@ When eligibility is zero, `accuracy` and `macro_f1` are `null`, both arrays are 
 | Observed bulk totals | Verdict and category counts over available successful predictions with that denominator. A successful inference may contribute even if storage failed. |
 | Labeled-subset evaluation | Accuracy, macro F1, classes included in the macro average and per-class reference support over successful predictions with valid mapped references. Report eligible count out of successful predictions. Disclose which outcomes incomplete recovery includes. Undefined values display N/A. Evaluation is unavailable with zero eligible labels. |
 
-Example results for a completed run with a validation rejection, an inference failure and a failed save. Two eligible rows were predicted as `normal`, with one `normal` reference and one `sql_injection` reference. The third prediction has no mapped reference.
+For the following two snapshots, the run has five data records, including one validation rejection. In the first snapshot, `GET /api/v1/runs/bulk/{run_id}?page=2&page_size=3` returns the last two items while the final inference is still pending. Record 5 has an available prediction from a confirmed save rollback. The counts and evaluation still cover the whole run.
 
+<!-- B5 example: running-page -->
 ```json
 {
+  "run_id": "53d2cab3-3931-4a10-a2b2-000000000015", "mode": "bulk", "state": "running",
+  "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "bundle_id": "mock-v1",
+  "input_source": {
+    "staging_id": "53d2cab3-3931-4a10-a2b2-000000000016", "file_name": "upload.csv"
+  },
+  "created_at": "2026-12-02T15:00:07.000Z", "updated_at": "2026-12-02T15:00:10.000Z",
+  "finished_at": null,
+  "validation": {
+    "file_name": "upload.csv", "data_records": 5, "usable_records": 4, "rejected_records": 1,
+    "rejections": [{"record_number": 3, "reason": "blank_request"}],
+    "label_coverage": {
+      "eligible_count": 3, "unrecognized_count": 1, "absent_count": 0
+    }
+  },
+  "counts": {
+    "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4, "predicted": 2,
+    "failed_at_inference": 1, "saved": 1, "failed_at_save": 1
+  },
+  "observed": {
+    "verdict_counts": {
+      "normal": 2, "malicious": 0
+    },
+    "category_counts": {
+      "normal": 2
+    },
+    "verdict_denominator": 2, "complete": false
+  },
+  "evaluation": {
+    "eligible_for_evaluation": 2, "coverage_denominator": 2, "accuracy": 0.5,
+    "macro_f1": 0.3333333333333333, "included_class_ids": ["normal", "malicious"],
+    "reference_support": [{"class_id": "normal", "support": 1}, {"class_id": "malicious", "support": 1}],
+    "complete": false, "unavailable_reason": null
+  },
+  "progress_incomplete": false, "failure_reason": null,
+  "items": {
+    "rows": [
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000017", "record_number": 5,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+        "save_state": "failed", "request_id": null, "alert_id": null, "reference_label": "malicious",
+        "reference_class_id": "malicious", "inference_reason": null, "save_reason": "storage_failed",
+        "prediction": {
+          "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+          "analyzed_at": "2026-12-02T15:00:09.000Z", "class_id": "normal", "class_label": "Normal",
+          "classification": "normal", "confidence": 0.8, "inference_time_ms": 0.3
+        },
+        "evaluation_eligible": true, "evaluation_exclusion_reason": null
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000018", "record_number": 6,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "pending",
+        "save_state": "pending", "request_id": null, "alert_id": null, "reference_label": "unknown",
+        "reference_class_id": null, "inference_reason": null, "save_reason": null,
+        "prediction": null,
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "unrecognized_reference_label"
+      }
+    ],
+    "matching_count": 5, "page": 2, "page_size": 3, "total_pages": 2
+  }
+}
+```
+
+After the same run completes, its default page includes all five items. Both eligible successful predictions were `normal`, one with a `normal` reference and one with a `malicious` reference. The third prediction has an unrecognized reference.
+
+<!-- B5 example: mixed-completed -->
+```json
+{
+  "run_id": "53d2cab3-3931-4a10-a2b2-000000000015", "mode": "bulk", "state": "completed",
+  "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "bundle_id": "mock-v1",
+  "input_source": {
+    "staging_id": "53d2cab3-3931-4a10-a2b2-000000000016", "file_name": "upload.csv"
+  },
+  "created_at": "2026-12-02T15:00:07.000Z", "updated_at": "2026-12-02T15:00:13.000Z",
+  "finished_at": "2026-12-02T15:00:13.000Z",
+  "validation": {
+    "file_name": "upload.csv", "data_records": 5, "usable_records": 4, "rejected_records": 1,
+    "rejections": [{"record_number": 3, "reason": "blank_request"}],
+    "label_coverage": {
+      "eligible_count": 3, "unrecognized_count": 1, "absent_count": 0
+    }
+  },
   "counts": {
     "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4, "predicted": 3,
     "failed_at_inference": 1, "saved": 2, "failed_at_save": 1
   },
   "observed": {
-    "verdict_counts": { "normal": 2, "malicious": 1 },
-    "category_counts": { "normal": 2, "other": 1 },
+    "verdict_counts": {
+      "normal": 2, "malicious": 1
+    },
+    "category_counts": {
+      "normal": 2, "other": 1
+    },
     "verdict_denominator": 3, "complete": true
   },
   "evaluation": {
-    "eligible_for_evaluation": 2, "coverage_denominator": 3, "accuracy": 0.5, "macro_f1": 0.3333333333333333,
-    "included_class_ids": ["normal", "sql_injection"],
-    "reference_support": [{ "class_id": "normal", "support": 1 }, { "class_id": "sql_injection", "support": 1 }],
+    "eligible_for_evaluation": 2, "coverage_denominator": 3, "accuracy": 0.5,
+    "macro_f1": 0.3333333333333333, "included_class_ids": ["normal", "malicious"],
+    "reference_support": [{"class_id": "normal", "support": 1}, {"class_id": "malicious", "support": 1}],
     "complete": true, "unavailable_reason": null
+  },
+  "progress_incomplete": false, "failure_reason": null,
+  "items": {
+    "rows": [
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000019", "record_number": 2,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+        "save_state": "saved", "request_id": "53d2cab3-3931-4a10-a2b2-000000000020", "alert_id": null,
+        "reference_label": "normal", "reference_class_id": "normal", "inference_reason": null,
+        "save_reason": null,
+        "prediction": {
+          "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+          "analyzed_at": "2026-12-02T15:00:08.000Z", "class_id": "normal", "class_label": "Normal",
+          "classification": "normal", "confidence": 0.8, "inference_time_ms": 0.3
+        },
+        "evaluation_eligible": true, "evaluation_exclusion_reason": null
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000021", "record_number": 3,
+        "validation_state": "rejected", "validation_reason": "blank_request",
+        "inference_state": "skipped", "save_state": "not_applicable", "request_id": null,
+        "alert_id": null, "reference_label": "rejected-label", "reference_class_id": null,
+        "inference_reason": null, "save_reason": null,
+        "prediction": null,
+        "evaluation_eligible": false, "evaluation_exclusion_reason": null
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000022", "record_number": 4,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "failed",
+        "save_state": "not_applicable", "request_id": null, "alert_id": null,
+        "reference_label": "normal", "reference_class_id": "normal",
+        "inference_reason": "prediction_failed", "save_reason": null,
+        "prediction": null,
+        "evaluation_eligible": true, "evaluation_exclusion_reason": null
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000017", "record_number": 5,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+        "save_state": "failed", "request_id": null, "alert_id": null, "reference_label": "malicious",
+        "reference_class_id": "malicious", "inference_reason": null, "save_reason": "storage_failed",
+        "prediction": {
+          "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+          "analyzed_at": "2026-12-02T15:00:09.000Z", "class_id": "normal", "class_label": "Normal",
+          "classification": "normal", "confidence": 0.8, "inference_time_ms": 0.3
+        },
+        "evaluation_eligible": true, "evaluation_exclusion_reason": null
+      },
+      {
+        "run_item_id": "53d2cab3-3931-4a10-a2b2-000000000018", "record_number": 6,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "succeeded",
+        "save_state": "saved", "request_id": "53d2cab3-3931-4a10-a2b2-000000000023",
+        "alert_id": "53d2cab3-3931-4a10-a2b2-000000000024", "reference_label": "unknown",
+        "reference_class_id": null, "inference_reason": null, "save_reason": null,
+        "prediction": {
+          "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock",
+          "analyzed_at": "2026-12-02T15:00:12.000Z", "class_id": "other", "class_label": "Other",
+          "classification": "malicious", "confidence": 0.9, "inference_time_ms": 0.3
+        },
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "unrecognized_reference_label"
+      }
+    ],
+    "matching_count": 5, "page": 1, "page_size": 50, "total_pages": 1
   }
 }
 ```
 
-[TR-RUN-03–05](TRD.md#analysis-and-persistence) · [Bulk behavior](EXPERIENCE.md#bulk-analysis)
+#### Bulk errors and precedence
+
+Every response under `/api/v1/` carries `Cache-Control: no-store`. All routes check Host first and return `400 INVALID_HOST` for a disallowed Host. On mutations, a supplied disallowed Origin then returns `403 ORIGIN_FORBIDDEN`. Reads skip the mutation Origin check.
+
+| Route | Checks after the transport guards |
+| --- | --- |
+| `POST /api/v1/bulk/validate` | Check the media type first or return `415 UNSUPPORTED_MEDIA_TYPE`. Read the supported upload and enforce the streaming CSV and multipart body caps. A cap breach returns `413 PAYLOAD_TOO_LARGE`. An unreadable or malformed multipart envelope returns `422 INVALID_INPUT`. The first error detected during streaming wins. Decode UTF-8 and check the header, then read logical data records in source order. A detected 1,001st data record returns `413 PAYLOAD_TOO_LARGE` before checking its cell count. Malformed CSV, inconsistent field counts and zero usable records return `422 INVALID_INPUT`. After file validation, a required unavailable label map returns `503 MODEL_UNAVAILABLE`. The final staging transaction can return `500 STORAGE_FAILED`. |
+| `POST /api/v1/runs/bulk` | Decode UTF-8 JSON first or return `400 INVALID_JSON`. Duplicate, missing, extra or invalid fields return `422 INVALID_INPUT`. For a valid body, resolve the key before stage and readiness checks. A changed binding or another operation kind returns `409 OPERATION_KEY_CONFLICT`. An identical unresolved binding returns `409 OPERATION_IN_PROGRESS`. An identical committed binding returns `200`. For a fresh key, an owned stage returns `409 STAGING_ALREADY_USED` and an absent or expired unclaimed stage returns `404 RECORD_NOT_FOUND`. Check model ID (`422 UNKNOWN_MODEL`), readiness (`503 MODEL_UNAVAILABLE`), then expected revision, provider and class-map compatibility (`409 MODEL_REVISION_MISMATCH`). Admission rechecks the key and stage ownership in the write transaction. An unreadable required lookup or an unverified required storage step returns `500 STORAGE_FAILED` at the point of failure. |
+| `GET /api/v1/operations/{operation_key}` | Reject an invalid key with `422 INVALID_INPUT` before reading storage. An authoritative miss returns `404 RECORD_NOT_FOUND`. An unreadable lookup or required committed snapshot returns `500 STORAGE_FAILED`. |
+| `GET /api/v1/runs/bulk/{run_id}` | Reject invalid or repeated page parameters with `422 INVALID_INPUT` before reading storage. An unknown ID or a run from another mode returns `404 RECORD_NOT_FOUND`. Missing or unreadable required bulk provenance, item or saved evidence returns `500 STORAGE_FAILED`. Readable item failures appear in the snapshot. |
+
+`BulkApiError` contains exactly `error.code` and `error.message`. Use the code for branching and the message for safe display. Errors and operational logs omit submitted request text, CSV cell values, filenames, paths and exception details. A safe display basename and supplied reference labels are data in successful responses.
+
+Unsupported upload response, `415`
+
+<!-- B5 example: unsupported-upload -->
+```json
+{
+  "error": {"code": "UNSUPPORTED_MEDIA_TYPE", "message": "Upload text/csv or multipart/form-data."}
+}
+```
+
+Unreadable snapshot response, `500`
+
+<!-- B5 example: storage-error -->
+```json
+{
+  "error": {"code": "STORAGE_FAILED", "message": "The request could not be saved or loaded."}
+}
+```
+
+[TR-RUN-03–05](TRD.md#analysis-and-persistence) · [Bulk behavior](EXPERIENCE.md#bulk-analysis) · [B5 backend handoff](PHASE_B5_HANDOFF.md)
 
 ### Saved records, scope and pagination
 
@@ -1045,7 +1527,6 @@ Use the application error envelope for new application errors. [Errors and readi
 | Required distinction | Decision |
 | --- | --- |
 | Dashboard adapter behavior for an unreachable upstream | I2, D10 |
-| Unreadable/malformed CSV, limit violation, missing request column, zero usable rows and per-item failures | D3, D8, D10 |
 | Invalid scope, sort or page, missing request/alert/run, storage or query error and unavailable request evidence | D4–D6, D10 |
 | Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
 
@@ -1080,18 +1561,18 @@ Load numeric arrays with `allow_pickle=False`. Verify supported schema versions,
 
 The application workstream owns wire contracts before independent frontend and backend integration. The exporter owner participates where runtime and training exchange artifacts. Both workstreams confirm measured limits and align proxy and backend settings before enabling affected modes. [TRD contract gates](TRD.md#open-implementation-contracts) · [Architecture deferred decisions](ARCHITECTURE.md#deferred)
 
-| ID | Decision still needed | Gate |
+| ID | Decision | Resolution or remaining gate |
 | --- | --- | --- |
-| D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5.4 publishes [bulk Start binding and recovery](#recover-a-bulk-start). I2 owns browser retention. |
+| D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 backend closed with [bulk Start binding, replay and `bulk_start` recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
-| D3 | Bulk interruption recovery and labeled-subset evaluation. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). B5.5 publishes [item outcomes, progress and observed counts](#bulk-run-results). B5.6 publishes [restart recovery](#recover-a-bulk-start) and [uncertain item outcomes](#bulk-run-results). B5.7 publishes [labeled-subset evaluation](#bulk-run-results). |
+| D3 | Bulk interruption recovery and labeled-subset evaluation. | B5 backend closed. See [validation and class-map compatibility](#validate-and-stage-csv), [stage ownership and run status](#start-and-read-a-staged-bulk-run), [restart recovery](#recover-a-bulk-start), and [item outcomes, observations and labeled-subset evaluation](#bulk-run-results). |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
-| D5 | Pagination for traffic and alert lists, and the live catch-up mechanism. | B5.5 publishes [bulk item page parameters, limits, totals and ordering](#start-and-read-a-staged-bulk-run). Finish the remaining list and stream contracts before integration. |
+| D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 backend closed with [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. Finish the remaining list and stream contracts before integration. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
-| D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5.1 and B5.2 publish [CSV format, limits and reference-label mapping](#validate-and-stage-csv). See the [laptop evidence and release gate](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence). |
+| D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 and B5.2 publish [CSV upload errors and precedence](#validate-and-stage-csv), including `MODEL_UNAVAILABLE` for reference mapping. B5.4 publishes [bulk Start recovery errors](#recover-a-bulk-start). B5.5 publishes [invalid page handling](#start-and-read-a-staged-bulk-run) and [safe item failure reasons](#bulk-run-results). See [Errors and readiness](#errors-and-readiness). |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). See [Errors and readiness](#errors-and-readiness). |
 
 #### D2 sample-pack readiness (B2.5)
 
@@ -1104,6 +1585,7 @@ The optional `benchmark` member of bundle `manifest.json` is a component referen
 ## Integration acceptance
 
 Use the [B4 backend handoff](PHASE_B4_HANDOFF.md) for the simulation regression, laptop pacing and dashboard-origin release evidence.
+Use the [B5 backend handoff](PHASE_B5_HANDOFF.md) for bulk acceptance, dashboard upload and demo-laptop limit checks.
 
 Export sanitized fixture input and training-side results for all three model revisions. Compare feature vectors at the preprocessing boundary and confidence at the API within a documented floating-point tolerance. Require exact class ID, classification and model revision matches. Measure inference timings separately.
 

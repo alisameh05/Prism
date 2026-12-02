@@ -19,6 +19,7 @@ from starlette.types import Receive, Scope, Send
 
 from backend.config import Settings
 from backend.main import create_app
+from backend.tests.bulk_contract import assert_b5_example, assert_b5_schema, b5_example_text
 from backend.tests.test_bundle_and_readiness import build_valid_bundle
 
 
@@ -58,6 +59,7 @@ class TestBulkValidation(unittest.TestCase):
 
     def assert_rejected(self, response, status: int, code: str):
         self.assertEqual(response.status_code, status, response.text)
+        assert_b5_schema(self, "BulkApiError", response.json())
         self.assertEqual(response.json()["error"]["code"], code)
         self.assertEqual(response.headers["cache-control"], "no-store")
 
@@ -71,6 +73,23 @@ class TestBulkValidation(unittest.TestCase):
                 "SELECT staged_data FROM bulk_staging WHERE staging_id = ?", (staging_id,),
             ).fetchone()
         return json.loads(payload[0])
+
+    def test_published_upload_examples_match_both_media_types(self):
+        client = self.create_client(allow_mocks=True)
+        csv_text = b5_example_text("upload-csv", "csv")
+        assert_b5_schema(self, "BulkRawCsvUpload", csv_text)
+        assert_b5_schema(self, "BulkMultipartUpload", {"file": csv_text})
+        csv = csv_text.encode("utf-8")
+        invalid = client.post(VALIDATE, content=csv, headers={"Content-Type": "text/plain"})
+        self.assert_rejected(invalid, 415, "UNSUPPORTED_MEDIA_TYPE")
+        assert_b5_example(self, "unsupported-upload", "BulkApiError", invalid.json())
+        raw = self.upload_csv(csv, client=client)
+        multipart = client.post(VALIDATE, files={"file": ("sample.csv", csv, "text/csv")})
+        for example, response in (("raw-validation", raw), ("multipart-validation", multipart)):
+            with self.subTest(example=example):
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                assert_b5_example(self, example, "BulkValidation", response.json())
 
     def test_trained_label_coverage_counts_only_usable_records_and_preserves_mapping(self):
         build_valid_bundle(self.db_path.parent / "bundle", classes=[
