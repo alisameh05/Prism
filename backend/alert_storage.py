@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
-from backend.request_storage import find_request_summary
+from backend.request_storage import find_request_summary, has_saved_traffic
 from backend.saved_records import (
     InvalidSavedScope, SavedPage, SavedRecordNotFound, SavedScope, project_saved_timestamp, register_saved_timestamps,
 )
@@ -82,6 +82,25 @@ def project_alert(row: sqlite3.Row) -> dict[str, object]:
     return {**dict(row), "analyzed_at": project_saved_timestamp(row["analyzed_at"])}
 
 
+def _read_alert_rows(
+    connection: sqlite3.Connection, selection: str, parameters: tuple[int | str, ...], page: SavedPage,
+) -> list[dict[str, object]]:
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
+        f"SELECT {ALERT_PROJECTION} {selection} "
+        "ORDER BY analyzed_at DESC, request.commit_cursor DESC LIMIT ? OFFSET ?",
+        (*parameters, page.page_size, page.offset),
+    )
+    return [project_alert(row) for row in rows]
+
+
+def read_recent_alerts(connection: sqlite3.Connection, scope: SavedScope) -> list[dict[str, object]]:
+    """Read the first five alerts within an already resolved saved-record snapshot."""
+    selection, parameters = _select_alerts(connection, scope, AlertFilters())
+    return _read_alert_rows(connection, selection, parameters, SavedPage(page_size=5))
+
+
 def read_alert_detail(path: Path, alert_id: str) -> dict[str, object]:
     try:
         with connect_database(path, read_only=True) as connection:
@@ -113,13 +132,8 @@ def read_alerts(path: Path, scope: SavedScope, page: SavedPage, filters: AlertFi
             resolved_scope = scope.resolve(connection)
             selection, parameters = _select_alerts(connection, resolved_scope, filters)
             count = connection.execute(f"SELECT COUNT(*) {selection}", parameters).fetchone()[0]
-            connection.row_factory = sqlite3.Row
-            rows = connection.execute(
-                f"SELECT {ALERT_PROJECTION} {selection} "
-                "ORDER BY analyzed_at DESC, request.commit_cursor DESC LIMIT ? OFFSET ?",
-                (*parameters, page.page_size, page.offset),
-            )
-            return page.payload([project_alert(row) for row in rows], count, resolved_scope)
+            rows = _read_alert_rows(connection, selection, parameters, page)
+            return page.payload(rows, count, resolved_scope)
     except sqlite3.Error as exc:
         raise StorageError("Saved alerts could not be loaded.") from exc
 
@@ -160,11 +174,7 @@ def read_threat_summary(path: Path, scope: SavedScope, filters: AlertFilters) ->
                     endpoints[endpoint] += 1
                     endpoint_ids.setdefault(endpoint, alert_id)
 
-            population, population_parameters = scope.request_predicates(include_time=False)
-            has_saved_traffic = connection.execute(
-                "SELECT 1 FROM requests AS request WHERE " + " AND ".join(population) + " LIMIT 1",
-                population_parameters,
-            ).fetchone() is not None
+            saved_traffic = has_saved_traffic(connection, scope)
     except sqlite3.Error as exc:
         raise StorageError("The threat summary could not be loaded.") from exc
 
@@ -178,7 +188,7 @@ def read_threat_summary(path: Path, scope: SavedScope, filters: AlertFilters) ->
         "scope": normalized_scope,
         "as_of_commit_seq": scope.as_of_commit_seq,
         "read_at": read_at,
-        "has_saved_traffic": has_saved_traffic,
+        "has_saved_traffic": saved_traffic,
         "alert_filter": alert_filter,
         "total_alerts": sum(categories.values()),
         "distinct_categories": len(categories),
@@ -194,13 +204,5 @@ def read_threat_summary(path: Path, scope: SavedScope, filters: AlertFilters) ->
              "alert_filter": {**alert_filter, "endpoint": endpoint_ids[key], "include_unknown_endpoint": "false"}}
             for key in sorted(endpoints, key=lambda key: (-endpoints[key], key))
         ],
-        "timeline": {
-            "from_ts": bins.from_ts, "to_ts": bins.to_ts, "interval_minutes": bins.interval_minutes, "zone": "UTC",
-            "bins": [
-                {"from_ts": bucket.from_ts, "to_ts": bucket.to_ts, "count": bucket.count,
-                 "alert_filter": {**alert_filter, "from_ts": bucket.from_ts}
-                 | ({"to_ts": bucket.to_ts} if bucket.to_ts is not None else {})}
-                for bucket in bins.bins
-            ],
-        },
+        "timeline": bins.payload(alert_filter, "alert_filter"),
     }

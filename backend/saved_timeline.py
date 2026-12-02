@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 
 from backend.saved_records import next_saved_scope_bound
 
@@ -51,6 +52,17 @@ class Timeline:
     to_ts: str | None
     interval_minutes: int | None
     bins: tuple[TimeBin, ...] = ()
+
+    def payload(self, scope_filter: dict[str, object], filter_key: Literal["history_filter", "alert_filter"]) -> dict[str, object]:
+        return {
+            "from_ts": self.from_ts, "to_ts": self.to_ts, "interval_minutes": self.interval_minutes, "zone": "UTC",
+            "bins": [
+                {"from_ts": bucket.from_ts, "to_ts": bucket.to_ts, "count": bucket.count,
+                 filter_key: {**scope_filter, "from_ts": bucket.from_ts}
+                 | ({"to_ts": bucket.to_ts} if bucket.to_ts is not None else {})}
+                for bucket in self.bins
+            ],
+        }
 
 
 class SavedTimeline:
