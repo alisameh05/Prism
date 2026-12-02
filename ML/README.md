@@ -176,6 +176,8 @@ The from-scratch model work supplies `fit_logistic_regression`, `fit_decision_tr
 
 ## Qualify and reuse the training subset
 
+The [M2.5 verification record](../docs/PHASE_M2_QUALIFICATION.md) records the pinned WAMM replay and the current budget status.
+
 From `ML/`, run the budget workflow on the demo laptop with the three baseline adapters available.
 
 ```powershell
