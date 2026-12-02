@@ -52,12 +52,35 @@ def _reject_json_constant(_token: str) -> None:
     raise ValueError("Invalid JSON value")
 
 
-@router.post("")
+@router.post(
+    "",
+    status_code=201,
+    responses={200: {"description": "Committed Start replay"}},
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": BulkStartRequest.model_json_schema()}},
+    }},
+)
 async def start_bulk(request: Request) -> JSONResponse:
+    duplicate_field = False
+
+    def collect_fields(fields: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal duplicate_field
+        parsed = dict(fields)
+        duplicate_field = duplicate_field or len(parsed) != len(fields)
+        return parsed
+
     try:
-        payload = json.loads((await request.body()).decode("utf-8"), parse_int=float, parse_constant=_reject_json_constant)
+        payload = json.loads(
+            (await request.body()).decode("utf-8"),
+            parse_int=float,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=collect_fields,
+        )
     except (ValueError, ClientDisconnect, RecursionError):
         return api_error(400, "INVALID_JSON", "Request body must contain valid JSON.")
+    if duplicate_field:
+        return api_error(422, "INVALID_INPUT", "Request input is invalid.")
     try:
         body = BulkStartRequest.model_validate(payload)
     except ValidationError:

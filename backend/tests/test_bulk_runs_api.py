@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -72,6 +73,17 @@ class BulkRunApiTests(unittest.TestCase):
             self.assertLess(monotonic(), deadline, "bulk run did not settle")
             sleep(0.01)
 
+    def race_starts(self, client, *bodies):
+        barrier = Barrier(len(bodies))
+
+        def send_start(body):
+            barrier.wait(timeout=5)
+            return client.post(START, json=body)
+
+        with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
+            calls = [pool.submit(send_start, body) for body in bodies]
+            return sorted((call.result() for call in calls), key=lambda response: response.status_code)
+
     def test_staged_rows_settle_in_order_with_exact_saved_evidence(self):
         started = Event()
         release = Event()
@@ -109,7 +121,7 @@ class BulkRunApiTests(unittest.TestCase):
 
         self.assertEqual(result["counts"], {
             "data_records": 4, "rejected_at_validation": 1, "submitted_for_inference": 3,
-            "predicted": 3, "failed_at_inference": 0, "saved": 3,
+            "saved": 3,
         })
         for field in ("run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "validation"):
             self.assertEqual(result[field], initial[field])
@@ -142,21 +154,14 @@ class BulkRunApiTests(unittest.TestCase):
             ])
 
     def test_concurrent_identical_starts_dispatch_one_batch_and_replay_after_cleanup(self):
-        with self.client() as client:
+        with self.client() as client, patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer:
             body = self.body(self.stage(client)["staging_id"])
-            barrier = Barrier(2)
-
-            def send_start():
-                barrier.wait(timeout=5)
-                return client.post(START, json=body)
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                responses = [pool.submit(send_start) for _ in range(2)]
-                first, second = sorted((future.result() for future in responses), key=lambda item: item.status_code)
+            first, second = self.race_starts(client, body, body)
             self.assertEqual((first.status_code, second.status_code), (200, 201), [first.text, second.text])
             run_id = second.json()["run_id"]
             self.assertEqual(first.json()["run_id"], run_id)
             completed = self.completed(client, run_id)
+            infer.assert_called_once_with("first")
 
         with closing(sqlite3.connect(self.settings.db_path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM bulk_staging").fetchone(), (0,))
@@ -171,6 +176,17 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_error(client.post(START, json={**body, "staging_id": "missing"}), 409, "OPERATION_KEY_CONFLICT")
             self.assert_error(client.post(START, json={**body, "operation_key": "fresh-key"}), 409, "STAGING_ALREADY_USED")
 
+    def test_concurrent_distinct_starts_only_claim_the_stage_once(self):
+        with self.client() as client:
+            stage = self.stage(client)["staging_id"]
+            admitted, conflict = self.race_starts(
+                client, self.body(stage), self.body(stage, operation_key="bulk-key-002"),
+            )
+            self.assertEqual(admitted.status_code, 201, admitted.text)
+            self.assert_error(conflict, 409, "STAGING_ALREADY_USED")
+            completed = self.completed(client, admitted.json()["run_id"])
+            self.assertEqual(completed["counts"]["saved"], 1)
+
     def test_start_boundary_and_fresh_stage_errors_are_safe(self):
         with self.client() as client:
             stage = self.stage(client)["staging_id"]
@@ -182,6 +198,9 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_error(client.post(START, content=invalid_json, headers={"Origin": "https://bad.test"}), 403, "ORIGIN_FORBIDDEN")
             for content in (invalid_json, b"\xff", b'{"extra": NaN}'):
                 self.assert_error(client.post(START, content=content), 400, "INVALID_JSON")
+            duplicate_key = '{"operation_key":"PRIVATE_VALUE",' + json.dumps(body)[1:]
+            self.assert_error(client.post(START, content=duplicate_key), 422, "INVALID_INPUT")
+            self.assert_error(client.post(START, content=duplicate_key + "{"), 400, "INVALID_JSON")
             for field in body:
                 self.assert_error(client.post(START, json={key: value for key, value in body.items() if key != field}), 422, "INVALID_INPUT")
             for values in (

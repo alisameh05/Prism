@@ -1256,23 +1256,13 @@ def save_simulation_prediction(
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
-                "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
-                "parsed_metadata, reference_label, run_id) "
-                "VALUES (?, ?, 'simulation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
-                 class_label, confidence, inference_time_ms, request_text, parsed_metadata, reference_label, run_id),
+            insert_prediction_records(
+                connection, request_id=request_id, alert_id=alert_id, analyzed_at=analyzed_at, model_id=model_id,
+                model_revision=model_revision, provider=provider, classification=classification, class_id=class_id,
+                class_label=class_label, confidence=confidence, inference_time_ms=inference_time_ms,
+                request_text=request_text, parsed_metadata=parsed_metadata, mode="simulation", run_id=run_id,
+                reference_label=reference_label,
             )
-            if alert_id is not None:
-                endpoint = json.loads(parsed_metadata).get("endpoint")
-                connection.execute(
-                    "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
-                    "model_id, model_revision, provider, mode, run_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulation', ?)",
-                    (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
-                     model_revision, provider, run_id),
-                )
             updated_item = connection.execute(
                 "UPDATE run_items SET inference_state = 'succeeded', save_state = 'saved', "
                 "request_id = ?, alert_id = ? WHERE run_item_id = ? AND run_id = ? "

@@ -89,8 +89,6 @@ def _snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] 
             "data_records": matching_count,
             "rejected_at_validation": validation["rejected_records"],
             "submitted_for_inference": run["submitted_count"],
-            "predicted": run["saved_count"],
-            "failed_at_inference": run["inference_failed_count"],
             "saved": run["saved_count"],
         },
         "progress_incomplete": bool(run["progress_incomplete"]),

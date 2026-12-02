@@ -138,6 +138,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Start, run-ID read and control response | `#/$defs/SimulationSnapshot` |
 | Current simulation response | `#/$defs/CurrentSimulation` |
 | CSV validation response | `#/$defs/BulkValidation` |
+| Bulk Start request | `#/$defs/BulkStartRequest` |
+| Bulk Start and run-ID read response | `#/$defs/BulkRunSnapshot` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -147,11 +149,16 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
     "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
     "Provider": { "enum": ["trained", "mock"] },
     "BulkValidation": {
+      "allOf": [
+        { "$ref": "#/$defs/BulkValidationSummary" },
+        { "required": ["staging_id"], "properties": { "staging_id": { "type": "string", "minLength": 1 } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "BulkValidationSummary": {
       "type": "object",
-      "required": ["staging_id", "file_name", "data_records", "usable_records", "rejected_records", "rejections", "label_coverage"],
-      "additionalProperties": false,
+      "required": ["file_name", "data_records", "usable_records", "rejected_records", "rejections", "label_coverage"],
       "properties": {
-        "staging_id": { "type": "string", "minLength": 1 },
         "file_name": { "type": "string", "minLength": 1, "maxLength": 255 },
         "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
         "usable_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
@@ -420,6 +427,114 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
     "CurrentSimulation": {
       "anyOf": [{ "$ref": "#/$defs/SimulationSnapshot" }, { "type": "null" }]
     },
+    "BulkStartRequest": {
+      "type": "object",
+      "required": ["operation_key", "staging_id", "model_id", "expected_model_version", "expected_source"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "staging_id": { "type": "string", "pattern": "\\S" },
+        "model_id": { "type": "string", "pattern": "\\S" },
+        "expected_model_version": { "type": "string", "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" }
+      }
+    },
+    "BulkRunSnapshot": {
+      "type": "object",
+      "required": [
+        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "state",
+        "created_at", "updated_at", "finished_at", "validation", "counts", "progress_incomplete", "failure_reason", "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "type": "string" },
+        "mode": { "const": "bulk" },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "bundle_id": { "type": "string" },
+        "input_source": {
+          "type": "object", "required": ["staging_id", "file_name"], "additionalProperties": false,
+          "properties": { "staging_id": { "type": "string" }, "file_name": { "type": "string" } }
+        },
+        "state": { "enum": ["starting", "running", "completed", "interrupted", "failed"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": ["string", "null"], "format": "date-time" },
+        "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
+        "counts": {
+          "type": "object",
+          "required": ["data_records", "rejected_at_validation", "submitted_for_inference", "saved"],
+          "additionalProperties": false,
+          "properties": {
+            "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "rejected_at_validation": { "type": "integer", "minimum": 0, "maximum": 999 },
+            "submitted_for_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "saved": { "type": "integer", "minimum": 0, "maximum": 1000 }
+          }
+        },
+        "progress_incomplete": { "type": "boolean" },
+        "failure_reason": {
+          "type": ["object", "null"], "required": ["code"], "additionalProperties": false,
+          "properties": { "code": { "enum": ["PREDICTION_FAILED", "STORAGE_FAILED", "INTERNAL_ERROR"] } }
+        },
+        "items": {
+          "type": "object",
+          "required": ["rows", "matching_count", "page", "page_size", "total_pages"],
+          "additionalProperties": false,
+          "properties": {
+            "rows": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/BulkItem" } },
+            "matching_count": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "page": { "const": 1 },
+            "page_size": { "const": 50 },
+            "total_pages": { "type": "integer", "minimum": 1, "maximum": 20 }
+          }
+        }
+      }
+    },
+    "BulkItem": {
+      "type": "object",
+      "required": [
+        "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "save_state",
+        "prediction", "request_id", "alert_id", "reference_label", "reference_class_id", "evaluation_eligible",
+        "evaluation_exclusion_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_item_id": { "type": "string" },
+        "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
+        "validation_state": { "enum": ["valid", "rejected"] },
+        "validation_reason": { "enum": [null, "blank_request", "request_too_large"] },
+        "inference_state": { "enum": ["pending", "succeeded", "skipped"] },
+        "save_state": { "enum": ["pending", "saved", "not_applicable"] },
+        "prediction": { "anyOf": [{ "$ref": "#/$defs/BulkPrediction" }, { "type": "null" }] },
+        "request_id": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] },
+        "reference_label": { "type": ["string", "null"] },
+        "reference_class_id": { "type": ["string", "null"] },
+        "evaluation_eligible": { "type": "boolean" },
+        "evaluation_exclusion_reason": { "enum": [null, "absent_reference_label", "unrecognized_reference_label"] }
+      }
+    },
+    "BulkPrediction": {
+      "type": "object",
+      "required": [
+        "model_id", "model_version", "source", "class_id", "class_label", "classification", "confidence",
+        "inference_time_ms", "analyzed_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "class_id": { "type": "string" },
+        "class_label": { "type": "string" },
+        "classification": { "enum": ["normal", "malicious"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "inference_time_ms": { "type": "number", "minimum": 0 },
+        "analyzed_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "ApiError": {
       "type": "object",
       "required": ["error"],
@@ -678,7 +793,7 @@ Start requires an unexpired stage and a ready model with the expected version an
 
 Host and supplied mutation Origin checks precede JSON decoding (`400 INVALID_JSON`) and input validation (`422 INVALID_INPUT`). For a valid body, resolve known keys first (`409 OPERATION_KEY_CONFLICT` or `409 OPERATION_IN_PROGRESS` where applicable). Next check stage ownership and expiry (`409 STAGING_ALREADY_USED` or `404 RECORD_NOT_FOUND`), then model ID, readiness and identity (`422 UNKNOWN_MODEL`, `503 MODEL_UNAVAILABLE`, `409 MODEL_REVISION_MISMATCH`). Unverified storage returns `500 STORAGE_FAILED` with the safe error envelope.
 
-Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. `counts` contains `data_records`, `rejected_at_validation`, `submitted_for_inference`, `predicted`, `failed_at_inference`, and `saved`. The initial snapshot is `starting`, admitted work enters `running`, and a successful batch ends `completed`. Failure context uses `progress_incomplete` and nullable `failure_reason`. Unknown IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
+Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. `counts` contains `data_records`, `rejected_at_validation`, `submitted_for_inference`, and `saved`. The initial snapshot is `starting`, admitted work enters `running`, and a successful batch ends `completed`. Failure context uses `progress_incomplete` and nullable `failure_reason`. Unknown IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
 
 `items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. This slice exposes the first 50 items by CSV record number, including rejected rows and their stable `run_item_id`. A saved row includes `prediction` with the v1 prediction fields and `analyzed_at`, `request_id`, and `alert_id` for malicious verdicts. The raw request is available as saved evidence through its linked request record. Evaluation eligibility describes the staged reference mapping. Public key lookup, page selection, detailed failure outcomes, and evaluation metrics follow in later B5 slices.
 
