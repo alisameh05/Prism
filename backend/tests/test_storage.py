@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from backend.storage import StorageError, connect_database, initialize_database
+from backend.storage import SCHEMA_VERSION, StorageError, connect_database, initialize_database
 
 
 class TestDurableStorage(unittest.TestCase):
@@ -46,7 +46,7 @@ class TestDurableStorage(unittest.TestCase):
                 ).fetchone()
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
             self.assertEqual(row, (1, "req_prior_b1", None))
-        self.assertEqual(version, 6)
+        self.assertEqual(version, SCHEMA_VERSION)
 
     def test_fastapi_startup_reconciles_before_first_request_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

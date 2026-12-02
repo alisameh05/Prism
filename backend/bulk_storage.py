@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 from uuid import uuid4
 
 from backend.storage import OperationConflict, StorageError, connect_database, insert_prediction_records
+from core.metrics import classification_metrics
 
 if TYPE_CHECKING:
     from backend.services.bulk_validation import StagedRow
@@ -54,12 +55,42 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _evaluation_snapshot(
+    pairs: list[tuple[str, str]], class_ids_json: str | None, predicted: int, complete: bool,
+) -> dict[str, object]:
+    reason = None
+    if not pairs:
+        class_ids = ()
+        reason = "no_eligible_predictions"
+    elif class_ids_json is not None:
+        class_ids = json.loads(class_ids_json)
+    else:
+        represented = {class_id for pair in pairs for class_id in pair}
+        # Legacy runs retain the class IDs, and label maps always put normal first.
+        class_ids = sorted(represented, key=lambda class_id: (class_id != "normal", class_id))
+        if len(represented - {"normal"}) > 1:
+            reason = "class_order_unavailable"
+    metrics = classification_metrics(pairs, class_ids)
+    ordered_support = metrics.reference_support if reason is None else ()
+    return {
+        "eligible_for_evaluation": len(pairs),
+        "coverage_denominator": predicted,
+        "accuracy": metrics.accuracy,
+        "macro_f1": metrics.macro_f1,
+        "included_class_ids": [class_id for class_id, _ in ordered_support],
+        "reference_support": [{"class_id": class_id, "support": support} for class_id, support in ordered_support],
+        "complete": complete,
+        "unavailable_reason": reason,
+    }
+
+
 def _snapshot(
     connection: sqlite3.Connection, run_id: str, *, page: int = 1, page_size: int = DEFAULT_BULK_PAGE_SIZE,
 ) -> dict[str, object] | None:
     run = connection.execute(
-        "SELECT runs.*, bulk_runs.staging_id, bulk_runs.validation_summary FROM runs "
-        "LEFT JOIN bulk_runs USING (run_id) WHERE run_id = ? AND mode = 'bulk'", (run_id,),
+        "SELECT runs.*, bulk_runs.staging_id, bulk_runs.validation_summary, bulk_run_class_orders.class_ids FROM runs "
+        "LEFT JOIN bulk_runs USING (run_id) LEFT JOIN bulk_run_class_orders USING (run_id) "
+        "WHERE run_id = ? AND mode = 'bulk'", (run_id,),
     ).fetchone()
     if run is None:
         if connection.execute("SELECT 1 FROM bulk_runs WHERE run_id = ?", (run_id,)).fetchone() is not None:
@@ -105,24 +136,29 @@ def _snapshot(
         })
     verdict_counts = {"normal": 0, "malicious": 0}
     category_counts: dict[str, int] = {}
-    totals = connection.execute(
+    predictions = connection.execute(
         "SELECT COALESCE(req.classification, unsaved.classification), COALESCE(req.class_id, unsaved.class_id), "
-        "count(*), count(req.request_id)"
+        "req.request_id IS NOT NULL, CASE WHEN item.validation_state = 'valid' AND item.evaluation_eligible = 1 "
+        "THEN item.reference_class_id END"
         + _ITEM_PREDICTION_JOINS
         + "LEFT JOIN alerts AS alert ON alert.alert_id = item.alert_id AND alert.request_id = req.request_id "
         + "WHERE item.run_id = ? AND item.inference_state = 'succeeded' "
         "AND (unsaved.run_item_id IS NOT NULL OR (req.request_id IS NOT NULL "
-        "AND CASE WHEN req.classification = 'malicious' THEN alert.alert_id IS NOT NULL ELSE item.alert_id IS NULL END)) "
-        "GROUP BY 1, 2", (run_id,),
+        "AND CASE WHEN req.classification = 'malicious' THEN alert.alert_id IS NOT NULL ELSE item.alert_id IS NULL END))",
+        (run_id,),
     )
     confirmed_saved = 0
-    for verdict, class_id, count, saved in totals:
-        verdict_counts[verdict] += count
-        category_counts[class_id] = category_counts.get(class_id, 0) + count
+    eligible_pairs: list[tuple[str, str]] = []
+    for verdict, class_id, saved, reference_class_id in predictions:
+        verdict_counts[verdict] += 1
+        category_counts[class_id] = category_counts.get(class_id, 0) + 1
         confirmed_saved += saved
+        if reference_class_id is not None:
+            eligible_pairs.append((reference_class_id, class_id))
     predicted = sum(verdict_counts.values())
     if (confirmed_saved, predicted - confirmed_saved) != (run["saved_count"], run["storage_failed_count"]):
         raise StorageError("Bulk prediction evidence could not be loaded.")
+    complete = predicted + run["inference_failed_count"] == validation["usable_records"]
     return {
         **model,
         **{field: run[field] for field in ("run_id", "mode", "bundle_id", "state", "created_at", "updated_at", "finished_at")},
@@ -141,8 +177,9 @@ def _snapshot(
             "verdict_counts": verdict_counts,
             "category_counts": category_counts,
             "verdict_denominator": predicted,
-            "complete": predicted + run["inference_failed_count"] == validation["usable_records"],
+            "complete": complete,
         },
+        "evaluation": _evaluation_snapshot(eligible_pairs, run["class_ids"], predicted, complete),
         "progress_incomplete": bool(run["progress_incomplete"]),
         "failure_reason": json.loads(run["failure_reason"]) if run["failure_reason"] else None,
         "items": {
@@ -219,7 +256,7 @@ def lookup_bulk_start(path: Path, start: BulkStart) -> dict[str, object] | BulkS
 
 
 def admit_bulk(
-    path: Path, start: BulkStart, stage_identity: BulkStageIdentity, bundle_id: str,
+    path: Path, start: BulkStart, stage_identity: BulkStageIdentity, bundle_id: str, class_ids: tuple[str, ...],
 ) -> tuple[dict[str, object], bool]:
     """Claim the stage through its unique run link and commit the run and Start together."""
     run_id = str(uuid4())
@@ -243,6 +280,9 @@ def admit_bulk(
             connection.execute(
                 "INSERT INTO bulk_runs (run_id, staging_id, input_identity, validation_summary) VALUES (?, ?, ?, ?)",
                 (run_id, start.staging_id, stage_identity.input_identity, json.dumps(payload["validation"])),
+            )
+            connection.execute(
+                "INSERT INTO bulk_run_class_orders (run_id, class_ids) VALUES (?, ?)", (run_id, json.dumps(class_ids)),
             )
             connection.executemany(
                 "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, inference_state, "

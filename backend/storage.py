@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple
 from uuid import uuid4
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
 _NONTERMINAL_RUN = f"state NOT IN ({', '.join('?' for _ in TERMINAL_RUN_STATES)})"
 _UNSETTLED_RUN_ITEMS = (
@@ -284,6 +284,17 @@ CREATE TRIGGER IF NOT EXISTS bulk_runs_keep_provenance_immutable
 BEFORE UPDATE ON bulk_runs
 BEGIN
     SELECT RAISE(ABORT, 'bulk run provenance is immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS bulk_run_class_orders (
+    run_id TEXT PRIMARY KEY REFERENCES bulk_runs(run_id) ON DELETE CASCADE,
+    class_ids TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS bulk_run_class_orders_keep_order_immutable
+BEFORE UPDATE ON bulk_run_class_orders
+BEGIN
+    SELECT RAISE(ABORT, 'bulk run class order is immutable');
 END;
 
 CREATE TABLE IF NOT EXISTS run_items (
@@ -822,7 +833,7 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
             migration = (
                 "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"

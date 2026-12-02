@@ -20,10 +20,11 @@ from starlette.types import Message, Receive, Scope, Send
 from backend.bulk_storage import admit_bulk, save_bulk_item
 from backend.config import Settings
 from backend.main import create_app
-from backend.services.development_mock import predict_mock
+from backend.services.development_mock import MOCK_LABEL_MAP, predict_mock
 from backend.services.inference import PredictionFailedError
 from backend.storage import ManagedConnection, StorageError
 from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays, write_valid_sample_pack
+from core.contracts import ClassDefinition
 
 
 START = "/api/v1/runs/bulk"
@@ -205,6 +206,9 @@ class BulkRunApiTests(unittest.TestCase):
     def test_mixed_outcomes_stay_in_order_and_counts_include_confirmed_unsaved_predictions(self):
         last_started = Event()
         release = Event()
+        labels = replace(MOCK_LABEL_MAP, classes=(
+            *MOCK_LABEL_MAP.classes, ClassDefinition(2, "other", "Other", ("Other",)),
+        ))
 
         def fixture_prediction(request_text):
             if request_text == "failed-input":
@@ -213,11 +217,16 @@ class BulkRunApiTests(unittest.TestCase):
                 last_started.set()
                 if not release.wait(5):
                     raise TimeoutError("test did not release inference")
-            return (0, 0.8) if request_text == "normal-input" else (1, 0.9)
+                return 2, 0.9
+            return 0, 0.8
 
         csv = (b"request,label\nnormal-input,normal\n ,rejected-label\nfailed-input,normal\n"
                b"rolled-back-input,malicious\nlast-input,unknown\n")
-        with self.client() as client, patch("backend.services.inference.predict_mock", side_effect=fixture_prediction):
+        with (
+            patch("backend.services.registry.MOCK_LABEL_MAP", labels),
+            self.client() as client,
+            patch("backend.services.inference.predict_mock", side_effect=fixture_prediction),
+        ):
             with closing(sqlite3.connect(self.settings.db_path)) as db, db:
                 db.execute("CREATE TRIGGER refuse_item_save BEFORE UPDATE OF request_id ON run_items "
                            "WHEN NEW.record_number = 5 BEGIN SELECT RAISE(ABORT, 'PRIVATE_VALUE'); END")
@@ -236,10 +245,12 @@ class BulkRunApiTests(unittest.TestCase):
                     "predicted": 2, "failed_at_inference": 1, "saved": 1, "failed_at_save": 1,
                 })
                 self.assertEqual(active["observed"], {
-                    "verdict_counts": {"normal": 1, "malicious": 1},
-                    "category_counts": {"normal": 1, "malicious": 1},
+                    "verdict_counts": {"normal": 2, "malicious": 0},
+                    "category_counts": {"normal": 2},
                     "verdict_denominator": 2, "complete": False,
                 })
+                self.assertEqual(active["evaluation"]["coverage_denominator"], 2)
+                self.assertFalse(active["evaluation"]["complete"])
                 self.assertEqual([row["record_number"] for row in active["items"]["rows"]], [5, 6])
                 pending = active["items"]["rows"][1]
                 self.assertEqual((pending["inference_state"], pending["save_state"]), ("pending", "pending"))
@@ -254,16 +265,26 @@ class BulkRunApiTests(unittest.TestCase):
             for snapshot in (page_one, page_two, self.read(client, run_id, page=3, page_size=3)):
                 self.assertEqual(snapshot["counts"], result["counts"])
                 self.assertEqual(snapshot["observed"], result["observed"])
+                self.assertEqual(snapshot["evaluation"], result["evaluation"])
                 self.assertEqual(snapshot["items"]["matching_count"], 5)
             self.assertEqual(result["counts"], {
                 "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4,
                 "predicted": 3, "failed_at_inference": 1, "saved": 2, "failed_at_save": 1,
             })
             self.assertEqual(result["observed"], {
-                "verdict_counts": {"normal": 1, "malicious": 2},
-                "category_counts": {"normal": 1, "malicious": 2},
+                "verdict_counts": {"normal": 2, "malicious": 1},
+                "category_counts": {"normal": 2, "other": 1},
                 "verdict_denominator": 3, "complete": True,
             })
+            evaluation = result["evaluation"]
+            self.assertAlmostEqual(evaluation["macro_f1"], 1 / 3)
+            self.assertEqual({key: value for key, value in evaluation.items() if key != "macro_f1"}, {
+                "eligible_for_evaluation": 2, "coverage_denominator": 3, "accuracy": 0.5,
+                "included_class_ids": ["normal", "malicious"],
+                "reference_support": [{"class_id": "normal", "support": 1}, {"class_id": "malicious", "support": 1}],
+                "complete": True, "unavailable_reason": None,
+            })
+            self.assertEqual(active["evaluation"], {**evaluation, "coverage_denominator": 2, "complete": False})
             self.assertFalse(result["progress_incomplete"])
             self.assert_recovered(client, body, result)
 
@@ -287,8 +308,8 @@ class BulkRunApiTests(unittest.TestCase):
                          ("succeeded", None, "failed", "storage_failed", None, None))
         self.assertEqual(unsaved["prediction"], active["items"]["rows"][0]["prediction"])
         self.assertEqual({k: v for k, v in unsaved["prediction"].items() if k not in {"analyzed_at", "inference_time_ms"}}, {
-            "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "classification": "malicious",
-            "class_id": "malicious", "class_label": "Malicious", "confidence": 0.9,
+            "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "classification": "normal",
+            "class_id": "normal", "class_label": "Normal", "confidence": 0.8,
         })
         self.assertRegex(unsaved["prediction"]["analyzed_at"], r"Z$")
         self.assertGreaterEqual(unsaved["prediction"]["inference_time_ms"], 0)
@@ -308,6 +329,75 @@ class BulkRunApiTests(unittest.TestCase):
                              [(normal["request_id"], "normal-input"), (malicious["request_id"], "last-input")])
             self.assertEqual(db.execute("SELECT alert_id, request_id, run_id FROM alerts").fetchall(),
                              [(malicious["alert_id"], malicious["request_id"], run_id)])
+
+    def test_fully_labeled_runs_score_exact_classes_in_the_admitted_order(self):
+        classes = [
+            {"index": index, "class_id": class_id, "display_label": class_id, "source_labels": [class_id]}
+            for index, class_id in enumerate(("normal", "zeta", "alpha", "unused"))
+        ]
+        build_valid_bundle(self.settings.bundle_dir, classes=classes, bias=np.array([0.0, 0.0, 1.0, 0.0]))
+        with self.client() as client:
+            results = []
+            for reference in ("zeta", "alpha"):
+                stage = self.stage(client, f"request,label\nfirst,{reference}\nsecond,normal\n".encode())
+                body = self.body(
+                    stage["staging_id"], operation_key=f"bulk-key-{reference}", model_id="logistic_regression",
+                    expected_model_version="lr-fixture-1", expected_source="trained",
+                )
+                response = client.post(START, json=body)
+                self.assertEqual(response.status_code, 201, response.text)
+                results.append(self.completed(client, response.json()["run_id"]))
+
+        for result in results:
+            self.assertEqual(result["evaluation"]["eligible_for_evaluation"], 2)
+            self.assertEqual(result["evaluation"]["coverage_denominator"], 2)
+        before, after = results
+        prediction_before, prediction_after = (result["items"]["rows"][0]["prediction"] for result in results)
+        self.assertEqual(prediction_before["class_id"], "alpha")
+        for field in ("class_id", "classification", "confidence"):
+            self.assertEqual(prediction_before[field], prediction_after[field])
+        self.assertEqual(before["evaluation"]["accuracy"], 0.0)
+        self.assertEqual(before["evaluation"]["macro_f1"], 0.0)
+        self.assertEqual(before["evaluation"]["included_class_ids"], ["normal", "zeta", "alpha"])
+        self.assertEqual(before["evaluation"]["reference_support"], [
+            {"class_id": "normal", "support": 1}, {"class_id": "zeta", "support": 1},
+            {"class_id": "alpha", "support": 0},
+        ])
+        self.assertEqual(after["evaluation"]["accuracy"], 0.5)
+        self.assertAlmostEqual(after["evaluation"]["macro_f1"], 1 / 3)
+        self.assertEqual(after["evaluation"]["included_class_ids"], ["normal", "alpha"])
+
+        settings_without_bundle = replace(self.settings, bundle_dir=self.settings.bundle_dir / "missing", allow_mocks=False)
+        with self.client(settings_without_bundle) as client:
+            for result in results:
+                self.assertEqual(self.read(client, result["run_id"])["evaluation"], result["evaluation"])
+
+        with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+            db.execute("DROP TABLE bulk_run_class_orders")
+            db.execute("PRAGMA user_version = 6")
+        with self.client(settings_without_bundle) as client:
+            legacy_multiclass = self.read(client, before["run_id"])["evaluation"]
+            self.assertEqual(legacy_multiclass, {
+                **before["evaluation"], "included_class_ids": [], "reference_support": [],
+                "unavailable_reason": "class_order_unavailable",
+            })
+            self.assertEqual(self.read(client, after["run_id"])["evaluation"], after["evaluation"])
+
+    def test_unlabeled_run_keeps_observed_predictions_and_reports_zero_coverage(self):
+        with self.client() as client:
+            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            initial = response.json()
+            unavailable = {
+                "eligible_for_evaluation": 0, "coverage_denominator": 0, "accuracy": None, "macro_f1": None,
+                "included_class_ids": [], "reference_support": [], "complete": False,
+                "unavailable_reason": "no_eligible_predictions",
+            }
+            self.assertEqual(initial["evaluation"], unavailable)
+            result = self.completed(client, initial["run_id"])
+            self.assertEqual(result["observed"]["verdict_denominator"], 2)
+            self.assertEqual(result["evaluation"], {**unavailable, "coverage_denominator": 2, "complete": True})
 
     def test_staged_rows_settle_in_order_with_exact_saved_evidence(self):
         started = Event()
@@ -431,7 +521,7 @@ class BulkRunApiTests(unittest.TestCase):
         with self.client() as client, patch(
             "backend.services.bulk.run_inference", side_effect=PredictionFailedError("PRIVATE_VALUE"),
         ) as infer:
-            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            body = self.body(self.stage(client, b"request,label\nfirst,normal\nsecond,malicious\n")["staging_id"])
             response = client.post(START, json=body)
             self.assertEqual(response.status_code, 201, response.text)
             failed = self.settled(client, response.json()["run_id"])
@@ -445,6 +535,11 @@ class BulkRunApiTests(unittest.TestCase):
             self.assertEqual(failed["observed"], {
                 "verdict_counts": {"normal": 0, "malicious": 0}, "category_counts": {},
                 "verdict_denominator": 0, "complete": True,
+            })
+            self.assertEqual(failed["evaluation"], {
+                "eligible_for_evaluation": 0, "coverage_denominator": 0, "accuracy": None, "macro_f1": None,
+                "included_class_ids": [], "reference_support": [], "complete": True,
+                "unavailable_reason": "no_eligible_predictions",
             })
             self.assertEqual([(row["record_number"], row["inference_reason"]) for row in failed["items"]["rows"]],
                              [(2, "prediction_failed"), (3, "prediction_failed")])
@@ -649,6 +744,7 @@ class BulkRunApiTests(unittest.TestCase):
             previous = self.completed(client, run_id)
         with closing(sqlite3.connect(self.settings.db_path)) as db, db:
             db.execute("DROP TABLE bulk_unsaved_predictions")
+            db.execute("DROP TABLE bulk_run_class_orders")
             db.execute("PRAGMA user_version = 5")
         with self.client() as client:
             self.assertEqual(self.read(client, run_id), previous)
@@ -714,8 +810,10 @@ class BulkRunApiTests(unittest.TestCase):
             self.assertIsNotNone(interrupted["finished_at"])
             self.assertTrue(interrupted["progress_incomplete"])
             for field in ("run_id", "mode", "input_source", "model_id", "model_version", "source", "bundle_id",
-                          "created_at", "validation", "counts", "observed", "items"):
+                          "created_at", "validation", "counts", "observed", "evaluation", "items"):
                 self.assertEqual(interrupted[field], active[field], field)
+            self.assertFalse(interrupted["evaluation"]["complete"])
+            self.assertEqual(interrupted["evaluation"]["eligible_for_evaluation"], 1)
             first, second, rejected, third = interrupted["items"]["rows"]
             self.assertIsNotNone(first["alert_id"])
             self.assertEqual(rejected["validation_state"], "rejected")
