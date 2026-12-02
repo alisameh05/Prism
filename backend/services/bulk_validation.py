@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterator
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 from typing import Literal, TypedDict
 
 from backend.config import MAX_REQUEST_TEXT_BYTES
 from backend.storage import create_bulk_stage
+from core.contracts import LabelMap
 
 
 MAX_CSV_BYTES = 5 * 1024 * 1024
@@ -28,15 +31,25 @@ class UploadTooLarge(ValueError):
     """The upload exceeded a configured limit."""
 
 
+class ReferenceMapUnavailable(RuntimeError):
+    """A usable row supplies a label without an applicable class map."""
+
+
 class RowRejection(TypedDict):
     record_number: int
     reason: Literal["blank_request", "request_too_large"]
 
 
-class StagedRow(TypedDict):
+class UsableRow(TypedDict):
     record_number: int
     request_text: str
     reference_label: str | None
+
+
+class StagedRow(UsableRow):
+    mapped_reference_class_id: str | None
+    eval_eligible: bool
+    evaluation_exclusion_reason: Literal["absent_reference_label", "unrecognized_reference_label"] | None
 
 
 class LabelCoverage(TypedDict):
@@ -51,7 +64,7 @@ class ValidationSummary(TypedDict):
     usable_records: int
     rejected_records: int
     rejections: list[RowRejection]
-    label_coverage: LabelCoverage | None
+    label_coverage: LabelCoverage
 
 
 class ValidationResult(ValidationSummary):
@@ -93,7 +106,55 @@ def _csv_records(text: str) -> Iterator[list[str]]:
         yield fields
 
 
-def validate_and_stage(db_path: Path, content: bytearray, file_name: str) -> ValidationResult:
+def label_map_identity(label_map: LabelMap) -> str:
+    """Fingerprint the validated map for comparison with the admitted model's map."""
+    canonical_json = json.dumps(label_map.to_dict(), sort_keys=True, separators=(",", ":"))
+    return sha256(canonical_json.encode("utf-8")).hexdigest()
+
+
+def _unique_reference_aliases(label_map: LabelMap) -> dict[str, str]:
+    matches: defaultdict[str, set[str]] = defaultdict(set)
+    for label in label_map.classes:
+        for alias in (label.class_id, label.display_label, *label.source_labels):
+            matches[alias.strip().casefold()].add(label.class_id)
+    if len(label_map.classes) == 2:
+        matches["legitimate"].add("normal")
+        matches["normal"].add("normal")
+    return {alias: next(iter(class_ids)) for alias, class_ids in matches.items() if len(class_ids) == 1}
+
+
+def _map_references(
+    rows: list[UsableRow], label_map: LabelMap | None,
+) -> tuple[list[StagedRow], LabelCoverage]:
+    aliases = _unique_reference_aliases(label_map) if label_map is not None else {}
+    coverage: LabelCoverage = {"eligible_count": 0, "unrecognized_count": 0, "absent_count": 0}
+    staged: list[StagedRow] = []
+    for row in rows:
+        reference = (row["reference_label"] or "").strip().casefold()
+        class_id = aliases.get(reference)
+        if not reference:
+            coverage["absent_count"] += 1
+            reason = "absent_reference_label"
+        elif label_map is None:
+            raise ReferenceMapUnavailable
+        elif class_id is None:
+            coverage["unrecognized_count"] += 1
+            reason = "unrecognized_reference_label"
+        else:
+            coverage["eligible_count"] += 1
+            reason = None
+        staged.append({
+            **row,
+            "mapped_reference_class_id": class_id,
+            "eval_eligible": class_id is not None,
+            "evaluation_exclusion_reason": reason,
+        })
+    return staged, coverage
+
+
+def validate_and_stage(
+    db_path: Path, content: bytearray, file_name: str, label_map: LabelMap | None,
+) -> ValidationResult:
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -108,7 +169,7 @@ def validate_and_stage(db_path: Path, content: bytearray, file_name: str) -> Val
     request_column = request_columns[0]
     reference_column = reference_columns[0] if reference_columns else None
 
-    rows: list[StagedRow] = []
+    rows: list[UsableRow] = []
     rejections: list[RowRejection] = []
     for record_number, fields in enumerate(records, start=2):
         if record_number > MAX_DATA_RECORDS + 1:
@@ -131,9 +192,7 @@ def validate_and_stage(db_path: Path, content: bytearray, file_name: str) -> Val
     if not rows:
         raise InvalidUpload("CSV contains no usable request records.")
 
-    coverage: LabelCoverage | None = None
-    if all(not (row["reference_label"] or "").strip() for row in rows):
-        coverage = {"eligible_count": 0, "unrecognized_count": 0, "absent_count": len(rows)}
+    staged_rows, coverage = _map_references(rows, label_map)
     validation: ValidationSummary = {
         "file_name": file_name,
         "data_records": len(rows) + len(rejections),
@@ -143,6 +202,14 @@ def validate_and_stage(db_path: Path, content: bytearray, file_name: str) -> Val
         "label_coverage": coverage,
     }
     staging_id = create_bulk_stage(
-        db_path, input_identity=sha256(content).hexdigest(), staged_data={"rows": rows, "validation": validation},
+        db_path,
+        input_identity=sha256(content).hexdigest(),
+        staged_data={
+            "rows": staged_rows,
+            "validation": validation,
+            "label_map_identity": (
+                label_map_identity(label_map) if label_map is not None and coverage["absent_count"] < len(rows) else None
+            ),
+        },
     )
     return {"staging_id": staging_id, **validation}

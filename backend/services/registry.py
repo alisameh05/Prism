@@ -57,7 +57,7 @@ class ModelRegistry:
         bundle_id: str | None,
         dataset_revision: str | None,
         split_ids: Mapping[str, str] | None,
-        sample_pack_label_map: LabelMap | None,
+        installed_label_map: LabelMap | None,
         models: Mapping[str, ModelEntry],
         sample_pack_state: ComponentReadiness,
         benchmark_evidence_state: ComponentReadiness,
@@ -67,7 +67,7 @@ class ModelRegistry:
         self.bundle_id = bundle_id
         self.dataset_revision = dataset_revision
         self.split_ids = dict(split_ids) if split_ids is not None else None
-        self._sample_pack_label_map = sample_pack_label_map
+        self._installed_label_map = installed_label_map
         self._models = {model_id: models[model_id] for model_id in MODEL_IDS}
         self.startup_sample_pack_state = sample_pack_state
         self._benchmark_evidence_state = benchmark_evidence_state
@@ -91,6 +91,13 @@ class ModelRegistry:
             for model_id, entry in self._models.items()
             if entry.status == "ready" and entry.source == "trained" and entry.model_version is not None
         }
+
+    @property
+    def bulk_label_map(self) -> LabelMap | None:
+        """Resolve the class map before a bulk model is selected."""
+        if self._installed_label_map is not None:
+            return self._installed_label_map
+        return next((entry.label_map for entry in self._models.values() if entry.source == "mock"), None)
 
     def check_storage_readiness(self) -> ComponentReadiness:
         """Perform a non-mutating check against the initialized SQLite store."""
@@ -136,7 +143,7 @@ class ModelRegistry:
             self.samples_dir,
             dataset_revision=self.dataset_revision,
             split_ids=self.split_ids,
-            label_map=self._sample_pack_label_map,
+            label_map=self._installed_label_map,
         )
 
     def readiness(self) -> dict[str, Any]:
@@ -184,12 +191,11 @@ def build_registry(settings: Settings) -> ModelRegistry:
             handle=outcome.handle if outcome.status == "ready" else None,
         )
 
-    sample_pack_label_map = loaded.label_map
     sample_pack_state = validate_sample_pack(
         settings.samples_dir,
         dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
         split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
-        label_map=sample_pack_label_map,
+        label_map=loaded.label_map,
     ).readiness
     benchmark_evidence_state = check_benchmark_evidence_readiness(
         settings.bundle_dir,
@@ -209,7 +215,7 @@ def build_registry(settings: Settings) -> ModelRegistry:
         bundle_id=loaded.manifest.bundle_id if loaded.manifest is not None else None,
         dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
         split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
-        sample_pack_label_map=sample_pack_label_map,
+        installed_label_map=loaded.label_map,
         models=entries,
         sample_pack_state=sample_pack_state,
         benchmark_evidence_state=benchmark_evidence_state,

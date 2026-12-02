@@ -168,13 +168,13 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           }
         },
         "label_coverage": {
-          "type": ["object", "null"],
+          "type": "object",
           "required": ["eligible_count", "unrecognized_count", "absent_count"],
           "additionalProperties": false,
           "properties": {
-            "eligible_count": { "const": 0 },
-            "unrecognized_count": { "const": 0 },
-            "absent_count": { "type": "integer", "minimum": 1, "maximum": 1000 }
+            "eligible_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "unrecognized_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "absent_count": { "type": "integer", "minimum": 0, "maximum": 1000 }
           }
         }
       }
@@ -637,21 +637,25 @@ Use RFC 4180 quoting, UTF-8 encoding and optional leading UTF-8 BOM. CRLF and LF
 
 An empty logical record or whitespace-only request cell is rejected with `blank_request`. A nonblank request over **65,536 decoded UTF-8 bytes** is rejected with `request_too_large`. The API finishes validating the upload before committing the stage and preserves usable request and reference cells as decoded. The stage stores original record numbers, validation metadata, and the SHA-256 of the uploaded CSV bytes. It expires 30 minutes after creation. Publishing a new stage removes expired unclaimed stages. Validation creates no run, prediction, or alert.
 
-Successful validation returns `200` with this shape. In B5.1, uploads with no nonblank supplied reference among usable records report all usable records as absent. If a usable record supplies a nonblank reference, B5.1 returns `label_coverage: null` and preserves the value for mapping in B5.2.
+Validation trims supplied reference values for matching and compares them case-insensitively with the installed class map's `class_id`, `display_label`, and `source_labels`. A two-class map also accepts `legitimate` and `normal` for the normal class. A value is eligible for evaluation when all its matches identify a single class. A nonblank value with no matches or matches to multiple classes is unrecognized. A blank value or missing label column is absent. Both leave request usability unchanged.
+
+Validation uses the installed trained class map when available. If it is unavailable and development mocks are active, validation uses their configured map. Uploads without any nonblank reference on a usable record can be staged without a map. For each usable record the stage keeps the decoded reference separately from the mapped class ID and records evaluation eligibility. Ineligible rows carry `absent_reference_label` or `unrecognized_reference_label`. If a usable row supplies a nonblank reference, the stage stores a SHA-256 identity of the validated map so bulk admission can check compatibility with the selected model.
+
+Successful validation returns `200` with this shape. The three `label_coverage` counts always sum to `usable_records` and exclude validation-rejected records.
 
 ```json
 {
   "staging_id": "6e47e4de-6a77-411c-818b-60d5849ae891",
   "file_name": "upload.csv",
-  "data_records": 2,
-  "usable_records": 1,
+  "data_records": 4,
+  "usable_records": 3,
   "rejected_records": 1,
   "rejections": [{ "record_number": 3, "reason": "blank_request" }],
-  "label_coverage": { "eligible_count": 0, "unrecognized_count": 0, "absent_count": 1 }
+  "label_coverage": { "eligible_count": 1, "unrecognized_count": 1, "absent_count": 1 }
 }
 ```
 
-The standard Host and supplied mutation Origin checks precede upload handling. Unsupported upload media return `415 UNSUPPORTED_MEDIA_TYPE`. A content, multipart body or data record limit breach returns `413 PAYLOAD_TOO_LARGE`. Unreadable or malformed uploads, invalid UTF-8, inconsistent field counts, missing or ambiguous headers, and zero usable records return `422 INVALID_INPUT`. Empty logical records can have zero fields and are handled as row rejections. A storage failure returns `500 STORAGE_FAILED`. All responses use `Cache-Control: no-store`. Errors and operational logs omit filenames, paths and cell values.
+The standard Host and supplied mutation Origin checks precede upload handling. Unsupported upload media return `415 UNSUPPORTED_MEDIA_TYPE`. A content, multipart body or data record limit breach returns `413 PAYLOAD_TOO_LARGE`. Unreadable or malformed uploads, invalid UTF-8, inconsistent field counts, missing or ambiguous headers, and zero usable records return `422 INVALID_INPUT`. Empty logical records can have zero fields and are handled as row rejections. After CSV validation, a nonblank reference on a usable record with no applicable class map returns `503 MODEL_UNAVAILABLE` and creates no stage. A storage failure returns `500 STORAGE_FAILED`. All responses use `Cache-Control: no-store`. Errors and operational logs omit filenames, paths and cell values.
 
 #### Bulk run results
 
@@ -800,14 +804,14 @@ The application workstream owns wire contracts before independent frontend and b
 | --- | --- | --- |
 | D1 | Bulk-start key binding and recovery. Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 owns the bulk extension. I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
-| D3 | Stage admission and ownership, bulk start/status paths, progress and result schemas, partial count semantics and access to row results. | B5.1 publishes the [validation and staging route](#validate-and-stage-csv), upload media types, validation response and 30-minute expiry for unclaimed stages. Finish the run contract before bulk integration. |
+| D3 | Stage admission and ownership, bulk start/status paths, progress and result schemas, partial count semantics and access to row results. | B5.1 publishes the [validation and staging route](#validate-and-stage-csv), upload media types, validation response and 30-minute expiry for unclaimed stages. B5.2 completes validation coverage and records the map identity for admission. Finish the run contract before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
 | D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
-| D8 | CSV reference label mapping, installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5.1 publishes [CSV format and limits](#validate-and-stage-csv). See the [laptop evidence and release gate](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence). |
+| D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5.1 and B5.2 publish [CSV format, limits and reference-label mapping](#validate-and-stage-csv). See the [laptop evidence and release gate](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 publishes [CSV upload errors and precedence](#validate-and-stage-csv). See [Errors and readiness](#errors-and-readiness). |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 and B5.2 publish [CSV upload errors and precedence](#validate-and-stage-csv), including `MODEL_UNAVAILABLE` for reference mapping. See [Errors and readiness](#errors-and-readiness). |
 
 #### D2 sample-pack readiness (B2.5)
 
