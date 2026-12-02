@@ -10,7 +10,14 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from backend.errors import api_error
-from backend.services.bulk_validation import MAX_CSV_BYTES, InvalidUpload, UploadTooLarge, validate_and_stage
+from backend.services.bulk_validation import (
+    MAX_CSV_BYTES,
+    InvalidUpload,
+    ReferenceMapUnavailable,
+    UploadTooLarge,
+    validate_and_stage,
+)
+from backend.services.registry import ModelRegistry
 
 
 router = APIRouter(prefix="/api/v1/bulk")
@@ -175,13 +182,14 @@ async def validate_bulk_csv(request: Request) -> JSONResponse:
             if _BOUNDARY.fullmatch(boundary) is None:
                 raise InvalidUpload("Multipart upload requires a valid boundary.")
             content, file_name = await _MultipartCsv(request).read(boundary)
-        result = await run_in_threadpool(
-            validate_and_stage, request.app.state.registry.db_path, content, file_name,
-        )
+        registry: ModelRegistry = request.app.state.registry
+        result = await run_in_threadpool(validate_and_stage, registry.db_path, content, file_name, registry.bulk_label_map)
     except UploadTooLarge as exc:
         return api_error(413, "PAYLOAD_TOO_LARGE", str(exc))
     except InvalidUpload as exc:
         return api_error(422, "INVALID_INPUT", str(exc))
+    except ReferenceMapUnavailable:
+        return api_error(503, "MODEL_UNAVAILABLE", "No class map is available to validate reference labels.")
     except ClientDisconnect:
         return api_error(422, "INVALID_INPUT", "CSV upload could not be read.")
     return JSONResponse(result)
