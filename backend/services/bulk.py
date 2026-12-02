@@ -17,6 +17,7 @@ from backend.bulk_storage import (
     finish_bulk,
     get_bulk_rows,
     lookup_bulk_start,
+    record_bulk_inference_failure,
     save_bulk_item,
 )
 from backend.services.bulk_validation import StagedRow, label_map_identity
@@ -39,7 +40,11 @@ class BulkModelError(RuntimeError):
 def _process_row(path: Path, run_id: str, row: StagedRow, model: ModelEntry) -> None:
     claim_bulk_item(path, run_id, row["record_number"])
     request_text = row["request_text"]
-    prediction = run_inference(model, request_text)
+    try:
+        prediction = run_inference(model, request_text)
+    except PredictionFailedError:
+        record_bulk_inference_failure(path, run_id, row["record_number"])
+        return
     metadata = json.dumps(asdict(parse_http_request(request_text)), ensure_ascii=False, separators=(",", ":"))
     save_bulk_item(path, run_id, row, prediction, metadata)
 
@@ -109,7 +114,7 @@ class BulkCoordinator:
                     await run_in_threadpool(_process_row, path, run_id, row, model)
                 await run_in_threadpool(finish_bulk, path, run_id)
                 return
-            except (PredictionFailedError, ModelUnavailableError):
+            except ModelUnavailableError:
                 failure_code = "PREDICTION_FAILED"
             except StorageError:
                 failure_code = "STORAGE_FAILED"

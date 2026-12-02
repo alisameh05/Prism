@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 from uuid import uuid4
 
 from backend.storage import OperationConflict, StorageError, connect_database, insert_prediction_records
@@ -15,6 +15,15 @@ from backend.storage import OperationConflict, StorageError, connect_database, i
 if TYPE_CHECKING:
     from backend.services.bulk_validation import StagedRow
     from backend.services.inference import InferenceResult
+
+
+DEFAULT_BULK_PAGE_SIZE = 50
+_PREDICTION_FIELDS = ("analyzed_at", "class_id", "class_label", "classification", "confidence", "inference_time_ms")
+_ITEM_PREDICTION_JOINS = (
+    " FROM run_items AS item LEFT JOIN requests AS req ON req.request_id = item.request_id "
+    "AND item.save_state = 'saved' LEFT JOIN bulk_unsaved_predictions AS unsaved "
+    "ON unsaved.run_item_id = item.run_item_id AND item.save_state = 'failed' "
+)
 
 
 @dataclass(frozen=True)
@@ -41,7 +50,9 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] | None:
+def _snapshot(
+    connection: sqlite3.Connection, run_id: str, *, page: int = 1, page_size: int = DEFAULT_BULK_PAGE_SIZE,
+) -> dict[str, object] | None:
     run = connection.execute(
         "SELECT runs.*, bulk_runs.staging_id, bulk_runs.validation_summary FROM runs "
         "JOIN bulk_runs USING (run_id) WHERE run_id = ? AND mode = 'bulk'", (run_id,),
@@ -49,24 +60,24 @@ def _snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] 
     if run is None:
         return None
     validation = json.loads(run["validation_summary"])
-    page_size = 50
-    items = connection.execute(
-        "SELECT item.*, req.analyzed_at, req.class_id, req.class_label, req.classification, "
-        "req.confidence, req.inference_time_ms FROM run_items AS item "
-        "LEFT JOIN requests AS req USING (request_id) WHERE item.run_id = ? "
-        "ORDER BY item.record_number LIMIT ?", (run_id, page_size),
-    ).fetchall()
+    matching_count = validation["data_records"]
+    total_pages = (matching_count + page_size - 1) // page_size
+    items = []
+    if page <= total_pages:
+        prediction_fields = ", ".join(
+            f"COALESCE(req.{field}, unsaved.{field}) AS {field}" for field in _PREDICTION_FIELDS
+        )
+        items = connection.execute(
+            f"SELECT item.*, {prediction_fields}" + _ITEM_PREDICTION_JOINS
+            + "WHERE item.run_id = ? ORDER BY item.record_number LIMIT ? OFFSET ?",
+            (run_id, page_size, (page - 1) * page_size),
+        ).fetchall()
     model = {"model_id": run["model_id"], "model_version": run["model_revision"], "source": run["provider"]}
     rows = []
     for item in items:
         prediction = None
-        if item["save_state"] == "saved":
-            prediction = {
-                **model,
-                **{field: item[field] for field in (
-                    "analyzed_at", "class_id", "class_label", "classification", "confidence", "inference_time_ms",
-                )},
-            }
+        if item["analyzed_at"] is not None:
+            prediction = {**model, **{field: item[field] for field in _PREDICTION_FIELDS}}
         exclusion = None
         if item["validation_state"] == "valid" and not item["evaluation_eligible"]:
             exclusion = "unrecognized_reference_label" if (item["reference_label"] or "").strip() else "absent_reference_label"
@@ -75,11 +86,25 @@ def _snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] 
                 "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "save_state",
                 "request_id", "alert_id", "reference_label", "reference_class_id",
             )},
+            "inference_reason": "prediction_failed" if item["inference_state"] == "failed" else None,
+            "save_reason": "storage_failed" if item["save_state"] == "failed" else None,
             "prediction": prediction,
             "evaluation_eligible": bool(item["evaluation_eligible"]),
             "evaluation_exclusion_reason": exclusion,
         })
-    matching_count = validation["data_records"]
+    verdict_counts = {"normal": 0, "malicious": 0}
+    category_counts: dict[str, int] = {}
+    totals = connection.execute(
+        "SELECT COALESCE(req.classification, unsaved.classification), COALESCE(req.class_id, unsaved.class_id), count(*)"
+        + _ITEM_PREDICTION_JOINS
+        + "WHERE item.run_id = ? AND item.inference_state = 'succeeded' "
+        "AND (req.request_id IS NOT NULL OR unsaved.run_item_id IS NOT NULL) "
+        "GROUP BY 1, 2", (run_id,),
+    )
+    for verdict, class_id, count in totals:
+        verdict_counts[verdict] += count
+        category_counts[class_id] = category_counts.get(class_id, 0) + count
+    predicted = sum(verdict_counts.values())
     return {
         **model,
         **{field: run[field] for field in ("run_id", "mode", "bundle_id", "state", "created_at", "updated_at", "finished_at")},
@@ -89,16 +114,25 @@ def _snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] 
             "data_records": matching_count,
             "rejected_at_validation": validation["rejected_records"],
             "submitted_for_inference": run["submitted_count"],
+            "predicted": predicted,
+            "failed_at_inference": run["inference_failed_count"],
             "saved": run["saved_count"],
+            "failed_at_save": run["storage_failed_count"],
+        },
+        "observed": {
+            "verdict_counts": verdict_counts,
+            "category_counts": category_counts,
+            "verdict_denominator": predicted,
+            "complete": predicted + run["inference_failed_count"] == validation["usable_records"],
         },
         "progress_incomplete": bool(run["progress_incomplete"]),
         "failure_reason": json.loads(run["failure_reason"]) if run["failure_reason"] else None,
         "items": {
             "rows": rows,
             "matching_count": matching_count,
-            "page": 1,
+            "page": page,
             "page_size": page_size,
-            "total_pages": (matching_count + page_size - 1) // page_size,
+            "total_pages": total_pages,
         },
     }
 
@@ -199,10 +233,12 @@ def admit_bulk(
                 [(str(uuid4()), run_id, row["record_number"], row["reference_label"], row.get("mapped_reference_class_id"),
                   row.get("eval_eligible", False)) for row in payload["rows"]],
             )
+            rejected_labels = payload.get("rejected_reference_labels", {})
             connection.executemany(
                 "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, validation_reason, "
-                "inference_state, save_state) VALUES (?, ?, ?, 'rejected', ?, 'skipped', 'not_applicable')",
-                [(str(uuid4()), run_id, row["record_number"], row["reason"]) for row in payload["validation"]["rejections"]],
+                "inference_state, save_state, reference_label) VALUES (?, ?, ?, 'rejected', ?, 'skipped', 'not_applicable', ?)",
+                [(str(uuid4()), run_id, row["record_number"], row["reason"], rejected_labels.get(str(row["record_number"])))
+                 for row in payload["validation"]["rejections"]],
             )
             connection.execute(
                 "INSERT INTO operation_keys (operation_key, kind, input_identity, expected_model_id, "
@@ -226,12 +262,14 @@ def admit_bulk(
         raise StorageError("Bulk admission could not be committed.") from exc
 
 
-def get_bulk_snapshot(path: Path, run_id: str) -> dict[str, object] | None:
+def get_bulk_snapshot(
+    path: Path, run_id: str, *, page: int = 1, page_size: int = DEFAULT_BULK_PAGE_SIZE,
+) -> dict[str, object] | None:
     try:
         with connect_database(path, read_only=True) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN")
-            return _snapshot(connection, run_id)
+            return _snapshot(connection, run_id, page=page, page_size=page_size)
     except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
         raise StorageError("Bulk run could not be loaded.") from exc
 
@@ -255,7 +293,8 @@ def claim_bulk_item(path: Path, run_id: str, record_number: int) -> None:
         with connect_database(path) as connection:
             updated = connection.execute(
                 "UPDATE runs SET state = 'running', submitted_count = submitted_count + 1, updated_at = ? "
-                "WHERE run_id = ? AND mode = 'bulk' AND state IN ('starting', 'running') AND submitted_count = saved_count "
+                "WHERE run_id = ? AND mode = 'bulk' AND state IN ('starting', 'running') "
+                "AND submitted_count = saved_count + failed_count "
                 "AND ? = (SELECT min(record_number) FROM run_items WHERE run_id = ? AND inference_state = 'pending')",
                 (_timestamp(), run_id, record_number, run_id),
             )
@@ -265,16 +304,101 @@ def claim_bulk_item(path: Path, run_id: str, record_number: int) -> None:
         raise StorageError("Bulk item claim could not be recorded.") from exc
 
 
-def save_bulk_item(
-    path: Path, run_id: str, row: StagedRow, prediction: InferenceResult, parsed_metadata: str,
+class _ItemOutcome(NamedTuple):
+    inference_state: str
+    save_state: str
+    request_id: str | None = None
+    alert_id: str | None = None
+
+
+def _verify_prediction_model(connection: sqlite3.Connection, run_id: str, prediction: InferenceResult) -> None:
+    run = connection.execute(
+        "SELECT model_id, model_revision, provider FROM runs WHERE run_id = ? AND mode = 'bulk'", (run_id,),
+    ).fetchone()
+    if run != (prediction.model_id, prediction.model_version, prediction.source):
+        raise StorageError("Bulk prediction does not match the admitted model.")
+
+
+def _settle_item(
+    connection: sqlite3.Connection, run_id: str, record_number: int, outcome: _ItemOutcome, now: str,
 ) -> None:
+    links = ", request_id = :request_id, alert_id = :alert_id" if outcome.save_state == "saved" else ""
+    item = connection.execute(
+        f"UPDATE run_items SET inference_state = :inference_state, save_state = :save_state{links} "
+        "WHERE run_id = :run_id AND record_number = :record_number AND inference_state = 'pending' AND save_state = 'pending' "
+        "AND request_id IS NULL AND alert_id IS NULL",
+        {**outcome._asdict(), "run_id": run_id, "record_number": record_number},
+    )
+    inference_failed = outcome.inference_state == "failed"
+    save_failed = outcome.save_state == "failed"
+    run = connection.execute(
+        "UPDATE runs SET saved_count = saved_count + ?, failed_count = failed_count + ?, "
+        "inference_failed_count = inference_failed_count + ?, storage_failed_count = storage_failed_count + ?, "
+        "updated_at = ? WHERE run_id = ? AND mode = 'bulk' AND state = 'running' "
+        "AND submitted_count = saved_count + failed_count + 1",
+        (outcome.save_state == "saved", inference_failed or save_failed, inference_failed, save_failed, now, run_id),
+    )
+    if item.rowcount != 1 or run.rowcount != 1:
+        raise StorageError("Bulk item outcome could not be recorded.")
+
+
+def record_bulk_inference_failure(path: Path, run_id: str, record_number: int) -> None:
+    outcome = _ItemOutcome("failed", "not_applicable")
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            _settle_item(connection, run_id, record_number, outcome, _timestamp())
+    except (sqlite3.Error, StorageError) as exc:
+        if _read_item_outcome(path, run_id, record_number) != outcome:
+            raise StorageError("Bulk inference failure could not be recorded.") from exc
+
+
+def _record_unsaved_prediction(
+    path: Path, run_id: str, record_number: int, prediction: InferenceResult, analyzed_at: str,
+) -> None:
+    outcome = _ItemOutcome("succeeded", "failed")
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            _verify_prediction_model(connection, run_id, prediction)
+            recorded = connection.execute(
+                "INSERT INTO bulk_unsaved_predictions (run_item_id, analyzed_at, classification, class_id, "
+                "class_label, confidence, inference_time_ms) "
+                "SELECT run_item_id, ?, ?, ?, ?, ?, ? FROM run_items WHERE run_id = ? AND record_number = ?",
+                (analyzed_at, prediction.classification, prediction.class_id, prediction.class_label,
+                 prediction.confidence, prediction.inference_time_ms, run_id, record_number),
+            )
+            if recorded.rowcount != 1:
+                raise StorageError("Bulk unsaved prediction could not be recorded.")
+            _settle_item(connection, run_id, record_number, outcome, analyzed_at)
+    except (sqlite3.Error, StorageError) as exc:
+        if _read_item_outcome(path, run_id, record_number) != outcome:
+            raise StorageError("Bulk unsaved prediction could not be recorded.") from exc
+
+
+def _read_item_outcome(path: Path, run_id: str, record_number: int) -> _ItemOutcome | None:
+    try:
+        with connect_database(path, read_only=True) as connection:
+            row = connection.execute(
+                "SELECT inference_state, save_state, request_id, alert_id FROM run_items "
+                "WHERE run_id = ? AND record_number = ?", (run_id, record_number),
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise StorageError("Bulk item outcome could not be verified.") from exc
+    return _ItemOutcome(*row) if row is not None else None
+
+
+def save_bulk_item(path: Path, run_id: str, row: StagedRow, prediction: InferenceResult, parsed_metadata: str) -> None:
     """Persist immutable evidence, its optional alert and saved progress in one transaction."""
     request_id = str(uuid4())
     alert_id = str(uuid4()) if prediction.classification == "malicious" else None
+    saved = _ItemOutcome("succeeded", "saved", request_id, alert_id)
+    record_number = row["record_number"]
     now = _timestamp()
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
+            _verify_prediction_model(connection, run_id, prediction)
             insert_prediction_records(
                 connection, request_id=request_id, alert_id=alert_id, analyzed_at=now,
                 model_id=prediction.model_id, model_revision=prediction.model_version, provider=prediction.source,
@@ -283,35 +407,32 @@ def save_bulk_item(
                 request_text=row["request_text"], parsed_metadata=parsed_metadata, mode="bulk", run_id=run_id,
                 reference_label=row["reference_label"],
             )
-            item = connection.execute(
-                "UPDATE run_items SET inference_state = 'succeeded', save_state = 'saved', request_id = ?, alert_id = ? "
-                "WHERE run_id = ? AND record_number = ? AND inference_state = 'pending' AND save_state = 'pending'",
-                (request_id, alert_id, run_id, row["record_number"]),
-            )
-            run = connection.execute(
-                "UPDATE runs SET saved_count = saved_count + 1, updated_at = ? WHERE run_id = ? AND mode = 'bulk' "
-                "AND state = 'running' AND submitted_count = saved_count + 1 "
-                "AND model_id = ? AND model_revision = ? AND provider = ?",
-                (now, run_id, prediction.model_id, prediction.model_version, prediction.source),
-            )
-            if item.rowcount != 1 or run.rowcount != 1:
-                raise StorageError("Bulk saved outcome could not be recorded.")
-    except sqlite3.Error as exc:
-        raise StorageError("Bulk saved outcome could not be recorded.") from exc
+            _settle_item(connection, run_id, record_number, saved, now)
+    except (sqlite3.Error, StorageError) as exc:
+        # The request and alert commit with the item. A fresh read of the still-pending item proves rollback.
+        outcome = _read_item_outcome(path, run_id, record_number)
+        if outcome == saved:
+            return
+        if outcome != _ItemOutcome("pending", "pending"):
+            raise StorageError("Bulk save outcome could not be verified.") from exc
+        _record_unsaved_prediction(path, run_id, record_number, prediction, now)
 
 
 def finish_bulk(path: Path, run_id: str, *, failure_code: str | None = None) -> None:
     """Settle the run and release raw staging data, retaining the ownership link."""
     now = _timestamp()
+    failure_reason = json.dumps({"code": failure_code}) if failure_code is not None else None
+    has_pending = "EXISTS (SELECT 1 FROM run_items WHERE run_id = runs.run_id AND save_state = 'pending')"
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
-                "UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, progress_incomplete = ?, failure_reason = ? "
+                "UPDATE runs SET state = CASE WHEN ? IS NOT NULL OR saved_count + storage_failed_count = 0 "
+                f"THEN 'failed' ELSE 'completed' END, updated_at = ?, finished_at = ?, progress_incomplete = {has_pending}, "
+                "failure_reason = coalesce(?, CASE WHEN saved_count + storage_failed_count = 0 THEN ? END) "
                 "WHERE run_id = ? AND mode = 'bulk' AND state IN ('starting', 'running') "
-                "AND (? IS NOT NULL OR NOT EXISTS (SELECT 1 FROM run_items WHERE run_id = ? AND save_state = 'pending'))",
-                ("failed" if failure_code else "completed", now, now, failure_code is not None,
-                 json.dumps({"code": failure_code}) if failure_code else None, run_id, failure_code, run_id),
+                f"AND (? IS NOT NULL OR NOT {has_pending})",
+                (failure_code, now, now, failure_reason, json.dumps({"code": "PREDICTION_FAILED"}), run_id, failure_code),
             )
             if updated.rowcount != 1:
                 raise StorageError("Bulk run result could not be recorded.")

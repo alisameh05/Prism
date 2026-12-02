@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from backend.bulk_storage import BulkStart, StageNotFound, get_bulk_snapshot
+from backend.bulk_storage import DEFAULT_BULK_PAGE_SIZE, BulkStart, StageNotFound, get_bulk_snapshot
 from backend.errors import api_error
 from backend.services.bulk import BulkCoordinator, BulkModelError
 from backend.storage import OperationConflict
@@ -97,10 +97,28 @@ async def start_bulk(request: Request) -> JSONResponse:
     return JSONResponse(snapshot, status_code=201 if admitted else 200)
 
 
+def _validate_page_parameter(value: object) -> object:
+    if isinstance(value, str) and (not value.isascii() or not value.isdecimal()):
+        raise ValueError("Expected a positive decimal integer")
+    return value
+
+
+PageInteger = Annotated[int, BeforeValidator(_validate_page_parameter)]
+
+
 @router.get("/{run_id}")
-async def read_bulk(run_id: str, request: Request) -> JSONResponse:
+async def read_bulk(
+    run_id: str,
+    request: Request,
+    page: Annotated[PageInteger, Query(ge=1)] = 1,
+    page_size: Annotated[PageInteger, Query(ge=1, le=100)] = DEFAULT_BULK_PAGE_SIZE,
+) -> JSONResponse:
+    if any(len(request.query_params.getlist(name)) > 1 for name in ("page", "page_size")):
+        return api_error(422, "INVALID_INPUT", "Request input is invalid.")
     coordinator: BulkCoordinator = request.app.state.bulk_coordinator
-    snapshot = await run_in_threadpool(get_bulk_snapshot, coordinator.registry.db_path, run_id)
+    snapshot = await run_in_threadpool(
+        get_bulk_snapshot, coordinator.registry.db_path, run_id, page=page, page_size=page_size,
+    )
     if snapshot is None:
         return api_error(404, "RECORD_NOT_FOUND", "The requested bulk run was not found.")
     return JSONResponse(snapshot)

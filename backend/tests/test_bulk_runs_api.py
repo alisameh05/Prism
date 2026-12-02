@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import numpy as np
 from starlette.types import Message, Receive, Scope, Send
 
 from backend.bulk_storage import admit_bulk
@@ -56,8 +57,8 @@ class BulkRunApiTests(unittest.TestCase):
             **overrides,
         }
 
-    def read(self, client, run_id):
-        response = client.get(f"{START}/{run_id}")
+    def read(self, client, run_id, **params):
+        response = client.get(f"{START}/{run_id}", params=params)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
         return response.json()
@@ -174,6 +175,139 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_recovered(client, body, completed)
             infer.assert_called_once_with("first")
 
+    def test_bulk_item_page_accepts_offsets_and_rejects_invalid_parameters(self):
+        with self.client() as client:
+            staged = self.stage(client, b"request\nfirst\n \nsecond\n")
+            start = client.post(START, json=self.body(staged["staging_id"]))
+            self.assertEqual(start.status_code, 201, start.text)
+            run_id = start.json()["run_id"]
+            result = self.completed(client, run_id)
+            page = self.read(client, run_id, page=2, page_size=1)
+            self.assertEqual(page["items"], {
+                "rows": result["items"]["rows"][1:2], "matching_count": 3,
+                "page": 2, "page_size": 1, "total_pages": 3,
+            })
+            self.assertEqual(page["items"]["rows"][0]["validation_state"], "rejected")
+            self.assertEqual(self.read(client, run_id, page_size=100)["items"]["page_size"], 100)
+            for page_number in (4, 100000000000000000000):
+                extra = self.read(client, run_id, page=page_number, page_size=1)
+                self.assertEqual(extra["items"], {
+                    "rows": [], "matching_count": 3, "page": page_number, "page_size": 1, "total_pages": 3,
+                })
+            for params in ({"page": 0}, {"page": -1}, {"page": "1.0"}, {"page": "PRIVATE_VALUE"},
+                           {"page_size": ""}, {"page_size": 0}, {"page_size": 101}):
+                with self.subTest(params=params):
+                    self.assert_error(client.get(f"{START}/{run_id}", params=params), 422, "INVALID_INPUT")
+            for repeated in ([("page", 0), ("page", 2)], [("page_size", 1), ("page_size", 100)]):
+                self.assert_error(client.get(f"{START}/{run_id}", params=repeated), 422, "INVALID_INPUT")
+
+    def test_mixed_outcomes_stay_in_order_and_counts_include_confirmed_unsaved_predictions(self):
+        last_started = Event()
+        release = Event()
+
+        def fixture_prediction(request_text):
+            if request_text == "failed-input":
+                raise RuntimeError("PRIVATE_VALUE")
+            if request_text == "last-input":
+                last_started.set()
+                if not release.wait(5):
+                    raise TimeoutError("test did not release inference")
+            return (0, 0.8) if request_text == "normal-input" else (1, 0.9)
+
+        csv = (b"request,label\nnormal-input,normal\n ,rejected-label\nfailed-input,normal\n"
+               b"rolled-back-input,malicious\nlast-input,unknown\n")
+        with self.client() as client, patch("backend.services.inference.predict_mock", side_effect=fixture_prediction):
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("CREATE TRIGGER refuse_item_save BEFORE UPDATE OF request_id ON run_items "
+                           "WHEN NEW.record_number = 5 BEGIN SELECT RAISE(ABORT, 'PRIVATE_VALUE'); END")
+            staged = self.stage(client, csv)
+            body = self.body(staged["staging_id"])
+            start = client.post(START, json=body)
+            self.assertEqual(start.status_code, 201, start.text)
+            initial = start.json()
+            run_id = initial["run_id"]
+            try:
+                self.assertTrue(last_started.wait(3), "processing stopped before the last usable row")
+                active = self.read(client, run_id, page=2, page_size=3)
+                self.assertEqual(active["state"], "running")
+                self.assertEqual(active["counts"], {
+                    "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4,
+                    "predicted": 2, "failed_at_inference": 1, "saved": 1, "failed_at_save": 1,
+                })
+                self.assertEqual(active["observed"], {
+                    "verdict_counts": {"normal": 1, "malicious": 1},
+                    "category_counts": {"normal": 1, "malicious": 1},
+                    "verdict_denominator": 2, "complete": False,
+                })
+                self.assertEqual([row["record_number"] for row in active["items"]["rows"]], [5, 6])
+                pending = active["items"]["rows"][1]
+                self.assertEqual((pending["inference_state"], pending["save_state"]), ("pending", "pending"))
+                self.assertEqual(tuple(pending[field] for field in ("prediction", "request_id", "alert_id")),
+                                 (None, None, None))
+            finally:
+                release.set()
+
+            result = self.completed(client, run_id)
+            page_one = self.read(client, run_id, page=1, page_size=3)
+            page_two = self.read(client, run_id, page=2, page_size=3)
+            for snapshot in (page_one, page_two, self.read(client, run_id, page=3, page_size=3)):
+                self.assertEqual(snapshot["counts"], result["counts"])
+                self.assertEqual(snapshot["observed"], result["observed"])
+                self.assertEqual(snapshot["items"]["matching_count"], 5)
+            self.assertEqual(result["counts"], {
+                "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4,
+                "predicted": 3, "failed_at_inference": 1, "saved": 2, "failed_at_save": 1,
+            })
+            self.assertEqual(result["observed"], {
+                "verdict_counts": {"normal": 1, "malicious": 2},
+                "category_counts": {"normal": 1, "malicious": 2},
+                "verdict_denominator": 3, "complete": True,
+            })
+            self.assertFalse(result["progress_incomplete"])
+            self.assert_recovered(client, body, result)
+
+        rows = page_one["items"]["rows"] + page_two["items"]["rows"]
+        self.assertEqual([(row["record_number"], row["run_item_id"]) for row in rows],
+                         [(row["record_number"], row["run_item_id"]) for row in initial["items"]["rows"]])
+        self.assertEqual([row["run_item_id"] for row in page_two["items"]["rows"]],
+                         [row["run_item_id"] for row in active["items"]["rows"]])
+        normal, rejected, failed, unsaved, malicious = rows
+        self.assertEqual((rejected["validation_reason"], rejected["inference_state"], rejected["save_state"]),
+                         ("blank_request", "skipped", "not_applicable"))
+        self.assertEqual((rejected["reference_label"], rejected["reference_class_id"], rejected["evaluation_eligible"]),
+                         ("rejected-label", None, False))
+        self.assertEqual((failed["inference_state"], failed["inference_reason"], failed["save_state"]),
+                         ("failed", "prediction_failed", "not_applicable"))
+        for row in (rejected, failed):
+            self.assertEqual(tuple(row[field] for field in ("prediction", "request_id", "alert_id", "save_reason")),
+                             (None, None, None, None))
+        self.assertEqual((unsaved["inference_state"], unsaved["inference_reason"], unsaved["save_state"],
+                          unsaved["save_reason"], unsaved["request_id"], unsaved["alert_id"]),
+                         ("succeeded", None, "failed", "storage_failed", None, None))
+        self.assertEqual(unsaved["prediction"], active["items"]["rows"][0]["prediction"])
+        self.assertEqual({k: v for k, v in unsaved["prediction"].items() if k not in {"analyzed_at", "inference_time_ms"}}, {
+            "model_id": "ann", "model_version": "mock-ann-v1", "source": "mock", "classification": "malicious",
+            "class_id": "malicious", "class_label": "Malicious", "confidence": 0.9,
+        })
+        self.assertRegex(unsaved["prediction"]["analyzed_at"], r"Z$")
+        self.assertGreaterEqual(unsaved["prediction"]["inference_time_ms"], 0)
+        self.assertEqual((failed["reference_label"], failed["reference_class_id"], failed["evaluation_eligible"]),
+                         ("normal", "normal", True))
+        self.assertEqual((unsaved["reference_label"], unsaved["reference_class_id"], unsaved["evaluation_eligible"]),
+                         ("malicious", "malicious", True))
+        self.assertEqual((malicious["reference_label"], malicious["reference_class_id"],
+                          malicious["evaluation_eligible"], malicious["evaluation_exclusion_reason"]),
+                         ("unknown", None, False, "unrecognized_reference_label"))
+        for private in ("normal-input", "failed-input", "rolled-back-input", "last-input", "PRIVATE_VALUE"):
+            self.assertNotIn(private, json.dumps(result))
+        self.assertTrue(normal["request_id"] and malicious["request_id"] and malicious["alert_id"])
+        self.assertIsNone(normal["alert_id"])
+        with closing(sqlite3.connect(self.settings.db_path)) as db:
+            self.assertEqual(db.execute("SELECT request_id, request_text FROM requests ORDER BY commit_cursor").fetchall(),
+                             [(normal["request_id"], "normal-input"), (malicious["request_id"], "last-input")])
+            self.assertEqual(db.execute("SELECT alert_id, request_id, run_id FROM alerts").fetchall(),
+                             [(malicious["alert_id"], malicious["request_id"], run_id)])
+
     def test_staged_rows_settle_in_order_with_exact_saved_evidence(self):
         started = Event()
         release = Event()
@@ -211,7 +345,7 @@ class BulkRunApiTests(unittest.TestCase):
 
         self.assertEqual(result["counts"], {
             "data_records": 4, "rejected_at_validation": 1, "submitted_for_inference": 3,
-            "saved": 3,
+            "predicted": 3, "failed_at_inference": 0, "saved": 3, "failed_at_save": 0,
         })
         for field in ("run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "validation"):
             self.assertEqual(result[field], initial[field])
@@ -296,19 +430,70 @@ class BulkRunApiTests(unittest.TestCase):
         with self.client() as client, patch(
             "backend.services.bulk.run_inference", side_effect=PredictionFailedError("PRIVATE_VALUE"),
         ) as infer:
-            body = self.body(self.stage(client)["staging_id"])
+            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
             response = client.post(START, json=body)
             self.assertEqual(response.status_code, 201, response.text)
             failed = self.settled(client, response.json()["run_id"])
             self.assertEqual(failed["state"], "failed")
             self.assertEqual(failed["failure_reason"], {"code": "PREDICTION_FAILED"})
+            self.assertFalse(failed["progress_incomplete"])
+            self.assertEqual(failed["counts"], {
+                "data_records": 2, "rejected_at_validation": 0, "submitted_for_inference": 2,
+                "predicted": 0, "failed_at_inference": 2, "saved": 0, "failed_at_save": 0,
+            })
+            self.assertEqual(failed["observed"], {
+                "verdict_counts": {"normal": 0, "malicious": 0}, "category_counts": {},
+                "verdict_denominator": 0, "complete": True,
+            })
+            self.assertEqual([(row["record_number"], row["inference_reason"]) for row in failed["items"]["rows"]],
+                             [(2, "prediction_failed"), (3, "prediction_failed")])
             self.assert_recovered(client, body, failed)
             replay = client.post(START, json=body)
             self.assertEqual(replay.status_code, 200, replay.text)
             self.assertEqual(replay.json(), failed)
-            infer.assert_called_once()
+            self.assertEqual(infer.call_count, 2)
         with closing(sqlite3.connect(self.settings.db_path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM bulk_staging").fetchone(), (0,))
+
+    def test_bulk_run_completes_when_every_prediction_save_rolls_back(self):
+        with self.client() as client:
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("CREATE TRIGGER refuse_bulk_save BEFORE INSERT ON requests WHEN NEW.mode = 'bulk' "
+                           "BEGIN SELECT RAISE(ABORT, 'PRIVATE_VALUE'); END")
+            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            run_id = response.json()["run_id"]
+            result = self.completed(client, run_id)
+            self.assertEqual(result["counts"], {
+                "data_records": 2, "rejected_at_validation": 0, "submitted_for_inference": 2,
+                "predicted": 2, "failed_at_inference": 0, "saved": 0, "failed_at_save": 2,
+            })
+            self.assertEqual(result["observed"], {
+                "verdict_counts": {"normal": 1, "malicious": 1},
+                "category_counts": {"normal": 1, "malicious": 1},
+                "verdict_denominator": 2, "complete": True,
+            })
+            self.assertIsNone(result["failure_reason"])
+            for item in result["items"]["rows"]:
+                self.assertEqual((item["save_state"], item["request_id"], item["alert_id"]), ("failed", None, None))
+        with self.client(replace(self.settings, allow_mocks=False)) as client:
+            self.assertEqual(self.read(client, run_id), result)
+            self.assert_recovered(client, body, result)
+
+    def test_preexisting_bulk_run_keeps_saved_prediction_after_schema_upgrade(self):
+        with self.client() as client:
+            body = self.body(self.stage(client)["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            run_id = response.json()["run_id"]
+            previous = self.completed(client, run_id)
+        with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+            db.execute("DROP TABLE bulk_unsaved_predictions")
+            db.execute("PRAGMA user_version = 5")
+        with self.client() as client:
+            self.assertEqual(self.read(client, run_id), previous)
+            self.assert_recovered(client, body, previous)
 
     def test_interrupted_run_keeps_its_start_committed_with_saved_progress(self):
         app = create_app(self.settings)
@@ -485,7 +670,7 @@ class BulkRunApiTests(unittest.TestCase):
     def test_rejects_old_label_mapping_and_a_key_bound_to_simulation(self):
         with self.client() as client:
             labeled = self.stage(client, b"request,label\nfirst,malicious\n")["staging_id"]
-        manifest = build_valid_bundle(self.settings.bundle_dir)
+        manifest = build_valid_bundle(self.settings.bundle_dir, bias=np.array([0.0, 1.0]))
         write_valid_sample_pack(self.settings.samples_dir, manifest)
         with self.client() as client:
             selection = {
@@ -509,6 +694,8 @@ class BulkRunApiTests(unittest.TestCase):
             result = self.completed(client, response.json()["run_id"])
             self.assertEqual(result["bundle_id"], manifest["bundle_id"])
             self.assertEqual(result["items"]["rows"][0]["prediction"]["source"], "trained")
+            self.assertEqual(result["observed"]["verdict_counts"], {"normal": 0, "malicious": 1})
+            self.assertEqual(result["observed"]["category_counts"], {"sql_injection": 1})
             self.assert_error(client.post("/api/v1/runs/simulation", json=selection), 409, "OPERATION_KEY_CONFLICT")
 
     def test_pre_b5_predictions_survive_initialization_and_failed_admission_leaves_stage_unclaimed(self):
