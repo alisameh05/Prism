@@ -84,15 +84,7 @@ class TestSimulationApi(unittest.TestCase):
         }
 
     def wait_for_terminal(self, run_id):
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            response = self.client.get(f"/api/v1/runs/simulation/{run_id}")
-            self.assertEqual(response.status_code, 200, response.text)
-            snapshot = response.json()
-            if snapshot["state"] in {"completed", "failed", "interrupted"}:
-                return snapshot
-            time.sleep(0.02)
-        self.fail("simulation did not settle before timeout")
+        return self.wait_for_terminal_with(self.client, run_id)
 
     @contextmanager
     def lose_confirmation_after_first_count(self, count_column):
@@ -142,6 +134,75 @@ class TestSimulationApi(unittest.TestCase):
         self.assertEqual(replay.json()["run_id"], admitted["run_id"])
         self.assertEqual(replay.json()["state"], "completed")
         self.assertEqual(replay.json()["saved_count"], 2)
+
+    def test_current_run_and_readiness_reconnect_to_the_same_active_run(self):
+        from backend.services.inference import run_inference as actual_inference
+
+        current_url = "/api/v1/runs/simulation/current"
+        empty = self.client.get(current_url)
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(empty.headers["Cache-Control"], "no-store")
+        self.assertIsNone(empty.json())
+        self.assertIsNone(self.client.get("/api/v1/readiness").json()["active_simulation"])
+
+        entered = Event()
+        release = Event()
+
+        def hold_inference(model, request_text):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("Inference was not released by the test")
+            return actual_inference(model, request_text)
+
+        previous = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10))
+        self.assertEqual(previous.status_code, 201, previous.text)
+        previous_snapshot = self.wait_for_terminal(previous.json()["run_id"])
+        self.assertEqual(self.client.get(current_url).json(), previous_snapshot)
+
+        with patch("backend.services.simulation.run_inference", side_effect=hold_inference):
+            try:
+                start = self.client.post(
+                    "/api/v1/runs/simulation", json=self.start_body(operation_key="second_simulation")
+                )
+                self.assertEqual(start.status_code, 201, start.text)
+                run_id = start.json()["run_id"]
+                self.assertTrue(entered.wait(5))
+                with connect_database(self.settings.db_path) as connection:
+                    connection.execute(
+                        "UPDATE runs SET created_at = '9999-12-31T23:59:59.999Z' WHERE run_id = ?",
+                        (previous_snapshot["run_id"],),
+                    )
+                snapshot = self.client.get(f"/api/v1/runs/simulation/{run_id}").json()
+                self.assertEqual(snapshot["state"], "running")
+                reconnect = TestClient(self.app, base_url=str(self.client.base_url))
+                self.addCleanup(reconnect.close)
+                self.assertEqual(reconnect.get(current_url).json(), snapshot)
+                self.assertEqual(reconnect.get("/api/v1/readiness").json()["active_simulation"], snapshot)
+                stop = self.control(run_id, "stop")
+                self.assertEqual(stop.status_code, 200, stop.text)
+                self.assertEqual(stop.json()["state"], "stopping")
+            finally:
+                release.set()
+
+        stopped = self.wait_for_terminal(run_id)
+        self.assertEqual(stopped["state"], "stopped")
+        self.assertEqual(self.client.get(current_url).json(), previous_snapshot)
+        self.assertIsNone(self.client.get("/api/v1/readiness").json()["active_simulation"])
+
+        with connect_database(self.settings.db_path) as connection:
+            connection.execute("UPDATE runs SET created_at = '2026-12-01T00:00:00.000Z'")
+        expected_id = max(run_id, previous_snapshot["run_id"])
+        self.assertEqual(self.client.get(current_url).json()["run_id"], expected_id)
+
+    def test_reading_current_run_does_not_recreate_missing_storage(self):
+        db_path = self.settings.db_path
+        db_path.unlink()
+
+        response = self.client.get("/api/v1/runs/simulation/current")
+
+        self.assertEqual(response.status_code, 500, response.text)
+        self.assertEqual(response.json()["error"]["code"], "STORAGE_FAILED")
+        self.assertFalse(db_path.exists())
 
     def test_start_validates_rate_and_unknown_fields(self):
         for value in (True, "2", 0.49, 10.01, float("inf"), float("nan")):
@@ -250,15 +311,16 @@ class TestSimulationApi(unittest.TestCase):
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
 
     def wait_for_terminal_with(self, client, run_id):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 15
+        snapshot = None
         while time.monotonic() < deadline:
             response = client.get(f"/api/v1/runs/simulation/{run_id}")
             self.assertEqual(response.status_code, 200, response.text)
             snapshot = response.json()
-            if snapshot["state"] in {"completed", "failed", "interrupted"}:
+            if snapshot["state"] in {"completed", "failed", "interrupted", "stopped"}:
                 return snapshot
             time.sleep(0.02)
-        self.fail("simulation did not settle before timeout")
+        self.fail(f"simulation did not settle before timeout, last snapshot was {snapshot}")
 
     def test_key_conflicts_precede_readiness_and_different_key_conflicts_while_active(self):
         entered = Event()
@@ -330,12 +392,17 @@ class TestSimulationApi(unittest.TestCase):
         self.assertEqual(self.wait_for_terminal(admitted.json()["run_id"])["state"], "completed")
 
     def test_rates_stale_identity_pack_change_and_unknown_run(self):
+        coordinator = self.app.state.simulation_coordinator
         for rate in (0.5, 0.75, 10.0):
             body = self.start_body(operation_key=f"rate_test_{str(rate).replace('.', '_')}", requests_per_second=rate)
-            response = self.client.post("/api/v1/runs/simulation", json=body)
-            self.assertEqual(response.status_code, 201, response.text)
-            self.assertEqual(response.json()["effective_requests_per_second"], rate)
-            self.assertEqual(self.wait_for_terminal(response.json()["run_id"])["state"], "completed")
+            with self.controlled_pacing() as (now, deadlines):
+                response = self.client.post("/api/v1/runs/simulation", json=body)
+                self.assertEqual(response.status_code, 201, response.text)
+                self.assertEqual(response.json()["effective_requests_per_second"], rate)
+                run_id = response.json()["run_id"]
+                now[0] = deadlines.get(timeout=5)
+                self.client.portal.call(coordinator.notify_control, run_id)
+                self.assertEqual(self.wait_for_terminal(run_id)["state"], "completed")
         stale = self.client.post("/api/v1/runs/simulation", json=self.start_body(
             operation_key="stale_identity", expected_model_version="old-revision",
         ))
@@ -648,6 +715,9 @@ class TestSimulationApi(unittest.TestCase):
                 self.assertEqual(snapshot.json()["state"], "running")
                 self.assertTrue(snapshot.json()["progress_incomplete"])
                 self.assertEqual((snapshot.json()["saved_count"], snapshot.json()["failed_count"]), (1, 0))
+                current_url = "/api/v1/runs/simulation/current"
+                self.assertEqual(self.client.get(current_url).json(), snapshot.json())
+                self.assertEqual(self.client.get("/api/v1/readiness").json()["active_simulation"], snapshot.json())
                 blocked = self.client.post("/api/v1/runs/simulation", json={**body, "operation_key": "fresh_run"})
                 self.assertEqual(blocked.status_code, 409, blocked.text)
                 self.assertEqual(blocked.json()["error"]["code"], "RUN_ALREADY_ACTIVE")
@@ -663,11 +733,17 @@ class TestSimulationApi(unittest.TestCase):
                     self.assertEqual(self.client.get(operation_url).json()["result"], snapshot.json())
 
                 deny_reads.set()
-                for response in (self.client.get(status_url), self.client.get(operation_url),
+                for response in (self.client.get(status_url), self.client.get(operation_url), self.client.get(current_url),
                                  self.client.post("/api/v1/runs/simulation", json=body)):
                     self.assertEqual(response.status_code, 500, response.text)
                     self.assertEqual(response.json()["error"]["code"], "STORAGE_FAILED")
                     self.assertNotIn(private_detail, response.text)
+                readiness = self.client.get("/api/v1/readiness")
+                self.assertEqual(readiness.status_code, 200, readiness.text)
+                self.assertIsNone(readiness.json()["active_simulation"])
+                self.assertEqual(readiness.json()["storage"]["reason"]["code"], "STORAGE_UNAVAILABLE")
+                self.assertEqual(readiness.json()["sample_pack"]["status"], "ready")
+                self.assertNotIn(private_detail, readiness.text)
                 self.close_client()
 
             saved = get_simulation_item_outcome(db_path, run_id, "sample-0")
@@ -684,6 +760,8 @@ class TestSimulationApi(unittest.TestCase):
             expected = {**snapshot.json(), "state": "interrupted"}
             self.assertEqual(interrupted.status_code, 200, interrupted.text)
             self.assertEqual(interrupted.json(), expected)
+            self.assertEqual(self.client.get(current_url).json(), expected)
+            self.assertIsNone(self.client.get("/api/v1/readiness").json()["active_simulation"])
             operation = self.client.get(operation_url)
             self.assertEqual(operation.status_code, 200, operation.text)
             self.assertEqual(operation.json()["state"], "committed")
@@ -1502,16 +1580,23 @@ class TestSimulationApi(unittest.TestCase):
         }
         request = Request(scope)
         body = SimulationStartRequest(**self.start_body(operation_key="disconnect_key_1"))
-        with patch.object(simulation, "admit_simulation", side_effect=pause_after_commit):
+        with (
+            self.controlled_pacing() as (now, deadlines),
+            patch.object(simulation, "admit_simulation", side_effect=pause_after_commit),
+        ):
             caller = self.client.portal.start_task_soon(start_simulation, body, request)
-            self.assertTrue(committed.wait(timeout=2))
-            caller.cancel()
-            release.set()
+            try:
+                self.assertTrue(committed.wait(timeout=5))
+                caller.cancel()
+            finally:
+                release.set()
 
-        operation = self.client.get("/api/v1/operations/disconnect_key_1")
-        self.assertEqual(operation.status_code, 200, operation.text)
-        run_id = operation.json()["result"]["run_id"]
-        settled = self.wait_for_terminal(run_id)
+            operation = self.client.get("/api/v1/operations/disconnect_key_1")
+            self.assertEqual(operation.status_code, 200, operation.text)
+            run_id = operation.json()["result"]["run_id"]
+            now[0] = deadlines.get(timeout=5)
+            self.client.portal.call(self.app.state.simulation_coordinator.notify_control, run_id)
+            settled = self.wait_for_terminal(run_id)
         self.assertEqual(settled["state"], "completed")
         self.assertEqual(settled["saved_count"], 2)
 

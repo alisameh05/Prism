@@ -109,6 +109,8 @@ The PRD sets no pre-baseline numeric accuracy threshold. Recommendation ties and
 | TR-REL-02 | On the demo laptop with external networking disabled, start the installed build and SQLite store. Confirm all three models are `ready` with `source: trained`, the samples are usable, and the benchmark matches. Complete all three analysis modes and the five page outcomes, find a saved malicious prediction, and open its exact request from the alert. Exercise CSV upload at the agreed limit, receipt recovery, and local evidence downloads through the same browser origin. | A completed offline [UJ-1](EXPERIENCE.md#uj-1-student-demonstrates-prism) rehearsal record with readiness, revisions, mode and route outcomes, and observed timings. |
 | TR-REL-03 | Deliver reproducible dataset and training commands, trained artifacts, benchmark and experiment evidence, app code and local database setup, and instructions for starting, stopping, configuring, backing up or resetting the demo database, and rehearsing offline. Document environment versions, local resource paths, and the procedure for restoring missing or incompatible artifacts. | Run setup instructions on the demo laptop and open all local evidence required by the rehearsal. |
 
+Use the [B4 pacing and dashboard-origin checklist](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) to record simulation release evidence.
+
 ## Traceability
 
 | PRD outcome | Mandatory course acceptance | Technical requirements |

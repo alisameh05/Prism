@@ -183,6 +183,12 @@ async def _replay_response(coordinator: SimulationCoordinator, replay: dict[str,
     return JSONResponse(status_code=200, content=snapshot)
 
 
+@router.get("/current")
+async def read_current_simulation(request: Request) -> JSONResponse:
+    coordinator: SimulationCoordinator = request.app.state.simulation_coordinator
+    return JSONResponse(content=await coordinator.read_current())
+
+
 @router.get("/{run_id}")
 async def read_simulation(run_id: str, request: Request) -> JSONResponse:
     coordinator: SimulationCoordinator = request.app.state.simulation_coordinator

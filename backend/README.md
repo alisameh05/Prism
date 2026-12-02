@@ -54,7 +54,8 @@ curl.exe -i http://127.0.0.1:8000/api/v1/readiness
 ```
 
 - `GET /api/v1/models` returns `200` with `logistic_regression`, `decision_tree`, and `ann` in order. Valid models report `"status": "ready"`, their `model_version`, and `"source": "trained"`; unavailable models report `"model_version": null` and `"source": null`.
-- `GET /api/v1/readiness` returns `200` with independent `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation` (`null` until B4) states.
+- `GET /api/v1/readiness` returns `200` with independent `service`, `storage`, `sample_pack`, `models`, and `benchmark_evidence` statuses. `active_simulation` is the nonterminal simulation snapshot or `null`.
+- `GET /api/v1/runs/simulation/current` returns the active simulation, the newest terminal simulation, or JSON `null` when none exists. See the [simulation contract](../docs/API.md#simulation-and-run-recovery) for Start, controls, and recovery.
 - The sample pack is read from `PRISM_SAMPLES_DIR/sample-pack.json`. Its version 1 JSON shape, 65,536-byte UTF-8 per-sample ceiling, and held-out provenance checks are defined in [API.md](../docs/API.md#d2-sample-pack-readiness-b25). Pack readiness is checked at startup and rechecked on every `GET /api/v1/readiness` call (and on simulation start) so restoring or replacing the file takes effect without restarting.
 
 ## Enable development mocks
@@ -85,3 +86,5 @@ Run the shared core and backend test suites from the repository root:
 python -m unittest discover -s core/tests -v
 python -m unittest discover -s backend/tests -v
 ```
+
+The [B4 backend handoff](../docs/PHASE_B4_HANDOFF.md) records the simulation behavior and the laptop and dashboard-origin verification steps.

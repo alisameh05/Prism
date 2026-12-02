@@ -18,7 +18,9 @@ from pydantic_core import PydanticCustomError
 from backend.config import MAX_REQUEST_TEXT_BYTES, nonblank_utf8_byte_length
 from backend.errors import api_error
 from backend.services.inference import ModelUnavailableError, PredictionFailedError, run_inference
+from backend.services.readiness import STORAGE_UNAVAILABLE
 from backend.services.registry import ModelRegistry
+from backend.services.simulation import SimulationCoordinator
 from backend.storage import (
     OperationConflict,
     PredictionSaveError,
@@ -103,7 +105,15 @@ async def list_models(request: Request) -> dict[str, object]:
 @router.get("/readiness")
 async def get_readiness(request: Request) -> dict[str, object]:
     registry = _get_registry(request)
-    return await run_in_threadpool(registry.readiness)
+    readiness = await run_in_threadpool(registry.readiness)
+    readiness["active_simulation"] = None
+    if readiness["storage"]["status"] == "ready":
+        coordinator: SimulationCoordinator = request.app.state.simulation_coordinator
+        try:
+            readiness["active_simulation"] = await coordinator.read_current(active_only=True)
+        except StorageError:
+            readiness["storage"] = STORAGE_UNAVAILABLE.to_dict()
+    return readiness
 
 
 @router.post("/predictions")

@@ -11,7 +11,7 @@ from urllib.parse import quote
 from backend.config import Settings
 from backend.services.benchmark_evidence import check_benchmark_evidence_readiness
 from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
-from backend.services.readiness import ComponentReadiness, ReadinessReason
+from backend.services.readiness import ComponentReadiness, ReadinessReason, STORAGE_UNAVAILABLE
 from backend.services.sample_pack import SamplePackValidationResult, validate_sample_pack
 from backend.storage import SCHEMA_VERSION
 from core.bundle_loader import ModelHandle, load_bundle
@@ -96,13 +96,7 @@ class ModelRegistry:
         """Perform a non-mutating check against the initialized SQLite store."""
 
         if not self.db_path.is_file():
-            return ComponentReadiness(
-                status="unavailable",
-                reason=ReadinessReason(
-                    code="STORAGE_UNAVAILABLE",
-                    message="Application storage is currently unavailable.",
-                ),
-            )
+            return STORAGE_UNAVAILABLE
         uri_path = quote(self.db_path.resolve().as_posix(), safe="/:")
         uri = f"file:{uri_path}?mode=ro"
         connection: sqlite3.Connection | None = None
@@ -130,13 +124,7 @@ class ModelRegistry:
             connection.execute("SELECT 1 FROM runs LIMIT 0").fetchall()
             return ComponentReadiness(status="ready", reason=None)
         except sqlite3.Error:
-            return ComponentReadiness(
-                status="unavailable",
-                reason=ReadinessReason(
-                    code="STORAGE_UNAVAILABLE",
-                    message="Application storage is currently unavailable.",
-                ),
-            )
+            return STORAGE_UNAVAILABLE
         finally:
             if connection is not None:
                 connection.close()
@@ -160,7 +148,6 @@ class ModelRegistry:
             "sample_pack": self.validate_sample_pack().readiness.to_dict(),
             "models": [self._models[model_id].to_readiness_dict() for model_id in MODEL_IDS],
             "benchmark_evidence": self._benchmark_evidence_state.to_dict(),
-            "active_simulation": None,
         }
 
 

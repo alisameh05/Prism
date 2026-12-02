@@ -26,6 +26,7 @@ from backend.storage import (
     control_simulation,
     fail_simulation_item,
     finish_simulation,
+    get_current_simulation_snapshot,
     get_simulation_snapshot,
     mark_simulation_running,
     resolve_simulation_start,
@@ -200,6 +201,12 @@ class SimulationCoordinator:
             return replay
         return await run_in_threadpool(
             get_simulation_snapshot, self.registry.db_path, run_id, show_pending=suspended
+        )
+
+    async def read_current(self, *, active_only: bool = False) -> dict[str, object] | None:
+        return await run_in_threadpool(
+            get_current_simulation_snapshot, self.registry.db_path,
+            active_only=active_only, suspended_run_id=self._suspended_run_id,
         )
 
     async def shutdown(self) -> None:
