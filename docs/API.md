@@ -1471,6 +1471,24 @@ Logical example of an empty history page
 
 [TR-STORE-01–03](TRD.md#analysis-and-persistence) · [Traffic and history](EXPERIENCE.md#live-traffic--request-history) · [Threat Analysis](EXPERIENCE.md#threat-analysis)
 
+#### List saved alerts
+
+`GET /api/v1/alerts` returns alerts linked to committed malicious predictions. Each `rows` entry contains `alert_id`, `request_id`, `category`, `category_label`, `analyzed_at`, `endpoint`, `confidence`, `mode`, `model_id`, `model_version`, `source` and `run_id`. `category` is the captured predicted class ID. `category_label`, `endpoint` and `run_id` are nullable. Model identity and label come from the saved prediction and alert. `analyzed_at` is UTC. Rows sort by analyzed time descending, then linked request commit sequence descending.
+
+Send each filter at most once. `from_ts` is inclusive and `to_ts` is exclusive. Either bound may be omitted. Supplied bounds use explicit-offset RFC 3339 with zero to three fractional digits and normalize to UTC. `provider` accepts `trained`, `mock` and `all`. If omitted, use the saved run provider when `run_id` is supplied. Otherwise use `mock` for a mock-only pinned request population and `trained` for all other populations. Apply `category` by its exact captured class ID and `run_id` by its saved ID.
+
+Use a representative alert ID for a known `endpoint` selector. The backend resolves the ID independently of the active filters and cutoff, then matches the saved endpoint exactly, including case and the query component. `endpoint=unknown` selects null endpoints. Keep endpoint text in response rows and use only IDs or `unknown` in query strings.
+
+| `endpoint` | Flag omitted | `include_unknown_endpoint=true` | `include_unknown_endpoint=false` |
+| --- | --- | --- | --- |
+| Omitted | All endpoints | All endpoints | Known endpoints |
+| Representative alert ID | Exact endpoint | Exact endpoint and unknown | Exact endpoint |
+| `unknown` | Unknown endpoints | Unknown endpoints | `422 INVALID_INPUT` |
+
+The response includes `rows`, `matching_count`, `page`, `page_size`, `total_pages`, normalized `scope` (`from_ts`, `to_ts`, `provider`, `run_id`) and `as_of_commit_seq`. Pages start at 1. `page_size` defaults to 25 and accepts up to 100. An empty result has zero total pages. A valid page beyond the end returns empty rows with the same count and total pages. Offsets above SQLite's signed 64-bit integer maximum return `422 INVALID_INPUT`. A fresh read, with `as_of_commit_seq` omitted, uses the highest saved request sequence, or zero for an empty database. Reuse the returned cutoff and filters for subsequent pages. Scope, count and rows come from one SQLite snapshot.
+
+An absent run or representative alert returns `404 RECORD_NOT_FOUND`. A representative without a known endpoint, invalid or repeated parameters and invalid cutoffs return `422 INVALID_INPUT`. An unreadable required record query returns `500 STORAGE_FAILED`. Versioned responses use `Cache-Control: no-store`. The supported API launcher disables Uvicorn access logs to keep raw query values out of diagnostics.
+
 ### Overview, Threat Analysis and readiness
 
 - **Readiness** (`GET /api/v1/readiness`) uses the [component readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.

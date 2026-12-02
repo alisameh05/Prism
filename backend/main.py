@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend.api.routes_alerts import router as alerts_router
 from backend.api.routes_bulk import router as bulk_router
 from backend.api.routes_bulk_runs import router as bulk_runs_router
 from backend.api.routes_models import router as models_router
@@ -53,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(simulation_router)
     app.include_router(bulk_router)
     app.include_router(bulk_runs_router)
+    app.include_router(alerts_router)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(StorageError, storage_error_handler)
@@ -70,6 +72,8 @@ def main() -> None:
         port=settings.port,
         workers=1,
         reload=False,
+        # Uvicorn access logs include raw query values, even when validation rejects them.
+        access_log=False,
     )
 
 
