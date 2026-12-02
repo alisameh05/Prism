@@ -62,6 +62,17 @@ WAMM_SOURCE = SourceSpec(
     label_mapping=WAMM_LABEL_MAPPING,
     schema_policy="pinned_combined_data",
     publisher_url=PUBLISHER_DOC_URL,
+    publisher_reported_counts={
+        "000 - Normal": 493_515,
+        "94 - Code Injection": 1_200,
+        "248 - Command Injection": 2_645,
+        "79 - Cross-Site Scripting": 2_895,
+        "88 - OS Command Injection": 17_720,
+        "126 - Path Traversal": 36_115,
+        "918 - SSRF": 2_595,
+        "1336 - SSTI": 1_895,
+        "66 - SQL Injection": 146_085,
+    },
 )
 
 
