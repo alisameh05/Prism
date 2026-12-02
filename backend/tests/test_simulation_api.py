@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from queue import Queue
 import tempfile
 from threading import Barrier, Event, Lock
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -413,6 +415,232 @@ class TestSimulationApi(unittest.TestCase):
             json={"action": action, **extra},
         )
 
+    @contextmanager
+    def controlled_pacing(self):
+        coordinator = self.app.state.simulation_coordinator
+        now = [0.0]
+        coordinator.clock = lambda: now[0]
+        deadlines: Queue[float] = Queue()
+        wait_until = coordinator._wait_until
+
+        async def observe_wait(control, deadline):
+            if deadline > now[0]:
+                deadlines.put(deadline)
+                # Only an explicit clock step or a real control wakes the test.
+                await wait_until(control, now[0] + 30)
+
+        with patch.object(coordinator, "_wait_until", side_effect=observe_wait):
+            yield now, deadlines
+
+    def write_three_sample_pack(self):
+        manifest = json.loads((self.bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+        write_valid_sample_pack(self.samples_dir, manifest, samples=[
+            {
+                "sample_id": f"sample-{index}",
+                "class_id": class_id,
+                "request_text": f"GET /sample-{index} HTTP/1.1\r\nHost: example.test\r\n\r\n",
+            }
+            for index, class_id in enumerate(("normal", "sql_injection", "normal"))
+        ])
+
+    def test_speed_control_persists_fractional_rate_during_slow_inference(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        self.write_three_sample_pack()
+        entered = Event()
+        release = Event()
+        second_started = Event()
+        starts = []
+
+        def held_inference(model, request_text):
+            starts.append(now[0])
+            if len(starts) == 1:
+                entered.set()
+                release.wait(timeout=3)
+            elif len(starts) == 2:
+                second_started.set()
+            return actual_inference(model, request_text)
+
+        with (
+            self.controlled_pacing() as (now, deadlines),
+            patch.object(simulation, "run_inference", side_effect=held_inference),
+        ):
+            try:
+                started = self.client.post("/api/v1/runs/simulation", json=self.start_body())
+                self.assertEqual(started.status_code, 201, started.text)
+                run_id = started.json()["run_id"]
+                self.assertTrue(entered.wait(timeout=2))
+
+                now[0] = 1.0
+                changed = self.control(run_id, "set_speed", requests_per_second=1.25)
+                self.assertEqual(changed.status_code, 200, changed.text)
+                snapshot = changed.json()
+                self.assertEqual(snapshot["effective_requests_per_second"], 1.25)
+                self.assertEqual(snapshot["state"], "running")
+                self.assertEqual(snapshot["saved_count"], 0)
+                self.assertEqual(changed.headers["cache-control"], "no-store")
+                self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json(), snapshot)
+                replay = self.client.post("/api/v1/runs/simulation", json=self.start_body())
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json(), snapshot)
+                self.assertEqual(starts, [0.0])
+                now[0] = 10.0
+            finally:
+                release.set()
+
+            self.assertTrue(second_started.wait(timeout=2))
+            self.assertAlmostEqual(deadlines.get(timeout=2), 10.8)
+            self.assertEqual(starts, [0.0, 10.0])
+            now[0] = 10.8
+            self.client.portal.call(self.app.state.simulation_coordinator.notify_control, run_id)
+            settled = self.wait_for_terminal(run_id)
+        self.assertEqual(settled["state"], "completed")
+        self.assertEqual(settled["saved_count"], 3)
+        self.assertEqual(settled["effective_requests_per_second"], 1.25)
+        self.assertEqual(starts, [0.0, 10.0, 10.8])
+
+    def test_speed_control_rebases_a_pending_dispatch(self):
+        from backend.services import simulation
+        from backend.services.inference import run_inference as actual_inference
+
+        self.write_three_sample_pack()
+        coordinator = self.app.state.simulation_coordinator
+        starts = []
+
+        def track_inference(model, request_text):
+            starts.append(now[0])
+            return actual_inference(model, request_text)
+
+        with (
+            self.controlled_pacing() as (now, deadlines),
+            patch.object(simulation, "run_inference", side_effect=track_inference),
+        ):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=0.5))
+            self.assertEqual(started.status_code, 201, started.text)
+            run_id = started.json()["run_id"]
+            self.assertEqual(deadlines.get(timeout=2), 2.0)
+
+            now[0] = 0.25
+            changed = self.control(run_id, "set_speed", requests_per_second=10)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["effective_requests_per_second"], 10.0)
+            self.assertAlmostEqual(deadlines.get(timeout=2), 0.35)
+            self.assertEqual(starts, [0.0])
+
+            now[0] = 0.30
+            self.client.portal.call(coordinator.notify_control, run_id)
+            self.assertAlmostEqual(deadlines.get(timeout=2), 0.35)
+            self.assertEqual(starts, [0.0])
+            now[0] = 0.35
+            self.client.portal.call(coordinator.notify_control, run_id)
+            self.assertAlmostEqual(deadlines.get(timeout=2), 0.45)
+            self.assertEqual(starts, [0.0, 0.35])
+
+            now[0] = 0.40
+            changed = self.control(run_id, "set_speed", requests_per_second=0.5)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["effective_requests_per_second"], 0.5)
+            self.assertAlmostEqual(deadlines.get(timeout=2), 2.40)
+            now[0] = 0.45
+            self.client.portal.call(coordinator.notify_control, run_id)
+            self.assertAlmostEqual(deadlines.get(timeout=2), 2.40)
+            self.assertEqual(starts, [0.0, 0.35])
+
+            now[0] = 2.40
+            self.client.portal.call(coordinator.notify_control, run_id)
+            settled = self.wait_for_terminal(run_id)
+
+        self.assertEqual(settled["saved_count"], 3)
+        self.assertEqual(starts, [0.0, 0.35, 2.40])
+
+    def test_speed_control_while_paused_takes_effect_on_explicit_resume(self):
+        with self.controlled_pacing() as (now, deadlines):
+            started = self.client.post("/api/v1/runs/simulation", json=self.start_body())
+            self.assertEqual(started.status_code, 201, started.text)
+            run_id = started.json()["run_id"]
+            self.assertEqual(deadlines.get(timeout=2), 0.5)
+            paused = self.control(run_id, "pause")
+            self.assertEqual(paused.json()["state"], "paused")
+
+            now[0] = 5.0
+            changed = self.control(run_id, "set_speed", requests_per_second=0.5)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.json()["state"], "paused")
+            self.assertEqual(changed.json()["effective_requests_per_second"], 0.5)
+            self.assertEqual(changed.json()["saved_count"], 1)
+
+            now[0] = 10.0
+            resumed = self.control(run_id, "resume")
+            self.assertEqual(resumed.status_code, 200, resumed.text)
+            self.assertEqual(resumed.json()["effective_requests_per_second"], 0.5)
+            self.assertEqual(deadlines.get(timeout=2), 12.0)
+            self.assertEqual(self.client.get(f"/api/v1/runs/simulation/{run_id}").json()["saved_count"], 1)
+
+            now[0] = 12.0
+            self.client.portal.call(self.app.state.simulation_coordinator.notify_control, run_id)
+            settled = self.wait_for_terminal(run_id)
+
+        self.assertEqual(settled["saved_count"], 2)
+        self.assertEqual(settled["effective_requests_per_second"], 0.5)
+
+    def test_speed_control_requires_a_strict_numeric_rate(self):
+        invalid_bodies = [
+            {"action": "set_speed"},
+            {"action": "set_speed", "requests_per_second": 2, "extra": True},
+            *(
+                {"action": "set_speed", "requests_per_second": rate}
+                for rate in (None, True, "2", 0.49, 10.01, float("inf"), float("nan"), 10**400)
+            ),
+            *({"action": action, "requests_per_second": 2} for action in ("pause", "resume", "stop")),
+        ]
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                response = self.client.patch(
+                    "/api/v1/runs/simulation/no-such-run",
+                    content=json.dumps(body),
+                    headers={"content-type": "application/json"},
+                )
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["error"]["code"], "INVALID_INPUT")
+
+    def test_simulation_rate_rejects_json_integer_beyond_decoder_digit_limit(self):
+        for method, path, body in (
+            ("POST", "/api/v1/runs/simulation", self.start_body(requests_per_second="oversized")),
+            ("PATCH", "/api/v1/runs/simulation/no-such-run", {
+                "action": "set_speed", "requests_per_second": "oversized",
+            }),
+        ):
+            with self.subTest(method=method):
+                response = self.client.request(
+                    method,
+                    path,
+                    content=json.dumps(body).replace('"oversized"', "9" * 5000),
+                    headers={"content-type": "application/json"},
+                )
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["error"]["code"], "INVALID_INPUT")
+
+    def test_speed_control_rejects_all_other_simulation_states(self):
+        cases = ("starting", "pausing", "stopping", "stopped", "completed", "interrupted", "failed")
+        with connect_database(self.root / "prism.sqlite3") as connection:
+            timestamp = "2026-11-29T00:00:00Z"
+            connection.execute(
+                "INSERT INTO runs (run_id, mode, input_source, model_id, model_revision, provider, bundle_id, "
+                "state, effective_rate, created_at, updated_at) VALUES ('fixture-run', 'simulation', 'fixture', "
+                "'logistic_regression', 'lr-fixture-1', 'trained', 'bundle-fixture-1', 'starting', 2.0, ?, ?)",
+                (timestamp, timestamp),
+            )
+        for state in cases:
+            with self.subTest(state=state):
+                with connect_database(self.root / "prism.sqlite3") as connection:
+                    connection.execute("UPDATE runs SET state = ? WHERE run_id = 'fixture-run'", (state,))
+                response = self.control("fixture-run", "set_speed", requests_per_second=1.25)
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()["error"]["code"], "INVALID_RUN_TRANSITION")
+                snapshot = self.client.get("/api/v1/runs/simulation/fixture-run").json()
+                self.assertEqual(snapshot["effective_requests_per_second"], 2.0)
+
     def test_pause_settles_in_flight_item_and_resume_continues_same_run(self):
         from backend.services import simulation
         from backend.services.inference import run_inference as actual_inference
@@ -676,7 +904,7 @@ class TestSimulationApi(unittest.TestCase):
             resumed = self.control(run_id, "resume")
             self.assertEqual(resumed.status_code, 200, resumed.text)
             now[0] += 2.0
-            coordinator.notify_control(run_id)
+            self.client.portal.call(coordinator.notify_control, run_id)
             self.assertTrue(second_started.wait(timeout=2))
             settled = self.wait_for_terminal(run_id)
 
@@ -689,7 +917,7 @@ class TestSimulationApi(unittest.TestCase):
 
         entered = Event()
         release = Event()
-        gate = Barrier(3)
+        gate = Barrier(4)
 
         def held_inference(model, request_text):
             entered.set()
@@ -701,21 +929,34 @@ class TestSimulationApi(unittest.TestCase):
             run_id = started.json()["run_id"]
             self.assertTrue(entered.wait(timeout=2))
 
-            def send(action):
+            def send(action, **extra):
                 gate.wait(timeout=2)
-                return self.control(run_id, action)
+                return self.control(run_id, action, **extra)
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                pause = pool.submit(send, "pause")
-                stop = pool.submit(send, "stop")
-                gate.wait(timeout=2)
-                responses = (pause.result(timeout=3), stop.result(timeout=3))
-            release.set()
+            try:
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    pause = pool.submit(send, "pause")
+                    stop = pool.submit(send, "stop")
+                    speed = pool.submit(send, "set_speed", requests_per_second=1.25)
+                    gate.wait(timeout=2)
+                    responses = (pause.result(timeout=3), stop.result(timeout=3))
+                    speed_response = speed.result(timeout=3)
+            finally:
+                release.set()
 
         accepted = [response for response in responses if response.status_code == 200]
         rejected = [response for response in responses if response.status_code == 409]
         self.assertEqual((len(accepted), len(rejected)), (1, 1))
         self.assertEqual(rejected[0].json()["error"]["code"], "INVALID_RUN_TRANSITION")
+        if speed_response.status_code == 200:
+            self.assertEqual(speed_response.json()["state"], "running")
+            self.assertEqual(speed_response.json()["effective_requests_per_second"], 1.25)
+            expected_rate = 1.25
+        else:
+            self.assertEqual(speed_response.status_code, 409, speed_response.text)
+            self.assertEqual(speed_response.json()["error"]["code"], "INVALID_RUN_TRANSITION")
+            expected_rate = 10.0
+        self.assertEqual(accepted[0].json()["effective_requests_per_second"], expected_rate)
         expected_state = "stopped" if accepted[0].json()["state"] == "stopping" else "paused"
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -724,6 +965,8 @@ class TestSimulationApi(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(terminal["state"], expected_state)
+        self.assertEqual(terminal["effective_requests_per_second"], expected_rate)
+        self.assertEqual(terminal["saved_count"], 1)
 
     def test_control_preserves_origin_json_and_wrong_mode_guards(self):
         start = self.client.post("/api/v1/runs/simulation", json=self.start_body(requests_per_second=10.0))

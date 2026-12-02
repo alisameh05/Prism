@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections.abc import Callable, Coroutine
 import hashlib
 import json
-import math
 import re
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, field_validator
+from fastapi import APIRouter, Body, Request
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, BeforeValidator, ConfigDict, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from backend.errors import api_error
@@ -20,14 +20,41 @@ from backend.services.simulation import SimulationCoordinator
 from backend.storage import (
     OperationConflict,
     StorageError,
-    control_simulation,
     get_simulation_snapshot,
     resolve_simulation_start,
 )
 from core.contracts import MODEL_IDS
 
 
-router = APIRouter(prefix="/api/v1/runs/simulation", tags=["simulation"])
+class _SimulationJsonRequest(Request):
+    async def json(self) -> object:
+        # Rates are the only numeric fields. Float decoding lets the common
+        # validator reject huge integers just like overflowing exponents.
+        return json.loads(await self.body(), parse_int=float)
+
+
+class _SimulationRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle = super().get_route_handler()
+
+        async def handle_simulation(request: Request) -> Response:
+            return await handle(_SimulationJsonRequest(request.scope, request.receive))
+
+        return handle_simulation
+
+
+router = APIRouter(prefix="/api/v1/runs/simulation", tags=["simulation"], route_class=_SimulationRoute)
+
+
+def _validate_rate(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("requests_per_second must be a finite number")
+    if not 0.5 <= value <= 10.0:
+        raise ValueError("requests_per_second is outside the supported range")
+    return float(value)
+
+
+SimulationRate = Annotated[float, BeforeValidator(_validate_rate)]
 
 
 class SimulationStartRequest(BaseModel):
@@ -39,7 +66,7 @@ class SimulationStartRequest(BaseModel):
     model_id: str
     expected_model_version: str
     expected_source: Literal["trained", "mock"]
-    requests_per_second: float = 2.0
+    requests_per_second: SimulationRate = 2.0
 
     @field_validator("operation_key")
     @classmethod
@@ -62,26 +89,21 @@ class SimulationStartRequest(BaseModel):
             raise ValueError("expected_model_version must be nonblank")
         return value
 
-    @field_validator("requests_per_second", mode="before")
-    @classmethod
-    def validate_rate_type(cls, value: object) -> object:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("requests_per_second must be a finite number")
-        if not math.isfinite(float(value)) or not 0.5 <= float(value) <= 10.0:
-            raise ValueError("requests_per_second is outside the supported range")
-        return float(value)
-
 
 class SimulationControlRequest(BaseModel):
-    """Strict input contract for controlling an admitted simulation."""
+    """Strict input contract for simulation lifecycle actions."""
 
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["pause", "resume", "stop"]
 
 
-def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+class SimulationSpeedRequest(BaseModel):
+    """Strict input contract for changing the future scheduling rate."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["set_speed"]
+    requests_per_second: SimulationRate
 
 
 def _conflict(exc: OperationConflict) -> JSONResponse:
@@ -170,18 +192,15 @@ async def read_simulation(run_id: str, request: Request) -> JSONResponse:
 @router.patch("/{run_id}")
 async def control_simulation_run(
     run_id: str,
-    body: SimulationControlRequest,
+    body: Annotated[SimulationControlRequest | SimulationSpeedRequest, Body(discriminator="action")],
     request: Request,
 ) -> JSONResponse:
-    registry: ModelRegistry = request.app.state.registry
     coordinator: SimulationCoordinator = request.app.state.simulation_coordinator
     try:
-        snapshot = await run_in_threadpool(
-            control_simulation,
-            registry.db_path,
+        snapshot = await coordinator.control(
             run_id,
             body.action,
-            updated_at=_timestamp(),
+            rate=body.requests_per_second if isinstance(body, SimulationSpeedRequest) else None,
         )
     except OperationConflict as exc:
         return _conflict(exc)
@@ -189,5 +208,4 @@ async def control_simulation_run(
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     if snapshot is None:
         return api_error(404, "RECORD_NOT_FOUND", "The requested simulation was not found.")
-    coordinator.notify_control(run_id)
     return JSONResponse(status_code=200, content=snapshot)
