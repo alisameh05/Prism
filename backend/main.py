@@ -10,11 +10,13 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.api.routes_bulk import router as bulk_router
+from backend.api.routes_bulk_runs import router as bulk_runs_router
 from backend.api.routes_models import router as models_router
 from backend.api.routes_simulation import router as simulation_router
 from backend.config import Settings, load_settings
 from backend.errors import http_error_handler, storage_error_handler, validation_error_handler
 from backend.middleware import ApiBoundaryMiddleware, SafeExceptionMiddleware
+from backend.services.bulk import BulkCoordinator
 from backend.services.registry import build_registry
 from backend.services.simulation import SimulationCoordinator
 from backend.storage import StorageError, initialize_database
@@ -30,10 +32,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         initialize_database(configured.db_path)
         app_instance.state.registry = build_registry(configured)
         app_instance.state.simulation_coordinator = SimulationCoordinator(app_instance.state.registry)
+        app_instance.state.bulk_coordinator = BulkCoordinator(app_instance.state.registry)
         try:
             yield
         finally:
-            await app_instance.state.simulation_coordinator.shutdown()
+            try:
+                await app_instance.state.bulk_coordinator.shutdown()
+            finally:
+                await app_instance.state.simulation_coordinator.shutdown()
 
     app = FastAPI(
         title="Prism Local API",
@@ -46,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(models_router)
     app.include_router(simulation_router)
     app.include_router(bulk_router)
+    app.include_router(bulk_runs_router)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(StorageError, storage_error_handler)

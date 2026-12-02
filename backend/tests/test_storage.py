@@ -46,7 +46,7 @@ class TestDurableStorage(unittest.TestCase):
                 ).fetchone()
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
             self.assertEqual(row, (1, "req_prior_b1", None))
-            self.assertEqual(version, 4)
+            self.assertEqual(version, 5)
 
     def test_fastapi_startup_reconciles_before_first_request_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

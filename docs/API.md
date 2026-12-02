@@ -24,6 +24,8 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/runs/simulation/current` | No application input. | `200` with the active or newest simulation, or JSON `null`. | At most one run. |
 | `GET /api/v1/runs/simulation/{run_id}` | Opaque run ID. | `200` current durable snapshot. | One run. |
 | `PATCH /api/v1/runs/simulation/{run_id}` | JSON body with `action` (`pause`, `resume`, `stop`, or `set_speed`). Include `requests_per_second` for `set_speed` only. | `200` committed control snapshot. | One control. |
+| `POST /api/v1/runs/bulk` | JSON Start body with the stage ID, operation key and expected model identity. | `201` new run, `200` committed replay. | First 50 items. |
+| `GET /api/v1/runs/bulk/{run_id}` | Opaque bulk run ID. | `200` current durable snapshot. | First 50 items. |
 
 ### List models
 
@@ -136,6 +138,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Start, run-ID read and control response | `#/$defs/SimulationSnapshot` |
 | Current simulation response | `#/$defs/CurrentSimulation` |
 | CSV validation response | `#/$defs/BulkValidation` |
+| Bulk Start request | `#/$defs/BulkStartRequest` |
+| Bulk Start and run-ID read response | `#/$defs/BulkRunSnapshot` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -145,11 +149,16 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
     "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
     "Provider": { "enum": ["trained", "mock"] },
     "BulkValidation": {
+      "allOf": [
+        { "$ref": "#/$defs/BulkValidationSummary" },
+        { "required": ["staging_id"], "properties": { "staging_id": { "type": "string", "minLength": 1 } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "BulkValidationSummary": {
       "type": "object",
-      "required": ["staging_id", "file_name", "data_records", "usable_records", "rejected_records", "rejections", "label_coverage"],
-      "additionalProperties": false,
+      "required": ["file_name", "data_records", "usable_records", "rejected_records", "rejections", "label_coverage"],
       "properties": {
-        "staging_id": { "type": "string", "minLength": 1 },
         "file_name": { "type": "string", "minLength": 1, "maxLength": 255 },
         "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
         "usable_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
@@ -418,6 +427,114 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
     "CurrentSimulation": {
       "anyOf": [{ "$ref": "#/$defs/SimulationSnapshot" }, { "type": "null" }]
     },
+    "BulkStartRequest": {
+      "type": "object",
+      "required": ["operation_key", "staging_id", "model_id", "expected_model_version", "expected_source"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "staging_id": { "type": "string", "pattern": "\\S" },
+        "model_id": { "type": "string", "pattern": "\\S" },
+        "expected_model_version": { "type": "string", "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" }
+      }
+    },
+    "BulkRunSnapshot": {
+      "type": "object",
+      "required": [
+        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "state",
+        "created_at", "updated_at", "finished_at", "validation", "counts", "progress_incomplete", "failure_reason", "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "type": "string" },
+        "mode": { "const": "bulk" },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "bundle_id": { "type": "string" },
+        "input_source": {
+          "type": "object", "required": ["staging_id", "file_name"], "additionalProperties": false,
+          "properties": { "staging_id": { "type": "string" }, "file_name": { "type": "string" } }
+        },
+        "state": { "enum": ["starting", "running", "completed", "interrupted", "failed"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "finished_at": { "type": ["string", "null"], "format": "date-time" },
+        "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
+        "counts": {
+          "type": "object",
+          "required": ["data_records", "rejected_at_validation", "submitted_for_inference", "saved"],
+          "additionalProperties": false,
+          "properties": {
+            "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "rejected_at_validation": { "type": "integer", "minimum": 0, "maximum": 999 },
+            "submitted_for_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "saved": { "type": "integer", "minimum": 0, "maximum": 1000 }
+          }
+        },
+        "progress_incomplete": { "type": "boolean" },
+        "failure_reason": {
+          "type": ["object", "null"], "required": ["code"], "additionalProperties": false,
+          "properties": { "code": { "enum": ["PREDICTION_FAILED", "STORAGE_FAILED", "INTERNAL_ERROR"] } }
+        },
+        "items": {
+          "type": "object",
+          "required": ["rows", "matching_count", "page", "page_size", "total_pages"],
+          "additionalProperties": false,
+          "properties": {
+            "rows": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/BulkItem" } },
+            "matching_count": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "page": { "const": 1 },
+            "page_size": { "const": 50 },
+            "total_pages": { "type": "integer", "minimum": 1, "maximum": 20 }
+          }
+        }
+      }
+    },
+    "BulkItem": {
+      "type": "object",
+      "required": [
+        "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "save_state",
+        "prediction", "request_id", "alert_id", "reference_label", "reference_class_id", "evaluation_eligible",
+        "evaluation_exclusion_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_item_id": { "type": "string" },
+        "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
+        "validation_state": { "enum": ["valid", "rejected"] },
+        "validation_reason": { "enum": [null, "blank_request", "request_too_large"] },
+        "inference_state": { "enum": ["pending", "succeeded", "skipped"] },
+        "save_state": { "enum": ["pending", "saved", "not_applicable"] },
+        "prediction": { "anyOf": [{ "$ref": "#/$defs/BulkPrediction" }, { "type": "null" }] },
+        "request_id": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] },
+        "reference_label": { "type": ["string", "null"] },
+        "reference_class_id": { "type": ["string", "null"] },
+        "evaluation_eligible": { "type": "boolean" },
+        "evaluation_exclusion_reason": { "enum": [null, "absent_reference_label", "unrecognized_reference_label"] }
+      }
+    },
+    "BulkPrediction": {
+      "type": "object",
+      "required": [
+        "model_id", "model_version", "source", "class_id", "class_label", "classification", "confidence",
+        "inference_time_ms", "analyzed_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "class_id": { "type": "string" },
+        "class_label": { "type": "string" },
+        "classification": { "enum": ["normal", "malicious"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "inference_time_ms": { "type": "number", "minimum": 0 },
+        "analyzed_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "ApiError": {
       "type": "object",
       "required": ["error"],
@@ -451,10 +568,11 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `422` | `INVALID_INPUT` | A required field is absent, has the wrong type, contains blank request text, or includes an unknown mutation field. Also used for invalid CSV or multipart uploads. |
 | `422` | `UNKNOWN_MODEL` | A string model ID is outside the v1 set. |
 | `503` | `MODEL_UNAVAILABLE` | The selected model or its required files failed to load, or labeled CSV validation has no applicable class map. |
-| `409` | `MODEL_REVISION_MISMATCH` | A new or retryable tracked submission expects a different model revision or provider than the runnable model. |
+| `409` | `MODEL_REVISION_MISMATCH` | A tracked submission expects a different runnable model revision or provider, or a staged reference-label map cannot be verified for the selected model. |
 | `409` | `OPERATION_KEY_CONFLICT` | An operation key is already bound to another input or model selection. |
 | `409` | `OPERATION_IN_PROGRESS` | The same operation is active or its outcome remains uncertain. |
 | `409` | `RUN_ALREADY_ACTIVE` | A new simulation key is submitted while a nonterminal simulation owns admission. |
+| `409` | `STAGING_ALREADY_USED` | A fresh bulk Start targets a stage already claimed by a committed Start. |
 | `409` | `INVALID_RUN_TRANSITION` | The requested simulation control is incompatible with the persisted state. |
 | `503` | `SAMPLE_PACK_UNAVAILABLE` | A new simulation cannot verify the installed sample pack against the bundle. |
 | `500` | `PREDICTION_FAILED` | A ready model failed while processing otherwise valid input. |
@@ -487,8 +605,8 @@ The table lists published backend capabilities and the wire details still owned 
 | Read simulation state | Run ID or current/most-recent lookup for unscoped Live Stream. | State, effective rate, saved and failed counts and applicable failure context. | `GET /api/v1/runs/simulation/{run_id}` or `GET /api/v1/runs/simulation/current`. |
 | Control simulation | Run ID and action. Required rate for `set_speed`. | Updated state and effective rate. | Published under [Simulation and run recovery](#simulation-and-run-recovery). |
 | Validate and stage CSV | Raw `text/csv` or one `file` part in `multipart/form-data`. | Validation summary, record-numbered reasons, and an opaque stage ID. | [`POST /api/v1/bulk/validate`](#validate-and-stage-csv). |
-| Start bulk analysis | Start key, selected model, expected identity and validated input source. | Durable run ID and initial state. | Open D3. |
-| Read bulk status and results | Run ID and any pagination input. | Validation, progress, per-record outcomes, aggregates and labeled-subset evaluation. | Open D3, D5. |
+| Start bulk analysis | Start key, selected model, expected identity and validated input source. | Durable run ID and initial state. | [`POST /api/v1/runs/bulk`](#start-and-read-a-staged-bulk-run). |
+| Read bulk status and results | Run ID. | Validation, progress and the first 50 item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). Aggregates, evaluation and page selection remain open. |
 | Search history or read Live Stream | Mode-specific search, scope, sort, page and run context. | Committed rows, history result count and live catch-up or pending count. | Open D4, D5. |
 | Read a saved request or alert | Opaque request or alert ID. | Detail and exact record linkage. | Open D4. |
 | Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
@@ -657,6 +775,28 @@ Successful validation returns `200` with this shape. The three `label_coverage` 
 
 The standard Host and supplied mutation Origin checks precede upload handling. Unsupported upload media return `415 UNSUPPORTED_MEDIA_TYPE`. A content, multipart body or data record limit breach returns `413 PAYLOAD_TOO_LARGE`. Unreadable or malformed uploads, invalid UTF-8, inconsistent field counts, missing or ambiguous headers, and zero usable records return `422 INVALID_INPUT`. Empty logical records can have zero fields and are handled as row rejections. After CSV validation, a nonblank reference on a usable record with no applicable class map returns `503 MODEL_UNAVAILABLE` and creates no stage. A storage failure returns `500 STORAGE_FAILED`. All responses use `Cache-Control: no-store`. Errors and operational logs omit filenames, paths and cell values.
 
+#### Start and read a staged bulk run
+
+`POST /api/v1/runs/bulk` accepts exactly these five required JSON fields. The operation key accepts 8–128 ASCII letters, digits, underscores or hyphens. The source is `trained` or `mock`.
+
+```json
+{
+  "operation_key": "bulk-start-01",
+  "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994",
+  "model_id": "ann",
+  "expected_model_version": "mock-ann-v1",
+  "expected_source": "mock"
+}
+```
+
+Start requires an unexpired stage and a ready model with the expected version and source. A stage with mapped references must match the selected model's class map. A successful Start claims the stage and commits the run, row identities and key binding together before inference begins. Bulk inference uses the admitted model and can run without a sample pack. Repeat the same Start to get the original run's current snapshot, even after the model is unavailable or temporary stage data has been removed. A deliberate rerun requires a newly validated stage and a fresh key.
+
+Host and supplied mutation Origin checks precede JSON decoding (`400 INVALID_JSON`) and input validation (`422 INVALID_INPUT`). For a valid body, resolve known keys first (`409 OPERATION_KEY_CONFLICT` or `409 OPERATION_IN_PROGRESS` where applicable). Next check stage ownership and expiry (`409 STAGING_ALREADY_USED` or `404 RECORD_NOT_FOUND`), then model ID, readiness and identity (`422 UNKNOWN_MODEL`, `503 MODEL_UNAVAILABLE`, `409 MODEL_REVISION_MISMATCH`). Unverified storage returns `500 STORAGE_FAILED` with the safe error envelope.
+
+Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. `counts` contains `data_records`, `rejected_at_validation`, `submitted_for_inference`, and `saved`. The initial snapshot is `starting`, admitted work enters `running`, and a successful batch ends `completed`. Failure context uses `progress_incomplete` and nullable `failure_reason`. Unknown IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
+
+`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. This slice exposes the first 50 items by CSV record number, including rejected rows and their stable `run_item_id`. A saved row includes `prediction` with the v1 prediction fields and `analyzed_at`, `request_id`, and `alert_id` for malicious verdicts. The raw request is available as saved evidence through its linked request record. Evaluation eligibility describes the staged reference mapping. Public key lookup, page selection, detailed failure outcomes, and evaluation metrics follow in later B5 slices.
+
 #### Bulk run results
 
 A missing or unrecognized reference label leaves a usable request eligible for inference. Pass only request text to the inference core.
@@ -804,7 +944,7 @@ The application workstream owns wire contracts before independent frontend and b
 | --- | --- | --- |
 | D1 | Bulk-start key binding and recovery. Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 owns the bulk extension. I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
-| D3 | Stage admission and ownership, bulk start/status paths, progress and result schemas, partial count semantics and access to row results. | B5.1 publishes the [validation and staging route](#validate-and-stage-csv), upload media types, validation response and 30-minute expiry for unclaimed stages. B5.2 completes validation coverage and records the map identity for admission. Finish the run contract before bulk integration. |
+| D3 | Complete bulk result, partial count and item paging semantics. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). Finish the run contract before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
 | D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |

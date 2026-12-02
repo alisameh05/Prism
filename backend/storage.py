@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple
 from uuid import uuid4
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
 _NONTERMINAL_RUN = f"state NOT IN ({', '.join('?' for _ in TERMINAL_RUN_STATES)})"
 _UNSETTLED_RUN_ITEMS = (
@@ -264,6 +264,19 @@ BEGIN
     SELECT RAISE(ABORT, 'bulk staging payload is immutable');
 END;
 
+CREATE TABLE IF NOT EXISTS bulk_runs (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE RESTRICT,
+    staging_id TEXT NOT NULL UNIQUE,
+    input_identity TEXT NOT NULL,
+    validation_summary TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS bulk_runs_keep_provenance_immutable
+BEFORE UPDATE ON bulk_runs
+BEGIN
+    SELECT RAISE(ABORT, 'bulk run provenance is immutable');
+END;
+
 CREATE TABLE IF NOT EXISTS run_items (
     run_item_id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
@@ -372,7 +385,10 @@ def create_bulk_stage(path: Path, *, input_identity: str, staged_data: dict[str,
             now = datetime.now(timezone.utc)
             created_at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
             expires_at = (now + timedelta(minutes=30)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            connection.execute("DELETE FROM bulk_staging WHERE expires_at <= ?", (created_at,))
+            connection.execute(
+                "DELETE FROM bulk_staging WHERE expires_at <= ? AND staging_id NOT IN "
+                "(SELECT staging_id FROM bulk_runs)", (created_at,),
+            )
             connection.execute(
                 "INSERT INTO bulk_staging (staging_id, input_identity, staged_data, created_at, expires_at) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -407,7 +423,8 @@ def get_operation(path: Path, operation_key: str) -> dict[str, object] | None:
         with connect_database(path) as connection:
             row = connection.execute(
                 "SELECT operation_key, kind, state, request_id, alert_id, receipt_data FROM operation_keys "
-                "WHERE operation_key = ?", (operation_key,),
+                "WHERE operation_key = ? AND NOT EXISTS "
+                "(SELECT 1 FROM bulk_runs WHERE bulk_runs.run_id = operation_keys.run_id)", (operation_key,),
             ).fetchone()
         return _operation_from_row(row)
     except (sqlite3.Error, ValueError, TypeError) as exc:
@@ -623,7 +640,7 @@ def save_tracked_prediction(
             ).fetchone()
             if row is None or row[0] != "active":
                 raise StorageError("Reserved prediction operation is unavailable.")
-            _insert_prediction_records(
+            insert_prediction_records(
                 connection, request_id=request_id, alert_id=alert_id, analyzed_at=analyzed_at,
                 model_id=model_id, model_revision=model_revision, provider=provider,
                 classification=classification, class_id=class_id, class_label=class_label,
@@ -649,7 +666,7 @@ def save_tracked_prediction(
         raise StorageError("Tracked prediction save failed.") from exc
 
 
-def _insert_prediction_records(
+def insert_prediction_records(
     connection: sqlite3.Connection,
     *,
     request_id: str,
@@ -665,23 +682,26 @@ def _insert_prediction_records(
     inference_time_ms: float,
     request_text: str,
     parsed_metadata: str,
+    mode: Literal["manual", "simulation", "bulk"] = "manual",
+    run_id: str | None = None,
+    reference_label: str | None = None,
 ) -> None:
     connection.execute(
         "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
         "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
         "parsed_metadata, reference_label, run_id) "
-        "VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-        (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
-         class_label, confidence, inference_time_ms, request_text, parsed_metadata),
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (request_id, analyzed_at, mode, model_id, model_revision, provider, classification, class_id,
+         class_label, confidence, inference_time_ms, request_text, parsed_metadata, reference_label, run_id),
     )
     if alert_id is not None:
         endpoint = json.loads(parsed_metadata).get("endpoint")
         connection.execute(
             "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
             "model_id, model_revision, provider, mode, run_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', NULL)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
-             model_revision, provider),
+             model_revision, provider, mode, run_id),
         )
 
 
@@ -714,7 +734,7 @@ def save_prediction(
         connection = connect_database(path)
         connection.execute("BEGIN IMMEDIATE")
         transaction_started = True
-        _insert_prediction_records(
+        insert_prediction_records(
             connection, request_id=request_id, alert_id=alert_id, analyzed_at=analyzed_at,
             model_id=model_id, model_revision=model_revision, provider=provider,
             classification=classification, class_id=class_id, class_label=class_label,
@@ -770,7 +790,7 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
             migration = (
                 "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"
@@ -808,6 +828,9 @@ def initialize_database(path: Path) -> None:
                 "UPDATE operation_keys SET state = 'interrupted', updated_at = ? "
                 "WHERE state IN ('active', 'uncertain')",
                 (updated_at,),
+            )
+            connection.execute(
+                "DELETE FROM bulk_staging WHERE staging_id IN (SELECT staging_id FROM bulk_runs)"
             )
     except sqlite3.Error as exc:
         raise StorageError("Database initialization failed.") from exc
@@ -872,12 +895,13 @@ def _resolve_simulation_key(
 ) -> dict[str, object] | None:
     row = connection.execute(
         "SELECT kind, input_identity, expected_model_id, expected_model_revision, expected_provider, "
-        "state, run_id FROM operation_keys WHERE operation_key = ?",
+        "state, run_id, EXISTS (SELECT 1 FROM bulk_runs WHERE bulk_runs.run_id = operation_keys.run_id) "
+        "FROM operation_keys WHERE operation_key = ?",
         (operation_key,),
     ).fetchone()
     if row is None:
         return None
-    if row[:5] != ("run", input_identity, model_id, model_revision, provider):
+    if row[:5] != ("run", input_identity, model_id, model_revision, provider) or row[7]:
         raise OperationConflict("OPERATION_KEY_CONFLICT")
     if row[5] == "committed" and row[6] is not None:
         snapshot = _simulation_snapshot(connection, row[6])
@@ -1232,23 +1256,13 @@ def save_simulation_prediction(
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "INSERT INTO requests (request_id, analyzed_at, mode, model_id, model_revision, provider, "
-                "classification, class_id, class_label, confidence, inference_time_ms, request_text, "
-                "parsed_metadata, reference_label, run_id) "
-                "VALUES (?, ?, 'simulation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (request_id, analyzed_at, model_id, model_revision, provider, classification, class_id,
-                 class_label, confidence, inference_time_ms, request_text, parsed_metadata, reference_label, run_id),
+            insert_prediction_records(
+                connection, request_id=request_id, alert_id=alert_id, analyzed_at=analyzed_at, model_id=model_id,
+                model_revision=model_revision, provider=provider, classification=classification, class_id=class_id,
+                class_label=class_label, confidence=confidence, inference_time_ms=inference_time_ms,
+                request_text=request_text, parsed_metadata=parsed_metadata, mode="simulation", run_id=run_id,
+                reference_label=reference_label,
             )
-            if alert_id is not None:
-                endpoint = json.loads(parsed_metadata).get("endpoint")
-                connection.execute(
-                    "INSERT INTO alerts (alert_id, request_id, analyzed_at, category, endpoint, confidence, "
-                    "model_id, model_revision, provider, mode, run_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulation', ?)",
-                    (alert_id, request_id, analyzed_at, class_id, endpoint, confidence, model_id,
-                     model_revision, provider, run_id),
-                )
             updated_item = connection.execute(
                 "UPDATE run_items SET inference_state = 'succeeded', save_state = 'saved', "
                 "request_id = ?, alert_id = ? WHERE run_item_id = ? AND run_id = ? "
