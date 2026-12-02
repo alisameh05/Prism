@@ -171,6 +171,7 @@ def validate_and_stage(
 
     rows: list[UsableRow] = []
     rejections: list[RowRejection] = []
+    rejected_reference_labels: dict[str, str] = {}
     for record_number, fields in enumerate(records, start=2):
         if record_number > MAX_DATA_RECORDS + 1:
             raise UploadTooLarge("CSV exceeds the 1,000-data-record limit.")
@@ -178,6 +179,7 @@ def validate_and_stage(
             raise InvalidUpload("CSV contains inconsistent field counts.")
 
         request_text = fields[request_column] if fields else ""
+        reference_label = fields[reference_column] if fields and reference_column is not None else None
         if not request_text.strip():
             rejections.append({"record_number": record_number, "reason": "blank_request"})
         elif len(request_text.encode("utf-8")) > MAX_REQUEST_TEXT_BYTES:
@@ -186,8 +188,11 @@ def validate_and_stage(
             rows.append({
                 "record_number": record_number,
                 "request_text": request_text,
-                "reference_label": fields[reference_column] if reference_column is not None else None,
+                "reference_label": reference_label,
             })
+            continue
+        if reference_label is not None:
+            rejected_reference_labels[str(record_number)] = reference_label
 
     if not rows:
         raise InvalidUpload("CSV contains no usable request records.")
@@ -206,6 +211,7 @@ def validate_and_stage(
         input_identity=sha256(content).hexdigest(),
         staged_data={
             "rows": staged_rows,
+            "rejected_reference_labels": rejected_reference_labels,
             "validation": validation,
             "label_map_identity": (
                 label_map_identity(label_map) if label_map is not None and coverage["absent_count"] < len(rows) else None

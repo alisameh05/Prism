@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple
 from uuid import uuid4
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
 _NONTERMINAL_RUN = f"state NOT IN ({', '.join('?' for _ in TERMINAL_RUN_STATES)})"
 _UNSETTLED_RUN_ITEMS = (
@@ -300,6 +300,16 @@ CREATE TABLE IF NOT EXISTS run_items (
     request_id TEXT REFERENCES requests(request_id) ON DELETE SET NULL,
     alert_id TEXT REFERENCES alerts(alert_id) ON DELETE SET NULL,
     UNIQUE (run_id, record_number)
+);
+
+CREATE TABLE IF NOT EXISTS bulk_unsaved_predictions (
+    run_item_id TEXT PRIMARY KEY REFERENCES run_items(run_item_id) ON DELETE CASCADE,
+    analyzed_at TEXT NOT NULL,
+    classification TEXT NOT NULL CHECK (classification IN ('normal', 'malicious')),
+    class_id TEXT NOT NULL,
+    class_label TEXT NOT NULL,
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    inference_time_ms REAL NOT NULL CHECK (inference_time_ms >= 0)
 );
 
 CREATE TRIGGER IF NOT EXISTS run_items_match_saved_results_insert
@@ -812,7 +822,7 @@ def initialize_database(path: Path) -> None:
         database_path.parent.mkdir(parents=True, exist_ok=True)
         with _open_connection(database_path) as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
                 raise StorageError("Database schema version is not supported.")
             migration = (
                 "ALTER TABLE requests ADD COLUMN class_label TEXT;\n"

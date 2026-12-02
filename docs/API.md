@@ -25,7 +25,7 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/runs/simulation/{run_id}` | Opaque run ID. | `200` current durable snapshot. | One run. |
 | `PATCH /api/v1/runs/simulation/{run_id}` | JSON body with `action` (`pause`, `resume`, `stop`, or `set_speed`). Include `requests_per_second` for `set_speed` only. | `200` committed control snapshot. | One control. |
 | `POST /api/v1/runs/bulk` | JSON Start body with the stage ID, operation key and expected model identity. | `201` new run, `200` committed replay. | First 50 items. |
-| `GET /api/v1/runs/bulk/{run_id}` | Opaque bulk run ID. | `200` current durable snapshot. | First 50 items. |
+| `GET /api/v1/runs/bulk/{run_id}` | Opaque bulk run ID and optional `page`, `page_size` query parameters. | `200` current durable snapshot. | 50 items per page by default, maximum 100. |
 
 ### List models
 
@@ -449,7 +449,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "type": "object",
       "required": [
         "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "state",
-        "created_at", "updated_at", "finished_at", "validation", "counts", "progress_incomplete", "failure_reason", "items"
+        "created_at", "updated_at", "finished_at", "validation", "counts", "observed", "progress_incomplete",
+        "failure_reason", "items"
       ],
       "additionalProperties": false,
       "properties": {
@@ -470,13 +471,38 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
         "counts": {
           "type": "object",
-          "required": ["data_records", "rejected_at_validation", "submitted_for_inference", "saved"],
+          "required": [
+            "data_records", "rejected_at_validation", "submitted_for_inference", "predicted", "failed_at_inference",
+            "saved", "failed_at_save"
+          ],
           "additionalProperties": false,
           "properties": {
             "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
             "rejected_at_validation": { "type": "integer", "minimum": 0, "maximum": 999 },
             "submitted_for_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "saved": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            "predicted": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "failed_at_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "saved": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "failed_at_save": { "type": "integer", "minimum": 0, "maximum": 1000 }
+          }
+        },
+        "observed": {
+          "type": "object",
+          "required": ["verdict_counts", "category_counts", "verdict_denominator", "complete"],
+          "additionalProperties": false,
+          "properties": {
+            "verdict_counts": {
+              "type": "object", "required": ["normal", "malicious"], "additionalProperties": false,
+              "properties": {
+                "normal": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                "malicious": { "type": "integer", "minimum": 0, "maximum": 1000 }
+              }
+            },
+            "category_counts": {
+              "type": "object", "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 1000 }
+            },
+            "verdict_denominator": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "complete": { "type": "boolean" }
           }
         },
         "progress_incomplete": { "type": "boolean" },
@@ -489,11 +515,11 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           "required": ["rows", "matching_count", "page", "page_size", "total_pages"],
           "additionalProperties": false,
           "properties": {
-            "rows": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/BulkItem" } },
+            "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/BulkItem" } },
             "matching_count": { "type": "integer", "minimum": 1, "maximum": 1000 },
-            "page": { "const": 1 },
-            "page_size": { "const": 50 },
-            "total_pages": { "type": "integer", "minimum": 1, "maximum": 20 }
+            "page": { "type": "integer", "minimum": 1 },
+            "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "total_pages": { "type": "integer", "minimum": 1, "maximum": 1000 }
           }
         }
       }
@@ -501,7 +527,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
     "BulkItem": {
       "type": "object",
       "required": [
-        "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "save_state",
+        "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "inference_reason",
+        "save_state", "save_reason",
         "prediction", "request_id", "alert_id", "reference_label", "reference_class_id", "evaluation_eligible",
         "evaluation_exclusion_reason"
       ],
@@ -511,8 +538,10 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
         "validation_state": { "enum": ["valid", "rejected"] },
         "validation_reason": { "enum": [null, "blank_request", "request_too_large"] },
-        "inference_state": { "enum": ["pending", "succeeded", "skipped"] },
-        "save_state": { "enum": ["pending", "saved", "not_applicable"] },
+        "inference_state": { "enum": ["pending", "succeeded", "failed", "skipped"] },
+        "inference_reason": { "enum": [null, "prediction_failed"] },
+        "save_state": { "enum": ["pending", "saved", "failed", "not_applicable"] },
+        "save_reason": { "enum": [null, "storage_failed"] },
         "prediction": { "anyOf": [{ "$ref": "#/$defs/BulkPrediction" }, { "type": "null" }] },
         "request_id": { "type": ["string", "null"] },
         "alert_id": { "type": ["string", "null"] },
@@ -612,7 +641,7 @@ The table lists published backend capabilities and the wire details still owned 
 | Control simulation | Run ID and action. Required rate for `set_speed`. | Updated state and effective rate. | Published under [Simulation and run recovery](#simulation-and-run-recovery). |
 | Validate and stage CSV | Raw `text/csv` or one `file` part in `multipart/form-data`. | Validation summary, record-numbered reasons, and an opaque stage ID. | [`POST /api/v1/bulk/validate`](#validate-and-stage-csv). |
 | Start bulk analysis | Start key, selected model, expected identity and validated input source. | Durable run ID and initial state. | [`POST /api/v1/runs/bulk`](#start-and-read-a-staged-bulk-run). |
-| Read bulk status and results | Run ID. | Validation, progress and the first 50 item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). Aggregates, evaluation and page selection remain open. |
+| Read bulk status and results | Run ID and optional page selection. | Validation, progress, observed counts and a page of item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). |
 | Search history or read Live Stream | Mode-specific search, scope, sort, page and run context. | Committed rows, history result count and live catch-up or pending count. | Open D4, D5. |
 | Read a saved request or alert | Opaque request or alert ID. | Detail and exact record linkage. | Open D4. |
 | Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
@@ -799,9 +828,9 @@ A fresh Start requires an unexpired stage and a ready model with the expected ve
 
 Host and supplied mutation Origin checks precede JSON decoding (`400 INVALID_JSON`) and input validation (`422 INVALID_INPUT`). For a valid body, resolve known keys first (`409 OPERATION_KEY_CONFLICT` or `409 OPERATION_IN_PROGRESS` where applicable). Next check stage ownership and expiry (`409 STAGING_ALREADY_USED` or `404 RECORD_NOT_FOUND`), then model ID, readiness and identity (`422 UNKNOWN_MODEL`, `503 MODEL_UNAVAILABLE`, `409 MODEL_REVISION_MISMATCH`). Unverified storage returns `500 STORAGE_FAILED` with the safe error envelope.
 
-Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. `counts` contains `data_records`, `rejected_at_validation`, `submitted_for_inference`, and `saved`. The initial snapshot is `starting`, admitted work enters `running`, and a successful batch ends `completed`. Failure context uses `progress_incomplete` and nullable `failure_reason`. Unknown run IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
+Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. The initial snapshot is `starting` and claimed work enters `running`. An exhausted run with at least one prediction becomes `completed`, including when every save failed. If every usable row fails inference, the run becomes `failed` with reason `PREDICTION_FAILED` and complete item outcomes. `progress_incomplete` flags prematurely ended runs with incomplete outcomes. `failure_reason` is nullable. Unknown run IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
 
-`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. Start, operation recovery and the run-ID read default to the first 50 items by CSV record number, including rejected rows and their stable `run_item_id`. A saved row includes `prediction` with the v1 prediction fields and `analyzed_at`, `request_id`, and `alert_id` for malicious verdicts. The raw request is available as saved evidence through its linked request record. Evaluation eligibility describes the staged reference mapping. Page selection, detailed failure outcomes, and evaluation metrics follow in later B5 slices.
+`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. The run-ID read accepts a single positive decimal integer for each of `page` and `page_size`, defaults to page `1` and size `50`, and caps the size at `100`. Invalid parameters return `422 INVALID_INPUT`. A positive page beyond `total_pages` returns empty `rows` with the requested page and the same totals. Start and operation recovery return page `1` with size `50`. Pages include rejected and pending rows, with stable `run_item_id` values and ascending CSV record numbers as outcomes settle. Counts and validation cover the whole run on every page.
 
 #### Recover a bulk Start
 
@@ -833,13 +862,21 @@ Example recovery after a one-row bulk run was interrupted
       "file_name": "upload.csv", "data_records": 1, "usable_records": 1, "rejected_records": 0, "rejections": [],
       "label_coverage": { "eligible_count": 0, "unrecognized_count": 0, "absent_count": 1 }
     },
-    "counts": { "data_records": 1, "rejected_at_validation": 0, "submitted_for_inference": 1, "saved": 0 },
+    "counts": {
+      "data_records": 1, "rejected_at_validation": 0, "submitted_for_inference": 1, "predicted": 0,
+      "failed_at_inference": 0, "saved": 0, "failed_at_save": 0
+    },
+    "observed": {
+      "verdict_counts": { "normal": 0, "malicious": 0 }, "category_counts": {},
+      "verdict_denominator": 0, "complete": false
+    },
     "progress_incomplete": true,
     "failure_reason": null,
     "items": {
       "rows": [{
         "run_item_id": "aae523a4-27f6-47c3-a880-a244f753e048", "record_number": 2,
-        "validation_state": "valid", "validation_reason": null, "inference_state": "pending", "save_state": "pending",
+        "validation_state": "valid", "validation_reason": null, "inference_state": "pending", "inference_reason": null,
+        "save_state": "pending", "save_reason": null,
         "prediction": null, "request_id": null, "alert_id": null, "reference_label": null, "reference_class_id": null,
         "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
       }],
@@ -853,6 +890,10 @@ Example recovery after a one-row bulk run was interrupted
 
 A missing or unrecognized reference label leaves a usable request eligible for inference. Pass only request text to the inference core.
 
+Each item reports independent validation, inference and save states with nullable reasons. A successful inference exposes a v1 `prediction` with its UTC `analyzed_at`. A failed inference has reason `prediction_failed` and a save state of `not_applicable`. A confirmed rollback has save state `failed` and reason `storage_failed`, retaining its prediction when the item outcome commits. Rejected and pending rows and known inference failures have a null prediction. Only confirmed saves expose `request_id`, with an exact `alert_id` for each saved malicious verdict. Snapshots omit raw request text. Use the confirmed request ID to open saved evidence. `evaluation_eligible` and `evaluation_exclusion_reason` on each usable row describe its staged reference mapping, independently of the inference and save outcomes. Rejected rows retain any supplied `reference_label` with a null mapped class and false eligibility.
+
+`submitted_for_inference` counts durable claims and can exceed `predicted + failed_at_inference` while a claim awaits a confirmed outcome. `saved` counts committed request and alert evidence, while `failed_at_save` counts confirmed failed saves. `observed.verdict_counts` always includes `normal` and `malicious`. `observed.category_counts` includes each observed class ID, and `observed.verdict_denominator` equals `counts.predicted`. Both totals include confirmed predictions whose saves rolled back. `observed.complete` indicates whether every usable record has a confirmed inference outcome. While false, the totals describe the confirmed predictions available so far.
+
 | Logical record | Required data |
 | --- | --- |
 | Validation summary | Data record count, usable and rejected counts, rejection reasons by original record number, and reference-label coverage. |
@@ -861,19 +902,19 @@ A missing or unrecognized reference label leaves a usable request eligible for i
 | Observed bulk totals | Verdict and category counts over available successful predictions with that denominator. A successful inference may contribute even if storage failed. |
 | Labeled-subset evaluation | Accuracy, macro F1, classes included in the macro average and per-class reference support over successful predictions with valid mapped references. Report eligible count out of successful predictions. Disclose which outcomes incomplete recovery includes. Undefined values display N/A. Evaluation is unavailable with zero eligible labels. |
 
-Logical example of coverage and counters
+Example counts and observed totals for a completed run with a validation rejection, an inference failure and a failed save
 
 ```json
 {
-  "dataRecords": 5,
-  "rejectedAtValidation": 1,
-  "submittedForInference": 4,
-  "predicted": 3,
-  "failedAtInference": 1,
-  "saved": 2,
-  "verdictDenominator": 3,
-  "eligibleForEvaluation": 2,
-  "evaluationCoverageDenominator": 3
+  "counts": {
+    "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4, "predicted": 3,
+    "failed_at_inference": 1, "saved": 2, "failed_at_save": 1
+  },
+  "observed": {
+    "verdict_counts": { "normal": 1, "malicious": 2 },
+    "category_counts": { "normal": 1, "sql_injection": 2 },
+    "verdict_denominator": 3, "complete": true
+  }
 }
 ```
 
@@ -996,14 +1037,14 @@ The application workstream owns wire contracts before independent frontend and b
 | --- | --- | --- |
 | D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5.4 publishes [bulk Start binding and recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
-| D3 | Complete bulk result, partial count and item paging semantics. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). Finish the run contract before bulk integration. |
+| D3 | Bulk interruption recovery and labeled-subset evaluation. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). B5.5 publishes [item outcomes, progress and observed counts](#bulk-run-results). Finish the run contract before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
-| D5 | Pagination style, parameter and response names, default and maximum sizes, totals, empty/invalid/stale pages and stability under writes. Choose live catch-up mechanism and which run-item lists are independently paged. | Before list and stream integration. |
+| D5 | Pagination for traffic and alert lists, and the live catch-up mechanism. | B5.5 publishes [bulk item page parameters, limits, totals and ordering](#start-and-read-a-staged-bulk-run). Finish the remaining list and stream contracts before integration. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5.1 and B5.2 publish [CSV format, limits and reference-label mapping](#validate-and-stage-csv). See the [laptop evidence and release gate](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 and B5.2 publish [CSV upload errors and precedence](#validate-and-stage-csv), including `MODEL_UNAVAILABLE` for reference mapping. B5.4 publishes [bulk Start recovery errors](#recover-a-bulk-start). See [Errors and readiness](#errors-and-readiness). |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 and B5.2 publish [CSV upload errors and precedence](#validate-and-stage-csv), including `MODEL_UNAVAILABLE` for reference mapping. B5.4 publishes [bulk Start recovery errors](#recover-a-bulk-start). B5.5 publishes [invalid page handling](#start-and-read-a-staged-bulk-run) and [safe item failure reasons](#bulk-run-results). See [Errors and readiness](#errors-and-readiness). |
 
 #### D2 sample-pack readiness (B2.5)
 
