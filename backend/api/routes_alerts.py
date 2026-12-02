@@ -6,8 +6,8 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from backend.alert_storage import AlertFilters, read_alerts
-from backend.api.saved_read_route import OpaqueId, QueryInteger, SavedReadRoute
+from backend.alert_storage import AlertFilters, read_alert_detail, read_alerts
+from backend.api.saved_read_route import OpaqueId, QueryInteger, SavedReadRoute, saved_detail_response
 from backend.errors import api_error
 from backend.saved_records import (
     DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, InvalidSavedScope, Provider, SavedPage, SavedRecordNotFound, SavedScope,
@@ -56,3 +56,8 @@ def list_alerts(request: Request, query: Annotated[AlertQuery, Query()]) -> JSON
         return api_error(422, "INVALID_INPUT", "Request input is invalid.")
     except SavedRecordNotFound:
         return api_error(404, "RECORD_NOT_FOUND", "The requested saved record was not found.")
+
+
+@router.get("/{alert_id}")
+def get_alert_detail(request: Request, alert_id: OpaqueId) -> JSONResponse:
+    return saved_detail_response(request, alert_id, read_alert_detail)
