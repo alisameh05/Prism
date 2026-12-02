@@ -31,6 +31,11 @@ def exact_signature(request_text: str) -> bytes:
     return hashlib.sha256(request_text.encode("utf-8")).digest()
 
 
+def group_id_from_anchor(exact_digest: bytes) -> str:
+    """Derive the stable group ID from the smallest exact digest in the group."""
+    return _json_digest([GROUPING_RULE_VERSION, exact_digest.hex()]).hex()
+
+
 def _query_field(field: str) -> tuple[str, ...]:
     name, separator, value = field.partition("=")
     if not separator:
@@ -132,7 +137,7 @@ class GroupLinks:
                 near_duplicates.add(root)
                 smallest[root] = min(existing, digest)
         return {
-            root: _json_digest([GROUPING_RULE_VERSION, digest.hex()]).hex()
+            root: group_id_from_anchor(digest)
             for root, digest in smallest.items()
         }, len(near_duplicates)
 

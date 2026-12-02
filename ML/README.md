@@ -38,7 +38,7 @@ For the grouping copy, normalize head line endings, method and header-name case,
 
 ## Verify and recover
 
-Use `prism_ml.data_prep.handoff.verify_handoff` from `ML/` to validate completion, provenance, required file digests, and group counts. At least three distinct groups per class are necessary for three partitions. M2 still needs a whole-group allocation with every class in train, validation, and test.
+Use `prism_ml.data_prep.handoff.verify_handoff` from `ML/` to validate completion, provenance, required file digests, and group counts. At least three distinct groups per class are necessary for three partitions. The split command verifies the whole-group assignment and class coverage separately.
 
 ```powershell
 ..\.venv\Scripts\python.exe -c "from pathlib import Path; from prism_ml.data_prep.handoff import verify_handoff; print(verify_handoff(Path('data/processed/m1-run-01')).groups_per_class)"
@@ -78,7 +78,7 @@ For example, a fixture with too few distinct groups for one class produces this 
 
 The two local runs `m1-88-a` and `m1-88-b` verified the pinned archive and agreed on the manifest and all six artifact digests. They retained 704,665 of 704,665 rows, and `cleaned_rows.jsonl` matched the #54 baseline byte for byte. The receipt records matching publisher and SQLite totals and the differences for individual labels. [Pinned publisher counts](https://github.com/CyShield-Security-R-D/WAMM-Dataset-Repository/blob/2783eab560c4355f5976a57fc2e97a2e6c5c79a1/README.md#3-ds-augmented-v2--recommended)
 
-The verified handoff contains 312,229 groups, 392,409 exact repeats beyond the first occurrence, 3 groups with multiple distinct exact digests, and 11,817 exact-only rows. There are 99 mixed-class groups and 99 exact-text keys with conflicting original labels. The largest group has 1,840 rows. All nine classes passed the group gate, with a minimum of 751 groups in any class. M2 must still produce and verify the class-complete split.
+The verified handoff contains 312,229 groups, 392,409 exact repeats beyond the first occurrence, 3 groups with multiple distinct exact digests, and 11,817 exact-only rows. There are 99 mixed-class groups and 99 exact-text keys with conflicting original labels. The largest group has 1,840 rows. All nine classes passed the group gate, with a minimum of 751 groups in any class.
 
 | Local Windows measurement | `m1-88-a` | `m1-88-b` |
 | --- | ---: | ---: |
@@ -94,3 +94,18 @@ The verified handoff contains 312,229 groups, 392,409 exact repeats beyond the f
 The staging measurement includes the temporary archive, SQLite file, and both JSONL files. Earlier runs occupy additional disk space. Measurement records are in the ignored `ML/runs/` directory.
 
 See the [implementation guide](../docs/IMPLEMENTATION_GUIDE.md#5-track-a--model-training--mathematical-experiment-phases) for M2 split and preprocessing, M3–M5 from-scratch models and mathematics experiments, M6 validation selection and common frozen-test evaluation, and M7 bundle export and runtime parity.
+
+## Freeze and verify the M2 split
+
+From `ML/`, give `split` a complete M1 handoff and a fresh directory under `runs/`.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml split --handoff-dir .\data\processed\m1-run-01 --output-dir .\runs\m2-split-01
+..\.venv\Scripts\python.exe -m prism_ml verify-split --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01
+```
+
+The versioned allocator targets 70% train, 15% validation and 15% test by row count and accounts for each group's per-class counts. It uses seed `114` by default. To start a separate split run, use a fresh directory with the new handoff or `--seed` value. Repeating the same verified inputs and seed produces identical evidence. Whole groups may cause deviations from the targets. A split can publish only when all rows reconcile, the three group sets are pairwise disjoint, and every class appears in all three partitions.
+
+`split_manifest.json` records the verified M1 input digests, source revision, rule versions, seed, IDs, row and group totals, proportions, and per-class counts. The manifest binds `group_membership.csv`, which lists each stable group ID and its partition in group ID order. The two files contain no request text. Later Python workflows can call `prism_ml.frozen_split.verify_split(split_dir, handoff_dir)` to check that the recorded rule and seed reproduce the frozen membership and join `partition_by_group` to the original `grouped_rows.jsonl`. Each M1 row keeps its `row_id`, `group_id`, and row-level `class_id`, including rows in mixed-class groups. Keep the M1 handoff in `data/` and the split under `runs/` for reuse.
+
+The pinned handoff yields 493,265 train rows, 105,700 validation rows, and 105,700 test rows at the default seed, with all nine classes in each partition. If a split fails or is interrupted before publication, the CLI returns a nonzero exit code and earlier published splits stay available.

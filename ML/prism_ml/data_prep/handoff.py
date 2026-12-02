@@ -29,11 +29,15 @@ _IDENTITY_FIELDS = ("wamm_revision", "expected_git_blob", "observed_git_blob", "
 class VerifiedHandoff:
     """Local files and ordered labels available after verification."""
 
+    cleaned_rows_path: Path
     grouped_rows_path: Path
     label_map: LabelMap
     source_identity: dict[str, str]
     groups_per_class: dict[str, int]
     retained_rows: int
+    retained_class_counts: dict[str, int]
+    group_size_distribution: dict[int, int]
+    artifact_digests: dict[str, str]
 
 
 def _read_json(path: Path) -> dict:
@@ -59,7 +63,9 @@ def _count(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-def _validate_evidence(directory: Path, source: SourceSpec) -> VerifiedHandoff:
+def _validate_evidence(
+    directory: Path, source: SourceSpec, artifact_digests: dict[str, str]
+) -> VerifiedHandoff:
     receipt = _read_json(_confined_file(directory, "dataset_receipt.json"))
     profile = _read_json(_confined_file(directory, "data_profile.json"))
     report = _read_json(_confined_file(directory, "cleaning_report.json"))
@@ -118,23 +124,33 @@ def _validate_evidence(directory: Path, source: SourceSpec) -> VerifiedHandoff:
         raise PreparationError(
             "handoff", "insufficient_groups", f"Each class requires at least {MINIMUM_GROUPS_PER_CLASS} groups."
         )
-    return VerifiedHandoff(directory / "grouped_rows.jsonl", labels, identity, per_class, retained)
+    return VerifiedHandoff(
+        cleaned_rows_path=directory / "cleaned_rows.jsonl",
+        grouped_rows_path=directory / "grouped_rows.jsonl",
+        label_map=labels,
+        source_identity=identity,
+        groups_per_class=per_class,
+        retained_rows=retained,
+        retained_class_counts=retained_counts,
+        group_size_distribution=sizes,
+        artifact_digests=artifact_digests,
+    )
 
 
 def write_handoff(directory: Path, *, source: SourceSpec) -> None:
     """Gate and hash staged artifacts, then write the completion manifest last."""
     directory = directory.resolve()
-    verified = _validate_evidence(directory, source)
-    artifacts = {
-        name: {"path": name, "sha256": _artifact_digest(_confined_file(directory, name))}
+    digests = {
+        name: _artifact_digest(_confined_file(directory, name))
         for name in REQUIRED_ARTIFACTS
     }
+    verified = _validate_evidence(directory, source, digests)
     manifest = {
         "handoff_version": HANDOFF_VERSION,
         "status": "complete",
         "source_identity": verified.source_identity,
         "grouping_rule_version": GROUPING_RULE_VERSION,
-        "artifacts": artifacts,
+        "artifacts": {name: {"path": name, "sha256": digest} for name, digest in digests.items()},
     }
     path = directory / "handoff.json"
     with path.open("x", encoding="utf-8", newline="\n") as destination:
@@ -157,14 +173,17 @@ def verify_handoff(directory: Path, *, source: SourceSpec = WAMM_SOURCE) -> Veri
         artifacts = manifest["artifacts"]
         if not isinstance(artifacts, dict) or set(artifacts) != set(REQUIRED_ARTIFACTS):
             raise PreparationError("handoff", "artifact_set_mismatch", "The manifest must list all required M1 files.")
+        digests = {}
         for name in REQUIRED_ARTIFACTS:
             entry = artifacts[name]
             if entry["path"] != name:
                 raise PreparationError("handoff", "missing_or_unsafe_artifact", "A manifest path is outside its expected location.")
-            if _artifact_digest(_confined_file(directory, name)) != entry["sha256"]:
+            digest = _artifact_digest(_confined_file(directory, name))
+            if digest != entry["sha256"]:
                 raise PreparationError("handoff", "digest_mismatch", f"Digest mismatch for {name}.")
+            digests[name] = digest
 
-        verified = _validate_evidence(directory, source)
+        verified = _validate_evidence(directory, source, digests)
         if manifest["source_identity"] != verified.source_identity:
             raise PreparationError("handoff", "source_identity_mismatch", "Manifest and receipt source identities differ.")
         return verified
