@@ -219,7 +219,7 @@ def admit_bulk(
 
 def get_bulk_snapshot(path: Path, run_id: str) -> dict[str, object] | None:
     try:
-        with connect_database(path) as connection:
+        with connect_database(path, read_only=True) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN")
             return _snapshot(connection, run_id)

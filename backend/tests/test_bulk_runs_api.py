@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -13,14 +14,18 @@ import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
 
+from backend.bulk_storage import admit_bulk
 from backend.config import Settings
 from backend.main import create_app
 from backend.services.development_mock import predict_mock
-from backend.tests.test_bundle_and_readiness import build_valid_bundle, write_valid_sample_pack
+from backend.services.inference import PredictionFailedError
+from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays, write_valid_sample_pack
 
 
 START = "/api/v1/runs/bulk"
+OPERATIONS = "/api/v1/operations"
 
 
 class BulkRunApiTests(unittest.TestCase):
@@ -63,26 +68,111 @@ class BulkRunApiTests(unittest.TestCase):
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertNotIn("PRIVATE_VALUE", response.text)
 
-    def completed(self, client, run_id):
+    def settled(self, client, run_id):
         deadline = monotonic() + 5
         while True:
             result = self.read(client, run_id)
             if result["state"] not in {"starting", "running"}:
-                self.assertEqual(result["state"], "completed", result)
                 return result
             self.assertLess(monotonic(), deadline, "bulk run did not settle")
             sleep(0.01)
 
+    def completed(self, client, run_id):
+        result = self.settled(client, run_id)
+        self.assertEqual(result["state"], "completed", result)
+        return result
+
     def race_starts(self, client, *bodies):
+        # Both requests pass the initial key/stage lookup before either can claim ownership.
         barrier = Barrier(len(bodies))
 
-        def send_start(body):
+        def admit_together(*args):
             barrier.wait(timeout=5)
-            return client.post(START, json=body)
+            return admit_bulk(*args)
 
-        with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
-            calls = [pool.submit(send_start, body) for body in bodies]
+        with (
+            patch("backend.services.bulk.admit_bulk", side_effect=admit_together),
+            ThreadPoolExecutor(max_workers=len(bodies)) as pool,
+        ):
+            calls = [pool.submit(client.post, START, json=body) for body in bodies]
             return sorted((call.result() for call in calls), key=lambda response: response.status_code)
+
+    def assert_recovered(self, client, body, snapshot):
+        response = client.get(f"{OPERATIONS}/{body['operation_key']}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), {
+            "operation_key": body["operation_key"],
+            "kind": "bulk_start",
+            "state": "committed",
+            "retry_eligible": False,
+            "result": snapshot,
+        })
+
+    def test_lost_start_reply_recovers_and_polls_the_same_first_page(self):
+        app = create_app(self.settings)
+        started = Event()
+        release = Event()
+
+        async def drop_created_start_reply(scope: Scope, receive: Receive, send: Send) -> None:
+            dropped = False
+
+            async def send_unless_dropped(message: Message) -> None:
+                nonlocal dropped
+                if scope.get("path") == START and message["type"] == "http.response.start":
+                    dropped = message["status"] == 201
+                if not dropped:
+                    await send(message)
+
+            await app(scope, receive, send_unless_dropped)
+            if dropped:
+                raise ConnectionError("Start reply lost")
+
+        def pause_inference(request_text: str):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Inference was not released")
+            return predict_mock(request_text)
+
+        with (
+            TestClient(drop_created_start_reply, base_url="http://127.0.0.1:8000") as client,
+            patch("backend.services.inference.predict_mock", side_effect=pause_inference) as infer,
+        ):
+            body = self.body(self.stage(client, b"request\nfirst\n" + b" \n" * 50)["staging_id"])
+            unclaimed_stage = self.stage(client)["staging_id"]
+            operation_url = f"{OPERATIONS}/{body['operation_key']}"
+            self.assert_error(client.get(operation_url), 404, "RECORD_NOT_FOUND")
+            try:
+                with self.assertRaisesRegex(ConnectionError, "Start reply lost"):
+                    client.post(START, json=body)
+                self.assertTrue(started.wait(5))
+                recovery = client.get(operation_url)
+                self.assertEqual(recovery.status_code, 200, recovery.text)
+                run_id = recovery.json()["result"]["run_id"]
+                active = self.read(client, run_id)
+                self.assertEqual(active["state"], "running")
+                self.assertEqual(active["items"]["page"], 1)
+                self.assertEqual(active["items"]["page_size"], 50)
+                self.assertEqual(active["items"]["total_pages"], 2)
+                self.assertEqual([row["record_number"] for row in active["items"]["rows"]], list(range(2, 52)))
+                self.assert_recovered(client, body, active)
+                replay = client.post(START, json=body)
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json(), active)
+
+                with patch("backend.storage.datetime", wraps=datetime) as staging_clock:
+                    staging_clock.now.return_value = datetime.now(timezone.utc) + timedelta(minutes=31)
+                    self.stage(client)
+                self.assert_error(client.post(START, json=self.body(unclaimed_stage, operation_key="expired-key")),
+                                  404, "RECORD_NOT_FOUND")
+                with closing(sqlite3.connect(self.settings.db_path)) as db:
+                    self.assertEqual(db.execute("SELECT staging_id FROM bulk_staging WHERE staging_id IN (?, ?)",
+                                                (body["staging_id"], unclaimed_stage)).fetchall(), [(body["staging_id"],)])
+            finally:
+                release.set()
+            completed = self.completed(client, run_id)
+            self.assert_recovered(client, body, completed)
+            infer.assert_called_once_with("first")
 
     def test_staged_rows_settle_in_order_with_exact_saved_evidence(self):
         started = Event()
@@ -168,16 +258,30 @@ class BulkRunApiTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone(), (1,))
             self.assertEqual(db.execute("SELECT count(*) FROM requests").fetchone(), (1,))
             self.assertEqual(db.execute("SELECT count(*) FROM alerts").fetchone(), (1,))
-        with self.client(replace(self.settings, allow_mocks=False)) as client:
-            replay = client.post(START, json=body)
-            self.assertEqual(replay.status_code, 200, replay.text)
-            self.assertEqual(replay.json(), completed)
-            self.assert_error(client.post(START, json={**body, "model_id": "PRIVATE_VALUE"}), 409, "OPERATION_KEY_CONFLICT")
-            self.assert_error(client.post(START, json={**body, "staging_id": "missing"}), 409, "OPERATION_KEY_CONFLICT")
-            self.assert_error(client.post(START, json={**body, "operation_key": "fresh-key"}), 409, "STAGING_ALREADY_USED")
+        build_valid_bundle(self.settings.bundle_dir, ann=default_ann_arrays())
+        unavailable_settings = replace(self.settings, bundle_dir=self.settings.bundle_dir / "missing", allow_mocks=False)
+        with patch("backend.services.bulk.run_inference") as infer:
+            for settings, expected_identity in (
+                (self.settings, ("trained", "ann-fixture-1")), (unavailable_settings, (None, None)),
+            ):
+                with self.subTest(expected_identity=expected_identity), self.client(settings) as client:
+                    models = client.get("/api/v1/models").json()["models"]
+                    ann = next(model for model in models if model["model_id"] == "ann")
+                    self.assertEqual((ann["source"], ann["model_version"]), expected_identity)
+                    self.assert_recovered(client, body, completed)
+                    replay = client.post(START, json=body)
+                    self.assertEqual(replay.status_code, 200, replay.text)
+                    self.assertEqual(replay.json(), completed)
+                    for mismatch in ({"model_id": "PRIVATE_VALUE"}, {"staging_id": "missing"},
+                                     {"expected_model_version": "PRIVATE_VALUE"}, {"expected_source": "trained"}):
+                        self.assert_error(client.post(START, json={**body, **mismatch}), 409, "OPERATION_KEY_CONFLICT")
+                    self.assert_error(client.post(START, json={**body, "operation_key": "fresh-key"}),
+                                      409, "STAGING_ALREADY_USED")
+                    self.assert_recovered(client, body, completed)
+            infer.assert_not_called()
 
     def test_concurrent_distinct_starts_only_claim_the_stage_once(self):
-        with self.client() as client:
+        with self.client() as client, patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer:
             stage = self.stage(client)["staging_id"]
             admitted, conflict = self.race_starts(
                 client, self.body(stage), self.body(stage, operation_key="bulk-key-002"),
@@ -186,6 +290,116 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_error(conflict, 409, "STAGING_ALREADY_USED")
             completed = self.completed(client, admitted.json()["run_id"])
             self.assertEqual(completed["counts"]["saved"], 1)
+            infer.assert_called_once_with("first")
+
+    def test_failed_run_keeps_its_start_committed_after_cleanup(self):
+        with self.client() as client, patch(
+            "backend.services.bulk.run_inference", side_effect=PredictionFailedError("PRIVATE_VALUE"),
+        ) as infer:
+            body = self.body(self.stage(client)["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            failed = self.settled(client, response.json()["run_id"])
+            self.assertEqual(failed["state"], "failed")
+            self.assertEqual(failed["failure_reason"], {"code": "PREDICTION_FAILED"})
+            self.assert_recovered(client, body, failed)
+            replay = client.post(START, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json(), failed)
+            infer.assert_called_once()
+        with closing(sqlite3.connect(self.settings.db_path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM bulk_staging").fetchone(), (0,))
+
+    def test_interrupted_run_keeps_its_start_committed_with_saved_progress(self):
+        app = create_app(self.settings)
+        started = Event()
+        shutdown_started = Event()
+        release = Event()
+
+        def pause_inference(request_text: str):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Inference was not released")
+            return predict_mock(request_text)
+
+        def release_on_shutdown():
+            shutdown_started.wait(5)
+            release.set()
+
+        with (
+            patch("backend.services.inference.predict_mock", side_effect=pause_inference) as infer,
+            ThreadPoolExecutor(max_workers=1) as worker,
+            TestClient(app, base_url="http://127.0.0.1:8000") as client,
+        ):
+            shutdown = app.state.bulk_coordinator.shutdown
+
+            async def observe_shutdown():
+                shutdown_started.set()
+                await shutdown()
+
+            app.state.bulk_coordinator.shutdown = observe_shutdown
+            worker.submit(release_on_shutdown)
+            body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            run_id = response.json()["run_id"]
+            self.assertTrue(started.wait(5))
+
+        infer.assert_called_once_with("first")
+        with self.client(replace(self.settings, allow_mocks=False)) as client:
+            interrupted = self.read(client, run_id)
+            self.assertEqual(interrupted["state"], "interrupted")
+            self.assertTrue(interrupted["progress_incomplete"])
+            self.assertEqual(interrupted["counts"]["saved"], 1)
+            first, second = interrupted["items"]["rows"]
+            self.assertIsNotNone(first["alert_id"])
+            self.assertEqual(second["inference_state"], "pending")
+            self.assert_recovered(client, body, interrupted)
+            replay = client.post(START, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json(), interrupted)
+
+    def test_known_unresolved_bulk_key_blocks_dispatch_and_preserves_binding(self):
+        with self.client() as client, patch("backend.services.inference.predict_mock", wraps=predict_mock) as infer:
+            body = self.body(self.stage(client)["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            completed = self.completed(client, response.json()["run_id"])
+
+            # Force an unresolved ledger entry with its original durable binding.
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("UPDATE operation_keys SET state = 'uncertain' WHERE operation_key = ?", (body["operation_key"],))
+            operation = client.get(f"{OPERATIONS}/{body['operation_key']}")
+            self.assertEqual(operation.status_code, 200, operation.text)
+            self.assertEqual(operation.json(), {
+                "operation_key": body["operation_key"], "kind": "bulk_start", "state": "uncertain",
+                "retry_eligible": False, "result": None,
+            })
+            self.assert_error(client.post(START, json=body), 409, "OPERATION_IN_PROGRESS")
+            self.assert_error(client.post(START, json={**body, "staging_id": "missing"}), 409, "OPERATION_KEY_CONFLICT")
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("UPDATE operation_keys SET state = 'committed' WHERE operation_key = ?", (body["operation_key"],))
+            self.assert_recovered(client, body, completed)
+            infer.assert_called_once_with("first")
+
+    def test_unreadable_operation_or_linked_snapshot_returns_storage_failed(self):
+        with self.client() as client:
+            body = self.body(self.stage(client)["staging_id"])
+            response = client.post(START, json=body)
+            self.assertEqual(response.status_code, 201, response.text)
+            completed = self.completed(client, response.json()["run_id"])
+            self.assert_recovered(client, body, completed)
+            operation_url = f"{OPERATIONS}/{body['operation_key']}"
+
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("DROP TABLE run_items")
+            self.assert_error(client.get(operation_url), 500, "STORAGE_FAILED")
+            self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
+
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("DROP TABLE operation_keys")
+            self.assert_error(client.get(operation_url), 500, "STORAGE_FAILED")
+            self.assert_error(client.get(f"{OPERATIONS}/unknown-key"), 500, "STORAGE_FAILED")
 
     def test_start_boundary_and_fresh_stage_errors_are_safe(self):
         with self.client() as client:
@@ -242,6 +456,10 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_error(client.post(START, json=self.body(labeled, **selection)), 409, "MODEL_REVISION_MISMATCH")
             simulation = client.post("/api/v1/runs/simulation", json=selection)
             self.assertEqual(simulation.status_code, 201, simulation.text)
+            simulation_lookup = client.get(f"{OPERATIONS}/simulation-key")
+            self.assertEqual(simulation_lookup.status_code, 200, simulation_lookup.text)
+            self.assertEqual(simulation_lookup.json()["kind"], "simulation_start")
+            self.assertEqual(simulation_lookup.json()["result"]["run_id"], simulation.json()["run_id"])
             self.assert_error(client.get(f"{START}/{simulation.json()['run_id']}"), 404, "RECORD_NOT_FOUND")
             self.assert_error(client.post(START, json=self.body("missing", **selection)), 409, "OPERATION_KEY_CONFLICT")
             selection["operation_key"] = "trained-bulk-key"
@@ -259,7 +477,7 @@ class BulkRunApiTests(unittest.TestCase):
                 "expected_source": "mock", "request_text": "first",
             })
             self.assertEqual(manual.status_code, 200, manual.text)
-            receipt = client.get("/api/v1/operations/manual-key").json()
+            receipt = client.get(f"{OPERATIONS}/manual-key").json()
         with closing(sqlite3.connect(self.settings.db_path)) as db, db:
             # The B5.3 migration is additive. Removing its side table recreates the v4 schema.
             db.execute("DROP TABLE bulk_runs")
@@ -268,8 +486,11 @@ class BulkRunApiTests(unittest.TestCase):
             previous_alerts = db.execute("SELECT * FROM alerts").fetchall()
 
         with self.client() as client:
-            self.assertEqual(client.get("/api/v1/operations/manual-key").json(), receipt)
+            self.assertEqual(client.get(f"{OPERATIONS}/manual-key").json(), receipt)
             body = self.body(self.stage(client)["staging_id"])
+            self.assert_error(client.post(START, json={**body, "operation_key": "manual-key"}),
+                              409, "OPERATION_KEY_CONFLICT")
+            self.assertEqual(client.get(f"{OPERATIONS}/manual-key").json(), receipt)
             with closing(sqlite3.connect(self.settings.db_path)) as db, db:
                 self.assertEqual(db.execute("SELECT * FROM requests").fetchall(), previous)
                 self.assertEqual(db.execute("SELECT * FROM alerts").fetchall(), previous_alerts)

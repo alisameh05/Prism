@@ -369,10 +369,10 @@ def _enable_and_verify_pragmas(connection: sqlite3.Connection, *, read_only: boo
         raise StorageError("Database write-ahead logging is unavailable.")
 
 
-def connect_database(path: Path) -> sqlite3.Connection:
+def connect_database(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open the configured database with verified foreign keys and WAL."""
 
-    return _open_connection(Path(path))
+    return _open_connection(Path(path), read_only=read_only)
 
 
 def create_bulk_stage(path: Path, *, input_identity: str, staged_data: dict[str, object]) -> str:
@@ -402,8 +402,18 @@ def create_bulk_stage(path: Path, *, input_identity: str, staged_data: dict[str,
 def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | None:
     if row is None:
         return None
-    operation_key, kind, state, request_id, alert_id, receipt_data = row
+    operation_key, kind, state, request_id, alert_id, receipt_data, run_mode, run_id, has_matching_input = row
     wire_state = "failed_uncommitted" if state == "uncommitted" else state
+    if run_mode == "bulk":
+        if kind != "run" or not has_matching_input:
+            raise StorageError("Bulk Start binding could not be loaded.")
+        return {
+            "operation_key": operation_key,
+            "kind": "bulk_start",
+            "state": wire_state,
+            "retry_eligible": False,
+            "result": {"run_id": run_id} if state == "committed" else None,
+        }
     return {
         "operation_key": operation_key,
         "kind": kind,
@@ -417,14 +427,15 @@ def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | 
 
 
 def get_operation(path: Path, operation_key: str) -> dict[str, object] | None:
-    """Read a tracked operation without dispatching work or creating storage state."""
+    """Read a receipt or the link to a bulk snapshot without changing storage state."""
 
     try:
-        with connect_database(path) as connection:
+        with connect_database(path, read_only=True) as connection:
             row = connection.execute(
-                "SELECT operation_key, kind, state, request_id, alert_id, receipt_data FROM operation_keys "
-                "WHERE operation_key = ? AND NOT EXISTS "
-                "(SELECT 1 FROM bulk_runs WHERE bulk_runs.run_id = operation_keys.run_id)", (operation_key,),
+                "SELECT op.operation_key, op.kind, op.state, op.request_id, op.alert_id, op.receipt_data, "
+                "runs.mode, op.run_id, op.input_identity = bulk_runs.input_identity "
+                "FROM operation_keys AS op LEFT JOIN runs ON runs.run_id = op.run_id "
+                "LEFT JOIN bulk_runs ON bulk_runs.run_id = op.run_id WHERE op.operation_key = ?", (operation_key,),
             ).fetchone()
         return _operation_from_row(row)
     except (sqlite3.Error, ValueError, TypeError) as exc:

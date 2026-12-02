@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, model_validator, field_validator
 from pydantic_core import PydanticCustomError
 
+from backend.bulk_storage import get_bulk_snapshot
 from backend.config import MAX_REQUEST_TEXT_BYTES, nonblank_utf8_byte_length
 from backend.errors import api_error
 from backend.services.inference import ModelUnavailableError, PredictionFailedError, run_inference
@@ -312,6 +313,16 @@ async def get_operation_state(operation_key: str, request: Request) -> JSONRespo
             if snapshot is None:
                 raise StorageError("Committed simulation could not be loaded.")
             operation = {**operation, "kind": "simulation_start", "result": snapshot}
+        elif operation["kind"] == "bulk_start" and operation["state"] == "committed":
+            run_id = result.get("run_id") if isinstance(result, dict) else None
+            snapshot = (
+                await run_in_threadpool(get_bulk_snapshot, registry.db_path, run_id)
+                if isinstance(run_id, str)
+                else None
+            )
+            if snapshot is None:
+                raise StorageError("Committed bulk Start could not be loaded.")
+            operation = {**operation, "result": snapshot}
     except StorageError:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     return JSONResponse(status_code=200, content=operation)
