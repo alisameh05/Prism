@@ -2,7 +2,7 @@
 title: "Prism Remaining Implementation Guide"
 status: active
 created: "2026-11-29"
-updated: "2026-11-29"
+updated: "2026-12-02"
 sources:
   - PRD.md
   - TRD.md
@@ -58,7 +58,7 @@ flowchart TD
         B1 --> B2 --> B3 --> B4 --> B5 --> B6 --> B7
     end
 
-    subgraph TrackA["Track A: Model Training Workstream (training/)"]
+    subgraph TrackA["Track A: Model Training Workstream (Prism-ML/)"]
         M1["Phase M1: WAMM DS-Augmented-v2 Verification, Cleaning & Duplicate Grouping"]
         M2["Phase M2: Frozen 70/15/15 Splits, 25k Pilot & Shared Feature Pipeline Fitting"]
         M3["Phase M3: Binary Classification Learning Milestone (Normal vs. Malicious)"]
@@ -128,21 +128,24 @@ Prism/
 │   │   └── routes_benchmark.py   # GET /api/v1/benchmark, GET /api/v1/evidence/files/{file_id}
 │   └── tests/                    # Contract, transactional rollback, replay, restart & parity tests
 │
-├── training/                     # Offline dataset prep, from-scratch training & experiments (Workstream A)
-│   ├── data/                     # Local WAMM DS_Augmented_v2.db.xz (gitignored; checksum tracked)
-│   ├── pipeline/
-│   │   ├── verify_wamm.py        # SHA-256 check, SQLite schema/label audit, dataset receipt
-│   │   ├── clean_and_group.py    # Normalization, exact/near-duplicate grouping, cleaning report
-│   │   ├── split_and_budget.py   # Disjoint 70/15/15 split, 25k pilot, 30m / 4 GiB stage timer
-│   │   └── fit_preprocessor.py   # Fits core.features on train partition only
-│   ├── trainers/
-│   │   ├── binary_milestone.py   # Stage 1 binary classification trainer & evaluator (TR-ML-02)
-│   │   ├── train_lr.py           # From-scratch Logistic Regression (manual gradients, GD, L2)
-│   │   ├── train_tree.py         # From-scratch Decision Tree (entropy, info gain, depth/min_samples)
-│   │   └── train_ann.py          # From-scratch ANN (forward/backprop, chain rule, GD vs. Adam, L2)
-│   ├── experiments/              # Reproducible runners & notebooks for Section 6 math experiments
-│   ├── evaluate_and_export.py    # Validation selection, held-out test metrics, bundle v1 exporter
-│   └── tests/                    # Gradient checks, entropy/split unit tests, parity fixture verification
+├── Prism-ML/                     # Offline workspace for Track A
+│   ├── README.md                 # Setup, commands, evidence, and recovery
+│   ├── Dataset/                  # Existing local WAMM downloads, ignored in Git
+│   ├── data/                     # Prepared rows and split membership, ignored in Git
+│   ├── runs/                     # Local run configuration, measurements, and results, ignored in Git
+│   ├── prism_ml/                 # Importable Python package
+│   │   ├── __main__.py           # Command-line entry point
+│   │   ├── data_prep/            # M1 prepare workflow, WAMM adapter, and duplicate grouping
+│   │   ├── splits.py             # M2 frozen grouped splits, pilot budget, and train-only feature fitting
+│   │   ├── trainers/             # M3 binary milestone and M4 from-scratch trainers
+│   │   │   ├── binary_milestone.py
+│   │   │   ├── train_lr.py
+│   │   │   ├── train_tree.py
+│   │   │   └── train_ann.py
+│   │   ├── experiments/          # M5 reproducible mathematics experiments
+│   │   ├── evaluation.py         # M6 validation selection and held-out benchmark
+│   │   └── export.py             # M7 bundle, samples, and parity evidence
+│   └── tests/                    # Inert fixtures, numerical checks, and workflow tests
 │
 ├── artifacts/                    # Installed local runtime artifacts (committed or generated at setup)
 │   ├── bundle_v1/
@@ -162,6 +165,12 @@ Prism/
 ├── web/                          # Existing Next.js dashboard
 └── docs/                         # Specifications and this implementation guide
 ```
+
+### How the Prism-ML modules fit together
+
+Start with M1. Add the other modules when their phases begin. From the workspace, `python -m prism_ml` is the command-line interface. The CLI passes file paths to the preparation module, which owns verification order, cleaning rules, reporting, and output publication. The WAMM SQLite adapter owns the source layout. Tests use the same preparation interface with a small compressed SQLite fixture. Source code and inert tests belong in Git. Keep imported archives, extracted databases, prepared rows, and training runs on the local machine.
+
+The dependency goes from `Prism-ML/` to root `core/`. Training reuses `core/` for label validation, preprocessing, and forward prediction. M2 fits preprocessing on the training cohort, and M3–M4 fit the model parameters in `Prism-ML/`. M5 experiments and M6 evaluation consume the frozen split and configuration records. M7 installs validated artifacts under root `artifacts/` for the backend to load. The fitted bundle and parity checks are the seam between training and runtime. [Bundle v1](API.md#model-bundle-v1)
 
 ---
 
@@ -185,7 +194,7 @@ Build `core/` first with **zero dependencies on FastAPI, SQLite, Next.js, or tra
      - Character distribution & entropy features: special character counts/ratios (`'`, `"`, `<`, `>`, `;`, `|`, `&`, `$`, `..`, `/`, `\`, `%`, `(`, `)`, `{`, `}`), digit ratio, uppercase ratio, URL-encoding `%XX` frequency, Shannon character entropy:
        $$H(x) = -\sum_{c} p(c) \log_2 p(c)$$
      - Optional lexical token / character n-gram or keyword frequency slots fitted on the training partition only.
-   - Implement `Preprocessor.fit(train_texts)` (used only by `training/`) and `Preprocessor.transform(request_texts)` / `Preprocessor.from_json(preprocessor_dict)` (used by both `training/` and `backend/`).
+   - Use `Preprocessor.fit(train_texts)` from `Prism-ML/`. Both `Prism-ML/` and `backend/` use `Preprocessor.transform(request_texts)` and `Preprocessor.from_dict(preprocessor_dict)` to apply the fitted representation.
    - Apply training-fitted z-score standardization ($\mu_{\text{train}}, \sigma_{\text{train}}$ with zero-variance guard $\sigma = 1$) so Logistic Regression and ANN receive well-conditioned inputs while Decision Tree thresholds operate on the same frozen feature vector ([RULE-2](PRD.md#rules), [TR-DATA-04](TRD.md#dataset-and-feature-pipeline)).
 3. **Inference Forward Passes (`core/models/`)**:
    - `logistic_regression.py`: Load `weights` `[F, C]` and `bias` `[C]`; compute logits $z = xW + b$, numerically stable softmax $p_c = \frac{e^{z_c - \max z}}{\sum_j e^{z_j - \max z}}$, predicted index $\arg\max_c p_c$, and confidence $\max_c p_c$.
@@ -339,29 +348,40 @@ Track B can start immediately after Phase 0 using deterministic development mock
 
 ## 5. Track A — Model Training & Mathematical Experiment Phases
 
-Track A runs in parallel with Track B, importing `core/` for feature extraction, model forward passes, and evaluation metrics.
+Track A runs in `Prism-ML/` and imports `core/` for shared preprocessing, label validation, and forward prediction.
 
 ### Phase M1: WAMM Dataset Verification, Cleaning & Duplicate Grouping
 
 - **Goal:** Verify the pinned WAMM `DS_Augmented_v2.db.xz` archive, audit labels, clean invalid rows, and group exact and near-duplicate HTTP requests before splitting.
 - **Requirements covered:** [FR-1](PRD.md#features-and-requirements), [OQ-9](PRD.md#oq-9-dataset-and-training-budget), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-DATA-01](TRD.md#dataset-and-feature-pipeline), `AC-01`.
-- **Implementation tasks:**
-  1. In `training/pipeline/verify_wamm.py`, verify `DS_Augmented_v2.db.xz` from WAMM revision `2783eab560c4355f5976a57fc2e97a2e6c5c79a1` (Git blob `c139f63166eaa8337301285f9adf3cbb398660e7`). Compute and record the local archive SHA-256, decompress the SQLite DB locally, and inspect table schema (`Full_HTTP_Request`, `Label`).
-  2. Audit distinct `Label` values in the database against the 9 documented WAMM categories (`Normal`, `SQL Injection`, `Cross-Site Scripting (XSS)`, `Server-Side Request Forgery (SSRF)`, `Server-Side Template Injection (SSTI)`, `Path Traversal`, `OS Command Injection`, `Command Injection`, `Code Injection`). Preserve original source labels alongside stable snake_case `class_id`s (`normal` at index `0`, followed by verified attack categories in deterministic order). Keep `OS Command Injection` and `Command Injection` separate if both exist in the verified database ([TR-DATA-01](TRD.md#dataset-and-feature-pipeline)).
-  3. In `training/pipeline/clean_and_group.py`:
-     - Filter out null or whitespace-only requests and records with missing/unverified labels; log exact counts.
-     - Assign each valid record a deterministic `group_id` so duplicate and near-duplicate requests stay together:
-       - Normalize request text (canonicalize line endings, lowercase method/header names, normalize volatile whitespace and numeric/UUID query values into structural templates) to form a near-duplicate signature hash.
-       - Group all rows sharing an exact request hash or normalized near-duplicate signature into one `group_id`.
-  4. Output `dataset_receipt.json` and `cleaning_report.json` with total rows, removed invalid/missing counts, exact duplicate counts, near-duplicate group counts, and per-class distributions.
-- **Verification gate:** Check `dataset_receipt.json` contains the archive SHA-256, verified class list, and non-zero counts for every verified class.
+
+**Implementation order.** Follow [#54 for archive verification and cleaning](https://github.com/alisameh05/Prism/issues/54), then [#55 for duplicate grouping and the M2 handoff](https://github.com/alisameh05/Prism/issues/55). The [M1 parent issue](https://github.com/alisameh05/Prism/issues/35) ties both tickets to the folder design. Add path-specific Git ignore rules for `Prism-ML/Dataset/`, `Prism-ML/data/`, and `Prism-ML/runs/` before staging training files.
+
+1. **Verify the archive.** Pin WAMM revision `2783eab560c4355f5976a57fc2e97a2e6c5c79a1` and Git blob `c139f63166eaa8337301285f9adf3cbb398660e7`. Compare the Git blob hash of the compressed bytes before extraction. Independently compute their SHA-256 for provenance. Stream the verified archive into temporary local storage and open the database read-only.
+2. **Resolve the schema and labels.** The pinned archive contains `combined_data(col1 TEXT, col2 TEXT)` with `col1` holding the logical `Full_HTTP_Request` and `col2` holding the logical `Label`. All 704,665 rows are data. The adapter can also discover a single table with both logical names declared directly, as used by some fixtures. Use the verified database as the source for measured counts and the publisher documentation to reconcile the nine categories. Preserve exact strings such as `000 - Normal`, `88 - OS Command Injection`, and `248 - Command Injection`. Put `normal` at index zero, sort the remaining stable class IDs, and validate the map using `core.contracts.LabelMap.from_dict`. [Pinned WAMM documentation](https://github.com/CyShield-Security-R-D/WAMM-Dataset-Repository/blob/2783eab560c4355f5976a57fc2e97a2e6c5c79a1/README.md#3-ds-augmented-v2--recommended)
+3. **Clean and profile.** Stream records with their source row IDs. Count one primary rejection reason per excluded record and keep usable partial requests for exact matching. Reconcile input, retained, and rejected totals and report source and retained class counts, request lengths, recognized methods, and partials. Write aggregate evidence to `dataset_receipt.json`, `data_profile.json`, and `cleaning_report.json`. Write `labels.json` and local `cleaned_rows.jsonl` with stable row IDs, original request text, original labels, and class IDs. An unresolved label or a verified class with zero retained rows fails preparation.
+4. **Group retained rows.** Hash the original text for exact matches. Use a separate, versioned structural signature for reliable HTTP structure, preserving original bodies, paths, query names and order, and header values. Link every row connected by either signature. Report repeated rows, near-duplicate groups, group sizes, mixed classes, identical-text label conflicts, and distinct groups per class. Retain and document conflicting labels in their shared group. Write `grouped_rows.jsonl` locally with a stable `group_id` on each row.
+
+#### Run M1 locally
+
+After implementing the tickets, install the root project in the local Python environment with `python -m pip install -e .` from the repository root. From `Prism-ML/`, use that environment to run the offline preparation command against a new output directory:
+
+```powershell
+python -m prism_ml prepare --archive .\Dataset\DS_Augmented_v2.db.xz --output-dir .\data\processed\m1-run-01
+```
+
+#### M1 verification and handoff to M2
+
+Run the workflow on a compressed SQLite fixture first. Check successful output, source and class accounting, stable IDs, exact and structural matches, and safe failure behavior. Then inspect the real run's aggregate evidence. Require a matching archive digest, reconciled totals, coverage of every verified class, the documented handling of conflicts, and at least three distinct groups per class. Write `handoff.json` with `status: complete`, source identity, grouping rule version, and relative output names and digests only after these checks pass. Publish the staged result together. On failure, record a safe stage and reason and rerun into a fresh output directory after correcting the cause.
+
+M2 starts from a complete handoff, verifies the grouped rows and label map against it, and uses whole `group_id`s. Three groups per class is an M1 feasibility check. M2 verifies that a group-disjoint assignment actually contains every class in each partition. Discuss evidence outside the ML workspace using aggregate reports and inert fixtures.
 
 ### Phase M2: Disjoint 70/15/15 Splits, 25k Pilot Budget & Shared Feature Fitting
 
 - **Goal:** Create frozen group-disjoint train/validation/test partitions, measure the 25,000-row pilot budget on the demo laptop, select the common training subset size, and fit `core/features.py` on training data only.
 - **Requirements covered:** [OQ-9](PRD.md#oq-9-dataset-and-training-budget), [RULE-2](PRD.md#rules), [AD-2](ARCHITECTURE.md#ad-2--shared-inference-core-and-an-offline-training-boundary-adopted), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-DATA-02–04](TRD.md#dataset-and-feature-pipeline), `AC-01`, `AC-02`.
 - **Implementation tasks:**
-  1. In `training/pipeline/split_and_budget.py`, use a fixed recorded random seed (e.g., `seed = 42`) to perform stratified group splitting of `group_id`s into approximately **70% train / 15% validation / 15% test**:
+  1. In `Prism-ML/prism_ml/splits.py`, verify the completed M1 handoff and use a fixed recorded random seed (e.g., `seed = 42`) to perform stratified group splitting of `group_id`s into approximately **70% train / 15% validation / 15% test**:
      - Assert zero overlap of `group_id`s across `train`, `val`, and `test`.
      - Assert every verified class appears in all three splits.
      - Freeze `val_split_id` and `test_split_id` membership before any model tuning.
@@ -375,7 +395,7 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
 - **Goal:** Complete and record the mandatory Stage 1 binary classification milestone (`Normal` = `0` vs. `Malicious` = `1`) across the from-scratch formulations before final multiclass training.
 - **Requirements covered:** [RULE-7](PRD.md#rules), [TR-ML-02](TRD.md#model-implementation), [TR-ML-03](TRD.md#model-implementation), PDF Section 5 (p. 7).
 - **Implementation tasks:**
-  1. Implement binary Logistic Regression in `training/trainers/binary_milestone.py` using:
+  1. Implement binary Logistic Regression in `Prism-ML/prism_ml/trainers/binary_milestone.py` using:
      - Linear logit $z = Xw + b$, sigmoid activation $\sigma(z) = \frac{1}{1 + e^{-z}}$, binary cross-entropy loss with L2 regularization:
        $$\mathcal{L}(w, b) = -\frac{1}{M}\sum_{i=1}^{M}\left[y_i \ln \hat{y}_i + (1 - y_i)\ln(1 - \hat{y}_i)\right] + \frac{\lambda}{2M}\|w\|_2^2$$
      - Analytical gradients $\frac{\partial \mathcal{L}}{\partial w} = \frac{1}{M}X^\top(\hat{y} - y) + \frac{\lambda}{M}w$ and $\frac{\partial \mathcal{L}}{\partial b} = \frac{1}{M}\sum_{i=1}^{M}(\hat{y}_i - y_i)$.
@@ -387,21 +407,21 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
 - **Goal:** Implement the three independent multiclass classifiers from scratch using Python and NumPy without scikit-learn, TensorFlow, or PyTorch learning code.
 - **Requirements covered:** [FR-2](PRD.md#features-and-requirements), [RULE-1](PRD.md#rules), [TR-ML-01–05](TRD.md#model-implementation), `AC-03`–`AC-11`.
 - **Implementation tasks:**
-  1. **Model 1 — Multiclass Logistic Regression (`training/trainers/train_lr.py`)** ([TR-ML-03](TRD.md#model-implementation), `AC-03`, `AC-06`, `AC-07`, `AC-09`):
+  1. **Model 1 — Multiclass Logistic Regression (`Prism-ML/prism_ml/trainers/train_lr.py`)** ([TR-ML-03](TRD.md#model-implementation), `AC-03`, `AC-06`, `AC-07`, `AC-09`):
      - Weights $W \in \mathbb{R}^{F \times C}$, bias $b \in \mathbb{R}^{C}$, logits $Z = XW + b$, softmax probabilities $P = \text{softmax}(Z)$.
      - Multiclass cross-entropy loss with L2 penalty (excluding bias $b$):
        $$\mathcal{L}(W, b) = -\frac{1}{M}\sum_{i=1}^{M}\sum_{c=1}^{C} Y_{ic} \ln P_{ic} + \frac{\lambda}{2M}\|W\|_F^2$$
      - Optional class-weighted loss support $w_c$ for imbalance experiments.
      - Analytical gradients: $\nabla_W \mathcal{L} = \frac{1}{M}X^\top (P - Y) + \frac{\lambda}{M}W$, $\nabla_b \mathcal{L} = \frac{1}{M}\mathbf{1}^\top (P - Y)$.
      - Batch / mini-batch Gradient Descent optimizer recording per-epoch training and validation loss.
-  2. **Model 2 — Decision Tree (`training/trainers/train_tree.py`)** ([TR-ML-04](TRD.md#model-implementation), `AC-04`, `AC-06`, `AC-10`):
+  2. **Model 2 — Decision Tree (`Prism-ML/prism_ml/trainers/train_tree.py`)** ([TR-ML-04](TRD.md#model-implementation), `AC-04`, `AC-06`, `AC-10`):
      - Shannon entropy at node $S$:
        $$H(S) = -\sum_{c=1}^{C} p_c \log_2 p_c \quad \text{where } p_c = \frac{\text{count}_c(S)}{|S|}$$
      - Information gain for split on feature $j$ at threshold $\tau$:
        $$\text{IG}(S, j, \tau) = H(S) - \left(\frac{|S_L|}{|S|}H(S_L) + \frac{|S_R|}{|S|}H(S_R)\right)$$
      - Recursive greedy partitioning over candidate quantile/midpoint thresholds with stopping rules: `max_depth`, `min_samples_split`, pure node ($H(S) = 0$), or $\text{IG} \le 0$.
      - Flatten the fitted tree into the exact bundle v1 arrays (`feature_index`, `threshold`, `left_child`, `right_child`, `class_counts` `[N, C]` with root at `0` and leaves at `-1`).
-  3. **Model 3 — Artificial Neural Network (`training/trainers/train_ann.py`)** ([TR-ML-05](TRD.md#model-implementation), `AC-05`, `AC-06`, `AC-07`, `AC-08`, `AC-09`, `AC-11`):
+  3. **Model 3 — Artificial Neural Network (`Prism-ML/prism_ml/trainers/train_ann.py`)** ([TR-ML-05](TRD.md#model-implementation), `AC-05`, `AC-06`, `AC-07`, `AC-08`, `AC-09`, `AC-11`):
      - 1-hidden-layer fully connected architecture ($F \to H \to C$) matching bundle v1 (`hidden_weights` $W_1 \in \mathbb{R}^{F \times H}$, `hidden_bias` $b_1 \in \mathbb{R}^{H}$, `output_weights` $W_2 \in \mathbb{R}^{H \times C}$, `output_bias` $b_2 \in \mathbb{R}^{C}$), He initialization $W_1 \sim \mathcal{N}(0, \sqrt{2/F})$, Xavier initialization $W_2 \sim \mathcal{N}(0, \sqrt{1/H})$.
      - Forward pass: $Z_1 = XW_1 + b_1$, $A_1 = \text{ReLU}(Z_1) = \max(0, Z_1)$, $Z_2 = A_1 W_2 + b_2$, $P = \text{softmax}(Z_2)$.
      - Manual backpropagation via chain rule:
@@ -414,8 +434,8 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
 
 - **Goal:** Execute and export the required mathematical experiments for the Mathematical Foundations course and Model Benchmark page.
 - **Requirements covered:** [FR-3](PRD.md#features-and-requirements), [SM-2](PRD.md#success-metrics), [OQ-10](PRD.md#oq-10-model-baselines-and-selection), [TR-EVAL-05](TRD.md#evaluation-and-evidence), `AC-07`–`AC-11`, `AC-20`, optional `AC-23`–`AC-24`.
-- **Implementation tasks (`training/experiments/`):**
-  1. **Experiment 1 — Gradient Descent vs. Adam on ANN (Mandatory):** Train ANN with identical seed, architecture, and L2 setting under vanilla Gradient Descent vs. Adam; export epoch-by-epoch training/validation loss curves, convergence speed, and validation macro F1.
+- **Implementation tasks (`Prism-ML/prism_ml/experiments/`):**
+  1. **Experiment 1 — Gradient Descent vs. Adam on ANN (Mandatory):** Train ANN with identical seed, architecture, and L2 setting under vanilla Gradient Descent vs. Adam; export epoch-by-epoch Prism-ML/validation loss curves, convergence speed, and validation macro F1.
   2. **Experiment 2 — With vs. Without Regularization (Mandatory):** Compare $\lambda = 0$ vs. $\lambda > 0$ (L2 regularization) on Logistic Regression and ANN; record training vs. validation loss gap and generalization on validation macro F1.
   3. **Experiment 3 — ANN Convergence & Training vs. Validation Loss (Mandatory):** Export full epoch loss curves and overfitting/underfitting observations across hidden widths / epochs.
   4. **Experiment 4 — Decision Tree Depth & Complexity (Mandatory):** Sweep `max_depth` (e.g., `4, 8, 12, 16, 20`) and `min_samples_split`; record node count $N$, leaf count, training vs. validation macro F1, and tree complexity trade-offs (shown instead of epoch loss curves per [TR-ML-04](TRD.md#model-implementation)).
@@ -423,14 +443,14 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
      - Learning rate sensitivity sweep ($\alpha \in \{10^{-1}, 10^{-2}, 10^{-3}, 10^{-4}\}$).
      - Class weighting vs. unweighted cross-entropy on minority attack classes.
      - Unseen attack variation / generalization evaluation (`AC-23`) kept separate from the frozen held-out test set.
-- **Verification gate:** Every experiment script/notebook runs reproducibly from a single command and writes structured JSON + CSV/PNG artifacts into `artifacts/bundle_v1/evidence/`.
+- **Verification gate:** Each experiment runs from a recorded command and writes its configuration, results, and applicable plots under `Prism-ML/runs/`. M7 exports the selected evidence into `artifacts/bundle_v1/evidence/`.
 
 ### Phase M6: Validation Model Selection, Held-Out Test Benchmark & Computational Metrics
 
 - **Goal:** Select each model's winning configuration by validation macro F1, freeze models, and run the single unbiased comparison on the reserved held-out test split.
 - **Requirements covered:** [FR-3](PRD.md#features-and-requirements), [SM-1](PRD.md#success-metrics), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-EVAL-01–04](TRD.md#evaluation-and-evidence), `AC-12`, `AC-13`.
 - **Implementation tasks:**
-  1. Compare candidate configurations on the **validation split** only. Select each model's winning hyperparameters by **validation macro F1** ([SM-1](PRD.md#success-metrics), [TR-EVAL-01](TRD.md#evaluation-and-evidence)).
+  1. In `Prism-ML/prism_ml/evaluation.py`, compare candidate configurations on the **validation split** only. Select each model's winning hyperparameters by **validation macro F1** ([SM-1](PRD.md#success-metrics), [TR-EVAL-01](TRD.md#evaluation-and-evidence)).
   2. Record validation recommendation metrics for all three winning models: validation macro F1, validation false-positive rate (FPR), validation attack recall, and validation inference latency (ms/request).
   3. Evaluate the three frozen winning models on the **same held-out test split** using `core/metrics.py`:
      - Overall Accuracy, Precision, Recall, F1, Macro F1 (equal weight across included classes), Weighted F1 (weighted by reference support).
@@ -447,7 +467,7 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
 
 - **Goal:** Package the winning trained models, preprocessing, labels, benchmark evidence, held-out simulation samples, and parity test fixtures into `artifacts/`.
 - **Requirements covered:** [OQ-11](PRD.md#oq-11-prediction-and-artifact-contract), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [AD-4](ARCHITECTURE.md#ad-4--versioned-bundle-and-independent-readiness-adopted), [TR-API-01](TRD.md#model-artifacts-and-api), [TR-API-06](TRD.md#model-artifacts-and-api), [Model bundle v1](API.md#model-bundle-v1).
-- **Implementation tasks (`training/evaluate_and_export.py`):**
+- **Implementation tasks (`Prism-ML/prism_ml/export.py`):**
   1. Write `artifacts/bundle_v1/`:
      - `logistic_regression.npz` (`weights`, `bias`)
      - `decision_tree.npz` (`feature_index`, `threshold`, `left_child`, `right_child`, `class_counts`)
@@ -457,7 +477,7 @@ Track A runs in parallel with Track B, importing `core/` for feature extraction,
      - `manifest.json` (`bundle_schema_version: 1`, `bundle_id`, `feature_schema_version`, `label_schema_version`, `dataset_revision`, `split_ids`, per-model `model_version`, and SHA-256 digests of every component file).
   2. Export `artifacts/samples/sample-pack.json` following the [B2.5 D2 sample-pack schema](API.md#d2-sample-pack-readiness-b25) (`schema_version: 1`, canonical `sample_pack_id`, `dataset_revision`, `split: "test"`, `split_id` matching `manifest.split_ids.test`, and `samples` with unique `sample_id`s, installed label-map `class_id`s covering `normal` and malicious classes, and nonblank UTF-8 `request_text` up to 65,536 decoded UTF-8 bytes) drawn exclusively from the **frozen held-out test split** ([AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-RUN-02](TRD.md#analysis-and-persistence)).
   3. Export `artifacts/samples/demo_bulk.csv` (with `Full_HTTP_Request,Label` rows from held-out test data) and `artifacts/bundle_v1/evidence/parity_fixtures.json` (sanitized sample requests with training-side feature vectors, class probabilities, `class_id`, `classification`, `confidence`, and `model_version` for all three models).
-- **Verification gate:** `core.bundle_loader.verify_and_load("artifacts/bundle_v1")` succeeds with `allow_pickle=False` and all three models report `status: "ready", source: "trained"`.
+- **Verification gate:** `core.bundle_loader.load_bundle(Path("artifacts/bundle_v1"))` validates the numeric artifacts with `allow_pickle=False`, and all three models report `status: "ready", source: "trained"` in the backend.
 
 ---
 
@@ -533,11 +553,11 @@ Use this checklist to sign off every course acceptance criterion (`AC-01`–`AC-
 
 | Course AC | Requirement & Technical IDs | Owning Phase(s) | Verification Gate |
 | --- | --- | --- | --- |
-| **AC-01** (Mandatory) | WAMM dataset loaded & prepared (`FR-1`, `TR-DATA-01–03`) | Phase M1, M2 | `dataset_receipt.json`, `cleaning_report.json`, and disjoint 70/15/15 split check |
-| **AC-02** (Mandatory) | Reusable HTTP feature extraction pipeline (`FR-1`, `TR-DATA-04`, `AD-2`) | Phase 0, M2 | `core/features.py` + `preprocessor.json` shared by `training/` and `backend/` |
-| **AC-03** (Mandatory) | Logistic Regression from scratch (`FR-2`, `TR-ML-01`, `TR-ML-03`) | Phase 0, M3, M4 | `core/models/logistic_regression.py` + `training/trainers/train_lr.py` |
-| **AC-04** (Mandatory) | Decision Tree from scratch (`FR-2`, `TR-ML-01`, `TR-ML-04`) | Phase 0, M4 | `core/models/decision_tree.py` + `training/trainers/train_tree.py` |
-| **AC-05** (Mandatory) | Artificial Neural Network from scratch (`FR-2`, `TR-ML-01`, `TR-ML-05`) | Phase 0, M4 | `core/models/ann.py` + `training/trainers/train_ann.py` |
+| **AC-01** (Mandatory) | WAMM dataset loaded & prepared (`FR-1`, `TR-DATA-01–03`) | Phase M1, M2 | `dataset_receipt.json`, `cleaning_report.json`, `handoff.json`, and disjoint 70/15/15 split check |
+| **AC-02** (Mandatory) | Reusable HTTP feature extraction pipeline (`FR-1`, `TR-DATA-04`, `AD-2`) | Phase 0, M2 | `core/features.py` + `preprocessor.json` shared by `Prism-ML/` and `backend/` |
+| **AC-03** (Mandatory) | Logistic Regression from scratch (`FR-2`, `TR-ML-01`, `TR-ML-03`) | Phase 0, M3, M4 | `core/models/logistic_regression.py` + `Prism-ML/prism_ml/trainers/train_lr.py` |
+| **AC-04** (Mandatory) | Decision Tree from scratch (`FR-2`, `TR-ML-01`, `TR-ML-04`) | Phase 0, M4 | `core/models/decision_tree.py` + `Prism-ML/prism_ml/trainers/train_tree.py` |
+| **AC-05** (Mandatory) | Artificial Neural Network from scratch (`FR-2`, `TR-ML-01`, `TR-ML-05`) | Phase 0, M4 | `core/models/ann.py` + `Prism-ML/prism_ml/trainers/train_ann.py` |
 | **AC-06** (Mandatory) | All three models support multiclass classification (`FR-2`, `TR-ML-02`) | Phase M4, M7 | All 3 `.npz` models output scores across all verified classes in `labels.json` |
 | **AC-07** (Mandatory) | Gradient descent mathematically implemented (`FR-2`, `TR-ML-03`, `TR-ML-05`) | Phase M3, M4, M5 | Manual gradient descent in LR and ANN + gradient check tests |
 | **AC-08** (Mandatory) | Adam optimizer mathematically implemented (`FR-2`, `TR-ML-05`, `TR-EVAL-05`) | Phase M4, M5 | From-scratch Adam in `train_ann.py` + GD vs. Adam experiment output |
