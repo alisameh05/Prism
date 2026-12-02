@@ -20,11 +20,11 @@ ALERT_PREDICATE = "request.classification = 'malicious'"
 @dataclass(frozen=True)
 class AlertFilters:
     category: str | None = None
-    endpoint: str | None = None
+    endpoint_selector: str | None = None
     include_unknown_endpoint: bool | None = None
 
     def __post_init__(self) -> None:
-        if self.endpoint == "unknown" and self.include_unknown_endpoint is False:
+        if self.endpoint_selector == "unknown" and self.include_unknown_endpoint is False:
             raise InvalidSavedScope("An unknown endpoint selector requires unknown endpoints.")
 
     def predicates(self, connection: sqlite3.Connection) -> tuple[list[str], list[str]]:
@@ -34,15 +34,15 @@ class AlertFilters:
             predicates.append("alert.category = ?")
             parameters.append(self.category)
 
-        if self.endpoint is None:
+        if self.endpoint_selector is None:
             if self.include_unknown_endpoint is False:
                 predicates.append("alert.endpoint IS NOT NULL")
-        elif self.endpoint == "unknown":
+        elif self.endpoint_selector == "unknown":
             predicates.append("alert.endpoint IS NULL")
         else:
             representative = connection.execute(
                 f"SELECT alert.endpoint {ALERT_SOURCE} WHERE {ALERT_PREDICATE} AND alert.alert_id = ?",
-                (self.endpoint,),
+                (self.endpoint_selector,),
             ).fetchone()
             if representative is None:
                 raise SavedRecordNotFound("Endpoint representative was not found.")

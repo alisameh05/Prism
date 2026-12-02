@@ -18,6 +18,15 @@ _OFFSET_TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,3})?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
+# IANA tzdb leap-second dates, sourced from IERS Bulletin C through July 2026.
+# https://data.iana.org/time-zones/tzdb/leapseconds
+_POSITIVE_LEAP_SECOND_DATES = frozenset({
+    "1972-06-30", "1972-12-31", "1973-12-31", "1974-12-31", "1975-12-31", "1976-12-31",
+    "1977-12-31", "1978-12-31", "1979-12-31", "1981-06-30", "1982-06-30", "1983-06-30",
+    "1985-06-30", "1987-12-31", "1989-12-31", "1990-12-31", "1992-06-30", "1993-06-30",
+    "1994-06-30", "1995-12-31", "1997-06-30", "1998-12-31", "2005-12-31", "2008-12-31",
+    "2012-06-30", "2015-06-30", "2016-12-31",
+})
 
 
 class SavedRecordNotFound(LookupError):
@@ -29,10 +38,18 @@ class InvalidSavedScope(ValueError):
 
 
 def _utc_timestamp(value: str, *, timespec: str) -> str:
-    timestamp = datetime.fromisoformat(value)
+    leap_second = value[16:19] == ":60"
+    # datetime can convert the offset of the preceding second at the same precision.
+    timestamp = datetime.fromisoformat(value[:17] + "59" + value[19:] if leap_second else value)
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
-    return timestamp.astimezone(timezone.utc).isoformat(timespec=timespec).replace("+00:00", "Z")
+    utc = timestamp.astimezone(timezone.utc)
+    normalized = utc.isoformat(timespec=timespec).replace("+00:00", "Z")
+    if not leap_second:
+        return normalized
+    if normalized[:10] not in _POSITIVE_LEAP_SECOND_DATES or normalized[11:19] != "23:59:59":
+        raise ValueError("Invalid leap second.")
+    return normalized[:17] + "60" + normalized[19:]
 
 
 def _normalize_bound(value: str) -> str:
@@ -84,10 +101,10 @@ class SavedScope:
                 raise SavedRecordNotFound("Saved run was not found.")
             provider = provider or run[0]
         elif provider is None:
-            providers = connection.execute(
+            providers = {row[0] for row in connection.execute(
                 "SELECT DISTINCT provider FROM requests WHERE commit_cursor <= ?", (cutoff,),
-            ).fetchall()
-            provider = "mock" if providers == [("mock",)] else "trained"
+            )}
+            provider = "mock" if providers == {"mock"} else "trained"
         return replace(self, provider=provider, as_of_commit_seq=cutoff)
 
     def request_predicates(self) -> tuple[list[str], list[int | str]]:

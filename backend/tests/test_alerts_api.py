@@ -135,6 +135,17 @@ class SavedAlertsApiTests(unittest.TestCase):
         self.assertEqual(self.read_alerts(to_ts=REFERENCE_TIME)["rows"][0]["alert_id"], "alert-below")
         self.assertEqual(self.read_alerts(from_ts="2026-12-02T16:30:00.001Z")["rows"][0]["alert_id"], "alert-upper")
 
+    def test_offset_leap_second_bounds_keep_the_utc_second_distinct(self):
+        with connect_database(self.settings.db_path) as connection:
+            self.seed_alert(connection, "after-leap", timestamp="1991-01-01T00:00:00Z")
+            self.seed_alert(connection, "leap", timestamp="1990-12-31T23:59:60.125Z")
+            self.seed_alert(connection, "before-leap", timestamp="1990-12-31T23:59:59.999Z")
+        page = self.read_alerts(from_ts="1990-12-31T15:59:60-08:00", to_ts="1991-01-01T00:00:00Z")
+        self.assertEqual(page["scope"]["from_ts"], "1990-12-31T23:59:60.000Z")
+        self.assertEqual([(row["alert_id"], row["analyzed_at"]) for row in page["rows"]], [
+            ("alert-leap", "1990-12-31T23:59:60.125Z"),
+        ])
+
     def test_pages_stay_pinned_as_new_rows_and_providers_commit(self):
         with connect_database(self.settings.db_path) as connection:
             self.seed_alert(connection, "first", provider="mock", endpoint="/shared")
@@ -148,14 +159,14 @@ class SavedAlertsApiTests(unittest.TestCase):
             connection.execute("BEGIN IMMEDIATE")
             self.seed_alert(connection, "newest-and-representative", endpoint="/shared")
             self.assertEqual(self.read_alerts(page_size=1), first)
-        pin = {"as_of_commit_seq": first["as_of_commit_seq"], "page_size": 1,
-               "endpoint": "alert-newest-and-representative"}
+        pin = {"as_of_commit_seq": first["as_of_commit_seq"], "page_size": 1}
         second = self.read_alerts(page=2, **pin)
         self.assertEqual(second["scope"]["provider"], "mock")
         self.assertEqual(second["rows"][0]["alert_id"], "alert-first")
         self.assertEqual((second["page"], second["page_size"], second["matching_count"], second["total_pages"]), (2, 1, 2, 2))
         past_end = self.read_alerts(page=3, **pin)
         self.assertEqual(past_end, {**second, "page": 3, "rows": []})
+        self.assertEqual(self.read_alerts(page=2, endpoint="alert-newest-and-representative", **pin), second)
 
         refreshed = self.read_alerts(page_size=100)
         self.assertEqual(refreshed["scope"]["provider"], "trained")
@@ -179,6 +190,7 @@ class SavedAlertsApiTests(unittest.TestCase):
             {"as_of_commit_seq": "3"}, {"provider": "other"}, {"category": " "}, {"run_id": ""},
             {"from_ts": "2026-12-02T16:30:00"}, {"from_ts": "2026-12-02T16:30:00.1234Z"},
             {"from_ts": "2026-12-02T16:30:00+01:60"}, {"from_ts": "2026-02-30T16:30:00Z"},
+            {"from_ts": "1990-12-31T22:59:60Z"}, {"from_ts": "2026-12-31T23:59:60Z"},
             {"from_ts": "0001-01-01T00:00:00+01:00"},
             {"from_ts": REFERENCE_TIME, "to_ts": "2026-12-02T17:30:00+01:00"},
             {"from_ts": REFERENCE_TIME, "to_ts": "2026-12-02T16:29:59Z"}, {"extra": endpoint},
@@ -189,6 +201,11 @@ class SavedAlertsApiTests(unittest.TestCase):
                     response = self.client.get(ALERTS, params=params)
                     self.assert_error(response, 422, "INVALID_INPUT")
                     self.assertNotIn("PRIVATE_ENDPOINT_CANARY", response.text)
+            for slashes in ("/", "///"):
+                response = self.client.get(ALERTS + slashes, params={"endpoint": endpoint}, follow_redirects=False)
+                self.assert_error(response, 422, "INVALID_INPUT")
+                self.assertNotIn("location", response.headers)
+                self.assertNotIn("PRIVATE_ENDPOINT_CANARY", response.text)
             for key, value in {
                 "from_ts": REFERENCE_TIME, "to_ts": REFERENCE_TIME, "provider": "all", "run_id": "run-1",
                 "as_of_commit_seq": "0", "category": "legacy_attack", "endpoint": "alert-known",

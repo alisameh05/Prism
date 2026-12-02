@@ -4,7 +4,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from starlette.routing import Match
+from starlette.types import Scope
 
 from backend.alert_storage import AlertFilters, read_alerts
 from backend.errors import api_error
@@ -13,7 +16,16 @@ from backend.saved_records import (
 )
 
 
-router = APIRouter(prefix="/api/v1/alerts", tags=["alerts"])
+class AlertListRoute(APIRoute):
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        # Pass slash variants through validation instead of redirecting their query strings.
+        path = scope.get("path", "")
+        if path.endswith("/"):
+            scope = {**scope, "path": path.rstrip("/")}
+        return super().matches(scope)
+
+
+router = APIRouter(prefix="/api/v1/alerts", tags=["alerts"], route_class=AlertListRoute)
 
 
 def _require_ascii_digits(value: object) -> object:
@@ -56,7 +68,10 @@ def list_alerts(request: Request, query: Annotated[AlertQuery, Query()]) -> JSON
         scope = SavedScope(query.from_ts, query.to_ts, query.provider, query.run_id, query.as_of_commit_seq)
         page = SavedPage(query.page, query.page_size)
         flag = query.include_unknown_endpoint
-        filters = AlertFilters(query.category, query.endpoint, flag == "true" if flag is not None else None)
+        filters = AlertFilters(
+            category=query.category, endpoint_selector=query.endpoint,
+            include_unknown_endpoint=flag == "true" if flag is not None else None,
+        )
         return JSONResponse(read_alerts(request.app.state.registry.db_path, scope, page, filters))
     except InvalidSavedScope:
         return api_error(422, "INVALID_INPUT", "Request input is invalid.")
