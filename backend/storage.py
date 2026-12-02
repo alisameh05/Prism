@@ -190,6 +190,15 @@ BEGIN
     SELECT RAISE(ABORT, 'operation key identity is immutable');
 END;
 
+CREATE TRIGGER IF NOT EXISTS operation_keys_keep_bulk_run_link_immutable
+BEFORE UPDATE OF kind, run_id ON operation_keys
+WHEN (NEW.kind IS NOT OLD.kind OR NEW.run_id IS NOT OLD.run_id) AND EXISTS (
+    SELECT 1 FROM runs WHERE mode = 'bulk' AND run_id IN (OLD.run_id, NEW.run_id)
+)
+BEGIN
+    SELECT RAISE(ABORT, 'bulk operation kind and run link are immutable');
+END;
+
 CREATE TRIGGER IF NOT EXISTS operation_keys_match_result_insert
 BEFORE INSERT ON operation_keys
 BEGIN
@@ -403,9 +412,11 @@ def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | 
     if row is None:
         return None
     operation_key, kind, state, request_id, alert_id, receipt_data, run_mode, run_id, has_matching_input = row
+    if run_mode is None and (run_id is not None or (kind == "run" and state == "committed" and receipt_data is None)):
+        raise StorageError("Linked operation run could not be loaded.")
     wire_state = "failed_uncommitted" if state == "uncommitted" else state
-    if run_mode == "bulk":
-        if kind != "run" or not has_matching_input:
+    if run_mode == "bulk" or has_matching_input is not None:
+        if run_mode != "bulk" or kind != "run" or not has_matching_input:
             raise StorageError("Bulk Start binding could not be loaded.")
         return {
             "operation_key": operation_key,

@@ -105,20 +105,29 @@ def _snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] 
 
 def _replay(connection: sqlite3.Connection, start: BulkStart) -> dict[str, object] | None:
     operation = connection.execute(
-        "SELECT kind, state, operation_keys.run_id, expected_model_id, expected_model_revision, "
-        "expected_provider, staging_id, operation_keys.input_identity, bulk_runs.input_identity "
-        "FROM operation_keys LEFT JOIN bulk_runs USING (run_id) WHERE operation_key = ?", (start.operation_key,),
+        "SELECT op.kind, op.state, op.run_id, op.expected_model_id, op.expected_model_revision, op.expected_provider, "
+        "bulk_runs.staging_id, op.input_identity = bulk_runs.input_identity, runs.mode, op.receipt_data IS NOT NULL "
+        "FROM operation_keys AS op LEFT JOIN runs ON runs.run_id = op.run_id "
+        "LEFT JOIN bulk_runs ON bulk_runs.run_id = op.run_id WHERE op.operation_key = ?", (start.operation_key,),
     ).fetchone()
     if operation is None:
         return None
-    kind, state, run_id, model_id, revision, provider, staging_id, bound_input, admitted_input = operation
-    if (kind, staging_id, model_id, revision, provider) != (
-        "run", start.staging_id, start.model_id, start.expected_model_version, start.expected_source,
+    kind, state, run_id, model_id, revision, provider, staging_id, has_matching_input, run_mode, has_receipt = operation
+    if kind != "run":
+        raise OperationConflict("OPERATION_KEY_CONFLICT")
+    if run_mode is None and (run_id is not None or (state == "committed" and not has_receipt)):
+        raise StorageError("Linked operation run could not be loaded.")
+    if run_mode != "bulk" and staging_id is None:
+        raise OperationConflict("OPERATION_KEY_CONFLICT")
+    if run_mode != "bulk" or run_id is None or staging_id is None or not has_matching_input:
+        raise StorageError("Bulk Start binding could not be loaded.")
+    if (staging_id, model_id, revision, provider) != (
+        start.staging_id, start.model_id, start.expected_model_version, start.expected_source,
     ):
         raise OperationConflict("OPERATION_KEY_CONFLICT")
     if state != "committed":
         raise OperationConflict("OPERATION_IN_PROGRESS")
-    if bound_input != admitted_input or (snapshot := _snapshot(connection, run_id)) is None:
+    if (snapshot := _snapshot(connection, run_id)) is None:
         raise StorageError("Committed bulk admission could not be loaded.")
     return snapshot
 
@@ -145,7 +154,7 @@ def _stage_identity(stage: sqlite3.Row, payload: dict) -> BulkStageIdentity:
 def lookup_bulk_start(path: Path, start: BulkStart) -> dict[str, object] | BulkStageIdentity:
     """Resolve replay or conflicts before a fresh start consults the model registry."""
     try:
-        with connect_database(path) as connection:
+        with connect_database(path, read_only=True) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN")
             replay = _replay(connection, start)

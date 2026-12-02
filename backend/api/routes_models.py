@@ -303,26 +303,21 @@ async def get_operation_state(operation_key: str, request: Request) -> JSONRespo
         if operation is None:
             return api_error(404, "RECORD_NOT_FOUND", "The requested operation was not found.")
         result = operation.get("result")
-        if operation["kind"] == "run" and isinstance(result, dict) and result.get("mode") == "simulation":
-            run_id = result.get("run_id")
-            snapshot = (
-                await request.app.state.simulation_coordinator.read_snapshot(run_id)
-                if isinstance(run_id, str)
-                else None
-            )
-            if snapshot is None:
-                raise StorageError("Committed simulation could not be loaded.")
-            operation = {**operation, "kind": "simulation_start", "result": snapshot}
-        elif operation["kind"] == "bulk_start" and operation["state"] == "committed":
+        is_simulation = operation["kind"] == "run" and isinstance(result, dict) and result.get("mode") == "simulation"
+        is_committed_bulk = operation["kind"] == "bulk_start" and operation["state"] == "committed"
+        if is_simulation or is_committed_bulk:
             run_id = result.get("run_id") if isinstance(result, dict) else None
-            snapshot = (
-                await run_in_threadpool(get_bulk_snapshot, registry.db_path, run_id)
-                if isinstance(run_id, str)
-                else None
-            )
+            if not isinstance(run_id, str):
+                raise StorageError("Committed run link could not be loaded.")
+            if is_simulation:
+                snapshot = await request.app.state.simulation_coordinator.read_snapshot(run_id)
+                kind = "simulation_start"
+            else:
+                snapshot = await run_in_threadpool(get_bulk_snapshot, registry.db_path, run_id)
+                kind = "bulk_start"
             if snapshot is None:
-                raise StorageError("Committed bulk Start could not be loaded.")
-            operation = {**operation, "result": snapshot}
+                raise StorageError("Committed run could not be loaded.")
+            operation = {**operation, "kind": kind, "result": snapshot}
     except StorageError:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     return JSONResponse(status_code=200, content=operation)

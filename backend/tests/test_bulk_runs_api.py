@@ -401,6 +401,47 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_error(client.get(operation_url), 500, "STORAGE_FAILED")
             self.assert_error(client.get(f"{OPERATIONS}/unknown-key"), 500, "STORAGE_FAILED")
 
+    def test_missing_run_or_provenance_returns_storage_failed_for_a_known_key(self):
+        for missing in ("runs", "bulk_runs", "run_link"):
+            settings = replace(self.settings, db_path=self.settings.db_path.with_name(f"{missing}.sqlite3"))
+            with self.subTest(missing=missing), self.client(settings) as client:
+                body = self.body(self.stage(client)["staging_id"])
+                response = client.post(START, json=body)
+                self.assertEqual(response.status_code, 201, response.text)
+                completed = self.completed(client, response.json()["run_id"])
+                with closing(sqlite3.connect(settings.db_path)) as db, db:
+                    if missing == "run_link":
+                        # Simulate a link lost before storage enforced link immutability.
+                        db.execute("DROP TRIGGER operation_keys_keep_bulk_run_link_immutable")
+                        db.execute("UPDATE operation_keys SET run_id = NULL WHERE operation_key = ?", (body["operation_key"],))
+                    else:
+                        db.execute(f"DELETE FROM {missing} WHERE run_id = ?", (completed["run_id"],))
+                self.assert_error(client.get(f"{OPERATIONS}/{body['operation_key']}"), 500, "STORAGE_FAILED")
+                self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
+
+    def test_committed_key_cannot_move_to_another_run_with_identical_input(self):
+        with self.client() as client:
+            original = self.body(self.stage(client)["staging_id"])
+            second = self.body(self.stage(client)["staging_id"], operation_key="second-key")
+            original_start = client.post(START, json=original)
+            second_start = client.post(START, json=second)
+            self.assertEqual(original_start.status_code, 201, original_start.text)
+            self.assertEqual(second_start.status_code, 201, second_start.text)
+            original_run = self.completed(client, original_start.json()["run_id"])
+            second_run = self.completed(client, second_start.json()["run_id"])
+            with closing(sqlite3.connect(self.settings.db_path)) as db, db:
+                db.execute("PRAGMA foreign_keys = ON")
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute("UPDATE operation_keys SET run_id = ? WHERE operation_key = ?",
+                               (second_run["run_id"], original["operation_key"]))
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute("UPDATE operation_keys SET kind = 'prediction' WHERE operation_key = ?",
+                               (original["operation_key"],))
+            self.assert_recovered(client, original, original_run)
+            self.assert_recovered(client, second, second_run)
+            self.assert_error(client.post(START, json={**original, "staging_id": second["staging_id"]}),
+                              409, "OPERATION_KEY_CONFLICT")
+
     def test_start_boundary_and_fresh_stage_errors_are_safe(self):
         with self.client() as client:
             stage = self.stage(client)["staging_id"]
