@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -258,6 +258,12 @@ CREATE TABLE IF NOT EXISTS bulk_staging (
     expires_at TEXT NOT NULL
 );
 
+CREATE TRIGGER IF NOT EXISTS bulk_staging_keep_payload_immutable
+BEFORE UPDATE OF staging_id, input_identity, staged_data, created_at, expires_at ON bulk_staging
+BEGIN
+    SELECT RAISE(ABORT, 'bulk staging payload is immutable');
+END;
+
 CREATE TABLE IF NOT EXISTS run_items (
     run_item_id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
@@ -354,6 +360,27 @@ def connect_database(path: Path) -> sqlite3.Connection:
     """Open the configured database with verified foreign keys and WAL."""
 
     return _open_connection(Path(path))
+
+
+def create_bulk_stage(path: Path, *, input_identity: str, staged_data: dict[str, object]) -> str:
+    """Prune expired stages and insert the validated input in one transaction."""
+    staging_id = str(uuid4())
+    payload = json.dumps(staged_data, ensure_ascii=False, separators=(",", ":"))
+    try:
+        with connect_database(path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = datetime.now(timezone.utc)
+            created_at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            expires_at = (now + timedelta(minutes=30)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            connection.execute("DELETE FROM bulk_staging WHERE expires_at <= ?", (created_at,))
+            connection.execute(
+                "INSERT INTO bulk_staging (staging_id, input_identity, staged_data, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (staging_id, input_identity, payload, created_at, expires_at),
+            )
+    except sqlite3.Error as exc:
+        raise StorageError("Bulk validation stage could not be committed.") from exc
+    return staging_id
 
 
 def _operation_from_row(row: sqlite3.Row | tuple | None) -> dict[str, object] | None:

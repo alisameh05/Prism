@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend.api.routes_bulk import router as bulk_router
 from backend.api.routes_models import router as models_router
 from backend.api.routes_simulation import router as simulation_router
 from backend.config import Settings, load_settings
@@ -44,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(models_router)
     app.include_router(simulation_router)
+    app.include_router(bulk_router)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(StorageError, storage_error_handler)
