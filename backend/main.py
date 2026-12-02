@@ -15,6 +15,7 @@ from backend.api.routes_bulk_runs import router as bulk_runs_router
 from backend.api.routes_models import router as models_router
 from backend.api.routes_requests import router as requests_router
 from backend.api.routes_simulation import router as simulation_router
+from backend.api.routes_traffic import router as traffic_router
 from backend.config import Settings, load_settings
 from backend.errors import http_error_handler, storage_error_handler, validation_error_handler
 from backend.middleware import ApiBoundaryMiddleware, SafeExceptionMiddleware
@@ -57,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(bulk_runs_router)
     app.include_router(alerts_router)
     app.include_router(requests_router)
+    app.include_router(traffic_router)
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(StorageError, storage_error_handler)

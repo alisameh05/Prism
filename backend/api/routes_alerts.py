@@ -4,10 +4,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.alert_storage import AlertFilters, read_alerts
-from backend.api.saved_read_route import SavedReadRoute
+from backend.api.saved_read_route import OpaqueId, QueryInteger, SavedReadRoute
 from backend.errors import api_error
 from backend.saved_records import (
     DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, InvalidSavedScope, Provider, SavedPage, SavedRecordNotFound, SavedScope,
@@ -15,16 +15,6 @@ from backend.saved_records import (
 
 
 router = APIRouter(prefix="/api/v1/alerts", tags=["alerts"], route_class=SavedReadRoute)
-
-
-def _require_ascii_digits(value: object) -> object:
-    if isinstance(value, str) and (not value.isascii() or not value.isdecimal()):
-        raise ValueError("Expected an unsigned decimal integer.")
-    return value
-
-
-QueryInteger = Annotated[int, BeforeValidator(_require_ascii_digits)]
-OpaqueId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
 
 
 class AlertQuery(BaseModel):
