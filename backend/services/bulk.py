@@ -11,6 +11,7 @@ from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 
 from backend.bulk_storage import (
+    BulkItemOutcomeUnverified,
     BulkStart,
     admit_bulk,
     claim_bulk_item,
@@ -106,6 +107,7 @@ class BulkCoordinator:
             if self._shutdown.is_set():
                 return
             path = self.registry.db_path
+            item_outcome_unverified = False
             try:
                 rows = await run_in_threadpool(get_bulk_rows, path, run_id)
                 for row in rows:
@@ -116,13 +118,16 @@ class BulkCoordinator:
                 return
             except ModelUnavailableError:
                 failure_code = "PREDICTION_FAILED"
-            except StorageError:
+            except StorageError as exc:
                 failure_code = "STORAGE_FAILED"
+                item_outcome_unverified = isinstance(exc, BulkItemOutcomeUnverified)
             except Exception:
                 failure_code = "INTERNAL_ERROR"
             logger.error("Bulk run could not complete (%s)", failure_code)
             try:
-                await run_in_threadpool(finish_bulk, path, run_id, failure_code=failure_code)
+                await run_in_threadpool(
+                    finish_bulk, path, run_id, failure_code=failure_code, item_outcome_unverified=item_outcome_unverified,
+                )
             except StorageError:
                 logger.error("Bulk run failure could not be recorded")
 
