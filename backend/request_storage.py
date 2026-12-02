@@ -1,11 +1,13 @@
-"""Saved request summaries and paginated Request History reads."""
+"""Saved request summaries, detail, and paginated Request History reads."""
 
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from typing import Literal
 
-from backend.saved_records import SavedPage, SavedScope, project_saved_timestamp, register_saved_timestamps
+from backend.saved_records import (
+    SavedPage, SavedRecordNotFound, SavedScope, project_saved_timestamp, register_saved_timestamps,
+)
 from backend.storage import StorageError, connect_database
 from core.contracts import MODEL_NAMES
 
@@ -62,6 +64,43 @@ def project_request_summary(row: sqlite3.Row) -> dict[str, object]:
         "analyzed_at": project_saved_timestamp(row["analyzed_at"]),
         "model_name": MODEL_NAMES[row["model_id"]] if name is None else name,
     }
+
+
+def find_request_summary(connection: sqlite3.Connection, request_id: str) -> dict[str, object] | None:
+    """Read the shared summary by ID within the caller's saved-record snapshot."""
+
+    row = connection.execute(
+        f"SELECT {REQUEST_SUMMARY_PROJECTION} FROM requests AS request WHERE request.request_id = ?",
+        (request_id,),
+    ).fetchone()
+    return project_request_summary(row) if row is not None else None
+
+
+def read_request_detail(path: Path, request_id: str) -> dict[str, object]:
+    try:
+        with connect_database(path, read_only=True) as connection:
+            register_saved_timestamps(connection)
+            connection.row_factory = sqlite3.Row
+            connection.execute("BEGIN")
+            summary = find_request_summary(connection, request_id)
+            if summary is None:
+                raise SavedRecordNotFound("Saved request was not found.")
+            row = connection.execute(
+                "SELECT request.request_text, request.reference_label, alert.alert_id "
+                "FROM requests AS request LEFT JOIN alerts AS alert ON alert.request_id = request.request_id "
+                "WHERE request.request_id = ?",
+                (request_id,),
+            ).fetchone()
+            request_text, reference_label, alert_id = row if row is not None else (None, None, None)
+            return {
+                "summary": summary,
+                "request_text": request_text,
+                "request_text_availability": "available" if request_text is not None else "unavailable",
+                "reference_label": reference_label,
+                "alert_id": alert_id,
+            }
+    except sqlite3.Error as exc:
+        raise StorageError("Saved request detail could not be loaded.") from exc
 
 
 def read_request_history(

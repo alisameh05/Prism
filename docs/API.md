@@ -145,6 +145,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Bulk Start operation recovery response | `#/$defs/BulkOperationRecovery` |
 | Bulk application error | `#/$defs/BulkApiError` |
 | Saved alerts response | `#/$defs/SavedAlertsPage` |
+| Saved request detail | `#/$defs/SavedRequestDetail` |
+| Saved alert detail | `#/$defs/SavedAlertDetail` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -726,6 +728,59 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "run_id": { "type": ["string", "null"] }
       }
     },
+    "SavedRequestSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id", "analyzed_at", "method", "endpoint", "mode", "model_id", "model_name", "model_version",
+        "source", "verdict", "class_id", "class_label", "confidence", "inference_time_ms", "run_id"
+      ],
+      "properties": {
+        "request_id": { "type": "string" },
+        "analyzed_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp" },
+        "method": { "type": "string" },
+        "endpoint": { "type": ["string", "null"] },
+        "mode": { "enum": ["manual", "simulation", "bulk"] },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_name": { "type": "string" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "verdict": { "enum": ["normal", "malicious"] },
+        "class_id": { "type": "string" },
+        "class_label": { "type": ["string", "null"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "inference_time_ms": { "type": "number", "minimum": 0 },
+        "run_id": { "type": ["string", "null"] }
+      }
+    },
+    "SavedRequestDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "request_text", "request_text_availability", "reference_label", "alert_id"],
+      "properties": {
+        "summary": { "$ref": "#/$defs/SavedRequestSummary" },
+        "request_text": { "type": ["string", "null"] },
+        "request_text_availability": { "enum": ["available", "unavailable"] },
+        "reference_label": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "request_text_availability": { "const": "available" } } },
+      "then": { "properties": { "request_text": { "type": "string" } } },
+      "else": { "properties": { "request_text": { "type": "null" } } }
+    },
+    "SavedAlertDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "request", "request_availability"],
+      "properties": {
+        "summary": { "$ref": "#/$defs/SavedAlertRow" },
+        "request": { "anyOf": [{ "$ref": "#/$defs/SavedRequestSummary" }, { "type": "null" }] },
+        "request_availability": { "enum": ["available", "unavailable"] }
+      },
+      "if": { "properties": { "request_availability": { "const": "available" } } },
+      "then": { "properties": { "request": { "type": "object" } } },
+      "else": { "properties": { "request": { "type": "null" } } }
+    },
     "SavedAlertScopeBound": {
       "description": "A normalized UTC query bound with exactly three fractional digits, or null.",
       "anyOf": [{ "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }, { "type": "null" }]
@@ -809,7 +864,7 @@ The table lists published backend capabilities and the wire details still owned 
 | Read bulk status and results | Run ID and optional page selection. | Validation, progress, observed counts and a page of item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). |
 | Search Request History | Optional search, filters, sort, page and commit cutoff. | Saved request summaries and matching count. | [`POST /api/v1/requests/query`](#search-request-history). |
 | Read Live Stream | Optional run ID for bootstrap, or explicit run ID and cursor for catch-up and waiting count. | Saved simulation results and run context. | [`GET /api/v1/traffic/live`](#read-live-stream). |
-| Read a saved request or alert | Opaque request or alert ID. | Detail and exact record linkage. | Open D4. |
+| [Read a saved request or alert](#read-saved-request-and-alert-details) | Opaque request or alert ID. | Detail and exact record linkage. | `GET /api/v1/requests/{request_id}` or `GET /api/v1/alerts/{alert_id}`. |
 | Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
 | Read Threat Analysis | Time, predicted category, endpoint including unknown, applicable provider/run scope and alert page. | Scoped totals, bins, distributions and paginated alerts. | Open D4–D6. |
 | Read benchmark, experiments or a file | Installed evidence and any selected model or indexed entry. | Benchmark and experiment metadata, readiness and indexed local files. | Open D7. |
@@ -1582,6 +1637,16 @@ The response includes `rows`, `matching_count`, `page`, `page_size`, `total_page
 
 An absent run or representative alert returns `404 RECORD_NOT_FOUND`. A representative without a known endpoint, invalid or repeated parameters and invalid cutoffs return `422 INVALID_INPUT`. An unreadable required record query returns `500 STORAGE_FAILED`. Versioned responses use `Cache-Control: no-store`. The supported API launcher disables Uvicorn access logs to keep raw query values out of diagnostics.
 
+#### Read saved request and alert details
+
+`GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` read one committed record by its exact ID. IDs use one or more ASCII letters, digits, `_`, or `-`. Each read uses one SQLite snapshot and has no list scope or model selection parameters. The reads use the captured prediction and alert metadata and work when inference is unavailable.
+
+Request Detail follows `#/$defs/SavedRequestDetail`. Its `summary` has the [Request History row fields](#search-request-history). `request_text` preserves all original characters and line breaks. When the text is unavailable, `request_text_availability` is `unavailable` and `request_text` is null. The optional stored `reference_label` is separate from `summary.verdict` and the predicted class. `alert_id` contains the saved link when present. A normal prediction has a null `alert_id`.
+
+Alert Detail follows `#/$defs/SavedAlertDetail`. Its `summary` has the [saved alert row fields](#list-saved-alerts). Follow `summary.request_id` for the exact Request Detail. `request` is the linked Request History summary. When that summary is unavailable, `request_availability` is `unavailable` and `request` is null. The alert retains its stored request ID and predicted category. The category label can be null if its saved source is unavailable. The alert is informational. Read the full request text from Request Detail.
+
+An available request text or related request summary has availability `available`. A readable primary record with unavailable evidence returns `200` with the remaining metadata. An absent primary ID returns `404 RECORD_NOT_FOUND`. An invalid ID on a matched detail route returns `422 INVALID_INPUT`. An unreadable storage operation returns `500 STORAGE_FAILED`. Responses use `Cache-Control: no-store`.
+
 ### Overview, Threat Analysis and readiness
 
 - **Readiness** (`GET /api/v1/readiness`) uses the [component readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
@@ -1677,7 +1742,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 backend closed with [bulk Start binding, replay and `bulk_start` recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
 | D3 | Bulk interruption recovery and labeled-subset evaluation. | B5 backend closed. See [validation and class-map compatibility](#validate-and-stage-csv), [stage ownership and run status](#start-and-read-a-staged-bulk-run), [restart recovery](#recover-a-bulk-start), and [item outcomes, observations and labeled-subset evaluation](#bulk-run-results). |
-| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | [Request History](#search-request-history), [Live Stream](#read-live-stream), and [saved alerts](#list-saved-alerts) publish their routes and wire fields. Publish request and alert detail contracts before integration. |
+| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | [Request History](#search-request-history), [Live Stream](#read-live-stream), [saved alerts](#list-saved-alerts), and [saved request and alert details](#read-saved-request-and-alert-details) publish their routes and wire fields. |
 | D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. [Request History](#search-request-history) and [saved alerts](#list-saved-alerts) publish pinned paging. [Live Stream](#read-live-stream) publishes commit-ordered catch-up. Verify the contracts during integration. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |

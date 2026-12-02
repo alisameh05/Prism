@@ -1,4 +1,4 @@
-"""Public Request History reads using a JSON body for free-text search."""
+"""Public Request History and saved request detail reads."""
 
 import json
 from typing import Annotated
@@ -9,9 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from backend.api.saved_read_route import SavedReadRoute
+from backend.api.saved_read_route import OpaqueId, SavedReadRoute, saved_detail_response
 from backend.errors import api_error
-from backend.request_storage import RequestFilters, RequestMode, RequestSort, SortOrder, Verdict, read_request_history
+from backend.request_storage import (
+    RequestFilters, RequestMode, RequestSort, SortOrder, Verdict, read_request_detail, read_request_history,
+)
 from backend.saved_records import (
     DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, SQLITE_MAX_INTEGER, InvalidSavedScope, Provider, SavedPage, SavedRecordNotFound,
     SavedScope,
@@ -119,3 +121,8 @@ async def query_requests(request: Request) -> JSONResponse:
     except SavedRecordNotFound:
         return api_error(404, "RECORD_NOT_FOUND", "The requested saved record was not found.")
     return JSONResponse(result)
+
+
+@router.get("/{request_id}")
+def get_request_detail(request: Request, request_id: OpaqueId) -> JSONResponse:
+    return saved_detail_response(request, request_id, read_request_detail)
