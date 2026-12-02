@@ -248,6 +248,16 @@ class ThreatSummaryApiTests(unittest.TestCase):
         self.assertNotIn(canary, "\n".join(captured.output))
         self.assertNotIn(str(self.db_path), "\n".join(captured.output))
 
+    def test_unreadable_captured_label_uses_the_storage_error(self):
+        canary = "PRIVATE_CORRUPT_LABEL"
+        with connect_database(self.db_path) as db:
+            self.seed(db, "broken-label")
+            db.execute("DROP TRIGGER requests_are_immutable")
+            db.execute("UPDATE requests SET class_label = CAST(? AS BLOB)", (canary,))
+        with self.assertLogs("prism.api", level="ERROR") as captured:
+            self.assert_safe_error({}, 500, "STORAGE_FAILED", canary)
+        self.assertNotIn(canary, "\n".join(captured.output))
+
     def assert_safe_error(self, params, status, code, canary):
         response = self.client.get(SUMMARY, params=params)
         self.assertEqual(response.status_code, status, response.text)

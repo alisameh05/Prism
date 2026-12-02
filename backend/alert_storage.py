@@ -144,6 +144,12 @@ def read_threat_summary(path: Path, scope: SavedScope, filters: AlertFilters) ->
                 parameters,
             )
             for analyzed_at, category, label, endpoint, alert_id in rows:
+                if (
+                    not isinstance(category, str) or not isinstance(alert_id, str)
+                    or (label is not None and not isinstance(label, str))
+                    or (endpoint is not None and not isinstance(endpoint, str))
+                ):
+                    raise StorageError("Saved alert metadata could not be loaded.")
                 timeline.record(analyzed_at)
                 categories[category] += 1
                 if label is not None:
