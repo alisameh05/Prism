@@ -427,6 +427,29 @@ def _failed_bundle(code: str, message: str) -> LoadedBundle:
     )
 
 
+def load_shared_artifacts(
+    root: Path,
+    preprocessor_ref: ComponentRef,
+    labels_ref: ComponentRef,
+    *,
+    feature_schema_version: int,
+    label_schema_version: int,
+) -> tuple[Preprocessor, LabelMap]:
+    """Read digest-bound bundle v1 shared state without requiring model artifacts."""
+    pre_bytes = read_verified_component(root, preprocessor_ref, missing_code="COMPONENT_MISSING")
+    pre_payload = _decode_json_object(pre_bytes, invalid_message="Preprocessor artifact is not valid UTF-8 JSON.")
+    preprocessor = Preprocessor.from_dict(pre_payload)
+    if preprocessor.feature_schema_version != feature_schema_version:
+        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Preprocessor schema version does not match manifest.")
+
+    labels_bytes = read_verified_component(root, labels_ref, missing_code="COMPONENT_MISSING")
+    labels_payload = _decode_json_object(labels_bytes, invalid_message="Labels artifact is not valid UTF-8 JSON.")
+    label_map = LabelMap.from_dict(labels_payload)
+    if label_map.label_schema_version != label_schema_version:
+        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Label schema version does not match manifest.")
+    return preprocessor, label_map
+
+
 def load_bundle(bundle_dir: Path) -> LoadedBundle:
     """Validate and load bundle v1 shared state and supported models without training."""
 
@@ -446,17 +469,11 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
 
         manifest = _parse_manifest(manifest_bytes)
 
-        pre_bytes = read_verified_component(bundle_root, manifest.preprocessor, missing_code="COMPONENT_MISSING")
-        pre_payload = _decode_json_object(pre_bytes, invalid_message="Preprocessor artifact is not valid UTF-8 JSON.")
-        preprocessor = Preprocessor.from_dict(pre_payload)
-        if preprocessor.feature_schema_version != manifest.feature_schema_version:
-            raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Preprocessor schema version does not match manifest.")
-
-        labels_bytes = read_verified_component(bundle_root, manifest.labels, missing_code="COMPONENT_MISSING")
-        labels_payload = _decode_json_object(labels_bytes, invalid_message="Labels artifact is not valid UTF-8 JSON.")
-        label_map = LabelMap.from_dict(labels_payload)
-        if label_map.label_schema_version != manifest.label_schema_version:
-            raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "Label schema version does not match manifest.")
+        preprocessor, label_map = load_shared_artifacts(
+            bundle_root, manifest.preprocessor, manifest.labels,
+            feature_schema_version=manifest.feature_schema_version,
+            label_schema_version=manifest.label_schema_version,
+        )
     except ArtifactValidationError as exc:
         return _failed_bundle(exc.code, exc.safe_message)
 
