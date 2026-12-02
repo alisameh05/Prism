@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     prep = subparsers.add_parser(
         "prepare",
-        help="Verify the compressed WAMM archive, audit labels, and write cleaned rows.",
+        help="Verify and group the compressed WAMM dataset for the M2 handoff.",
     )
     prep.add_argument(
         "--archive",
@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-dir",
         type=Path,
         required=True,
-        help="Fresh output directory for preparation evidence and cleaned rows.",
+        help="Fresh output directory for M1 evidence, prepared rows, and the handoff manifest.",
     )
     return parser
 
