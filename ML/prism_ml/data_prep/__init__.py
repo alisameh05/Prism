@@ -10,7 +10,7 @@ from .wamm import (
     PreparationError,
     SourceSpec,
     compute_archive_hashes,
-    verify_archive_file,
+    stage_and_verify_archive,
 )
 
 __all__ = [
@@ -26,5 +26,5 @@ __all__ = [
     "make_row_id",
     "prepare",
     "rejection_reason",
-    "verify_archive_file",
+    "stage_and_verify_archive",
 ]

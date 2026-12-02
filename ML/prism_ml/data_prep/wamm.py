@@ -41,6 +41,7 @@ class SourceSpec:
     label_mapping: Mapping[str, tuple[str, str]]
     schema_policy: Literal["auto", "pinned_combined_data", "logical_columns"] = "auto"
     publisher_url: str | None = None
+    publisher_reported_counts: Mapping[str, int] | None = None
 
 
 WAMM_LABEL_MAPPING: dict[str, tuple[str, str]] = {
@@ -59,7 +60,7 @@ WAMM_SOURCE = SourceSpec(
     revision=PINNED_WAMM_REVISION,
     expected_git_blob=PINNED_GIT_BLOB,
     label_mapping=WAMM_LABEL_MAPPING,
-    schema_policy="auto",
+    schema_policy="pinned_combined_data",
     publisher_url=PUBLISHER_DOC_URL,
 )
 
@@ -91,6 +92,28 @@ class WammSourceLayout:
 
 def compute_archive_hashes(archive_path: Path) -> ArchiveHashes:
     """Compute Git blob SHA-1 and SHA-256 of compressed archive bytes."""
+    return _stream_archive(archive_path, copy_to=None)
+
+
+def stage_and_verify_archive(
+    source_archive: Path,
+    staged_archive: Path,
+    *,
+    expected_git_blob: str,
+) -> ArchiveHashes:
+    """Copy archive into staging while computing and verifying compressed digests."""
+    hashes = _stream_archive(source_archive, copy_to=staged_archive)
+    if hashes.git_blob_sha1 != expected_git_blob:
+        raise PreparationError(
+            "verify_archive",
+            "git_blob_mismatch",
+            f"Archive Git blob mismatch: expected {expected_git_blob}, got {hashes.git_blob_sha1}.",
+        )
+    return hashes
+
+
+def _stream_archive(archive_path: Path, *, copy_to: Path | None) -> ArchiveHashes:
+    """Stream archive bytes once to compute digests and optionally copy to staging."""
     if not archive_path.is_file():
         raise PreparationError(
             "verify_archive",
@@ -104,10 +127,17 @@ def compute_archive_hashes(archive_path: Path) -> ArchiveHashes:
     archive_digest = hashlib.sha256()
 
     try:
-        with archive_path.open("rb") as handle:
-            while chunk := handle.read(_CHUNK_SIZE):
-                git_digest.update(chunk)
-                archive_digest.update(chunk)
+        with archive_path.open("rb") as src:
+            dst = copy_to.open("wb") if copy_to is not None else None
+            try:
+                while chunk := src.read(_CHUNK_SIZE):
+                    if dst is not None:
+                        dst.write(chunk)
+                    git_digest.update(chunk)
+                    archive_digest.update(chunk)
+            finally:
+                if dst is not None:
+                    dst.close()
     except OSError as exc:
         raise PreparationError(
             "verify_archive",
@@ -120,18 +150,6 @@ def compute_archive_hashes(archive_path: Path) -> ArchiveHashes:
         git_blob_sha1=git_digest.hexdigest(),
         sha256=archive_digest.hexdigest(),
     )
-
-
-def verify_archive_file(archive_path: Path, *, expected_git_blob: str) -> ArchiveHashes:
-    """Verify the staged archive's Git blob digest before extraction."""
-    hashes = compute_archive_hashes(archive_path)
-    if hashes.git_blob_sha1 != expected_git_blob:
-        raise PreparationError(
-            "verify_archive",
-            "git_blob_mismatch",
-            f"Archive Git blob mismatch: expected {expected_git_blob}, got {hashes.git_blob_sha1}.",
-        )
-    return hashes
 
 
 def extract_xz_to_sqlite(archive_path: Path, scratch_db_path: Path) -> None:
@@ -179,50 +197,93 @@ def resolve_wamm_layout(
             "Source SQLite database contains no user tables.",
         )
 
-    if schema_policy in ("auto", "pinned_combined_data") and "combined_data" in tables:
-        cols = {
+    table_cols: dict[str, dict[str, str]] = {
+        table: {
             row[1]: row[1]
-            for row in connection.execute('PRAGMA table_info("combined_data")').fetchall()
+            for row in connection.execute(f"PRAGMA table_info({_quote_ident(table)})").fetchall()
         }
-        if "col1" in cols and "col2" in cols:
-            return WammSourceLayout(
-                table_name="combined_data",
-                request_column="col1",
-                label_column="col2",
-                mapping_kind="pinned_combined_data",
+        for table in tables
+    }
+
+    if schema_policy == "pinned_combined_data":
+        if "combined_data" not in table_cols:
+            raise PreparationError(
+                "inspect_schema",
+                "missing_source_table",
+                "Pinned schema requires table 'combined_data'.",
             )
-        if schema_policy == "pinned_combined_data":
+        cols = table_cols["combined_data"]
+        if "col1" not in cols or "col2" not in cols:
             raise PreparationError(
                 "inspect_schema",
                 "missing_required_columns",
                 "Table 'combined_data' must declare columns 'col1' and 'col2'.",
             )
+        return WammSourceLayout(
+            table_name="combined_data",
+            request_column="col1",
+            label_column="col2",
+            mapping_kind="pinned_combined_data",
+        )
 
-    if schema_policy in ("auto", "logical_columns"):
-        matching: list[WammSourceLayout] = []
-        for table in tables:
-            cols = {
-                row[1].lower(): row[1]
-                for row in connection.execute(f"PRAGMA table_info({_quote_ident(table)})").fetchall()
-            }
-            if "full_http_request" in cols and "label" in cols:
-                matching.append(
-                    WammSourceLayout(
-                        table_name=table,
-                        request_column=cols["full_http_request"],
-                        label_column=cols["label"],
-                        mapping_kind="logical_columns",
-                    )
+    logical_candidates: list[WammSourceLayout] = []
+    for table, cols in table_cols.items():
+        lower_cols = {name.lower(): name for name in cols}
+        if "full_http_request" in lower_cols and "label" in lower_cols:
+            logical_candidates.append(
+                WammSourceLayout(
+                    table_name=table,
+                    request_column=lower_cols["full_http_request"],
+                    label_column=lower_cols["label"],
+                    mapping_kind="logical_columns",
                 )
+            )
 
-        if len(matching) == 1:
-            return matching[0]
-        if len(matching) > 1:
+    if schema_policy == "logical_columns":
+        if len(logical_candidates) == 1:
+            return logical_candidates[0]
+        if len(logical_candidates) > 1:
             raise PreparationError(
                 "inspect_schema",
                 "ambiguous_source_table",
                 "Multiple SQLite tables declare 'Full_HTTP_Request' and 'Label'.",
             )
+        raise PreparationError(
+            "inspect_schema",
+            "invalid_source_schema",
+            "Expected a single table declaring 'Full_HTTP_Request' and 'Label'.",
+        )
+
+    # schema_policy == "auto": require exactly one unambiguous candidate across layouts.
+    pinned_candidates: list[WammSourceLayout] = []
+    if "combined_data" in table_cols:
+        cols = table_cols["combined_data"]
+        if "col1" not in cols or "col2" not in cols:
+            raise PreparationError(
+                "inspect_schema",
+                "missing_required_columns",
+                "Table 'combined_data' must declare columns 'col1' and 'col2'.",
+            )
+        pinned_candidates.append(
+            WammSourceLayout(
+                table_name="combined_data",
+                request_column="col1",
+                label_column="col2",
+                mapping_kind="pinned_combined_data",
+            )
+        )
+
+    all_candidates = pinned_candidates + [
+        c for c in logical_candidates if c.table_name != "combined_data"
+    ]
+    if len(all_candidates) == 1:
+        return all_candidates[0]
+    if len(all_candidates) > 1:
+        raise PreparationError(
+            "inspect_schema",
+            "ambiguous_source_table",
+            "Multiple candidate source tables found in SQLite database.",
+        )
 
     raise PreparationError(
         "inspect_schema",

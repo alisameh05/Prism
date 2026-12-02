@@ -31,7 +31,7 @@ Run from `ML/`:
 
 ## Recovery
 
-The command stages temporary extracted databases and intermediate files beside `--output-dir` and requires a fresh output path so previous runs are never overwritten. If preparation fails, temporary request data is discarded and a sanitized `failure_report.json` (with `stage` and `reason` only) is written when the target path permits. Fix the underlying cause and re-run with a new `--output-dir`.
+The command stages temporary extracted databases and intermediate files beside `--output-dir` and requires a fresh output path so previous runs are never overwritten. If preparation fails, temporary request data is discarded and a sanitized `failure_report.json` (`status`, `stage`, `reason`, `message`, `source_identity`) is written when the target path permits. Fix the underlying cause and re-run with a new `--output-dir`.
 
 ## Tests
 

@@ -63,7 +63,8 @@ class PrepareWorkflowTests(unittest.TestCase):
             )
         return code, out_buf.getvalue(), err_buf.getvalue()
 
-    def test_wamm_source_class_map_matches_pinned_categories(self) -> None:
+    def test_wamm_source_class_map_and_pinned_policy(self) -> None:
+        self.assertEqual(WAMM_SOURCE.schema_policy, "pinned_combined_data")
         label_map, source_to_class = build_label_map(WAMM_SOURCE.label_mapping)
         self.assertEqual(len(label_map.classes), 9)
         self.assertEqual(label_map.classes[0].class_id, "normal")
@@ -72,7 +73,7 @@ class PrepareWorkflowTests(unittest.TestCase):
         self.assertEqual(source_to_class["918 - SSRF"], "server_side_request_forgery")
         self.assertEqual(source_to_class["1336 - SSTI"], "server_side_template_injection")
 
-    def test_cli_prepare_combined_data_and_canary_isolation(self) -> None:
+    def test_cli_prepare_combined_data_canary_and_readme_deltas(self) -> None:
         canary = "PRISM_FIXTURE_TEXT_CANARY"
         fixture_mapping = {
             "000 - Normal": ("normal", "Normal"),
@@ -83,10 +84,8 @@ class PrepareWorkflowTests(unittest.TestCase):
             (f"GET /ok?x={canary} HTTP/1.1\r\nHost: local\r\n\r\n", "000 - Normal"),
             (f"GET /cmd?c=id;{canary} HTTP/1.1\r\nHost: local\r\n\r\n", "88 - OS Command Injection"),
             (f"POST /run HTTP/1.1\r\nHost: local\r\n\r\n{canary}", "248 - Command Injection"),
-            (f"   \t{canary}   ", None),
+            ("   \t   ", None),
         ]
-        # Make row 4 blank so it is rejected with blank_request while canary is in retained rows
-        rows[3] = ("   \t   ", None)
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -99,6 +98,12 @@ class PrepareWorkflowTests(unittest.TestCase):
                 revision="fixture-rev",
                 expected_git_blob=hashes.git_blob_sha1,
                 label_mapping=fixture_mapping,
+                schema_policy="pinned_combined_data",
+                publisher_reported_counts={
+                    "000 - Normal": 2,
+                    "88 - OS Command Injection": 1,
+                    "248 - Command Injection": 1,
+                },
             )
             out_dir = root / "out"
             code, stdout, stderr = self._run_cli(archive, out_dir, source)
@@ -110,15 +115,27 @@ class PrepareWorkflowTests(unittest.TestCase):
             receipt = json.loads((out_dir / "dataset_receipt.json").read_text(encoding="utf-8"))
             profile = json.loads((out_dir / "data_profile.json").read_text(encoding="utf-8"))
             report = json.loads((out_dir / "cleaning_report.json").read_text(encoding="utf-8"))
-            labels_raw = (out_dir / "labels.json").read_text(encoding="utf-8")
-            label_map = LabelMap.from_dict(json.loads(labels_raw))
+            label_map = LabelMap.from_dict(
+                json.loads((out_dir / "labels.json").read_text(encoding="utf-8"))
+            )
 
             self.assertEqual(receipt["observed_git_blob"], hashes.git_blob_sha1)
             self.assertEqual(receipt["archive_sha256"], hashes.sha256)
             self.assertEqual(receipt["source_schema"]["table_name"], "combined_data")
-            self.assertEqual(receipt["source_schema"]["logical_mapping"], {"col1": "Full_HTTP_Request", "col2": "Label"})
             self.assertEqual(
-                {"input_rows": report["input_rows"], "retained_rows": report["retained_rows"], "rejected_rows": report["rejected_rows"]},
+                receipt["source_schema"]["logical_mapping"],
+                {"col1": "Full_HTTP_Request", "col2": "Label"},
+            )
+            self.assertEqual(
+                receipt["readme_count_reconciliation"]["per_label"]["000 - Normal"]["delta"],
+                -1,
+            )
+            self.assertEqual(
+                {
+                    "input_rows": report["input_rows"],
+                    "retained_rows": report["retained_rows"],
+                    "rejected_rows": report["rejected_rows"],
+                },
                 {"input_rows": 4, "retained_rows": 3, "rejected_rows": 1},
             )
             self.assertEqual(report["rejection_reasons"], {"blank_request": 1})
@@ -208,12 +225,11 @@ class PrepareWorkflowTests(unittest.TestCase):
                 root / "valid.db.xz",
                 [("combined_data", "col1", "col2", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")])],
             )
-            bad_blob_source = SourceSpec(
-                revision="rev",
-                expected_git_blob="0" * 40,
-                label_mapping=fixture_mapping,
+            code, _, err = self._run_cli(
+                valid_arch,
+                root / "out_blob",
+                SourceSpec(revision="rev", expected_git_blob="0" * 40, label_mapping=fixture_mapping),
             )
-            code, _, err = self._run_cli(valid_arch, root / "out_blob", bad_blob_source)
             self.assertNotEqual(code, 0)
             self.assertIn("verify_archive", err)
             failure = json.loads((root / "out_blob" / "failure_report.json").read_text(encoding="utf-8"))
@@ -243,12 +259,12 @@ class PrepareWorkflowTests(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertIn("open_database", err)
 
-            # 4. Ambiguous schema (two candidate tables)
+            # 4. Ambiguous schema: two logical tables OR combined_data + logical table
             ambig_xz = _build_sqlite_xz(
                 root / "ambig.db.xz",
                 [
-                    ("t1", "Full_HTTP_Request", "Label", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")]),
-                    ("t2", "Full_HTTP_Request", "Label", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")]),
+                    ("combined_data", "col1", "col2", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")]),
+                    ("other", "Full_HTTP_Request", "Label", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")]),
                 ],
             )
             ambig_hash = compute_archive_hashes(ambig_xz)
@@ -258,9 +274,28 @@ class PrepareWorkflowTests(unittest.TestCase):
                 SourceSpec(revision="rev", expected_git_blob=ambig_hash.git_blob_sha1, label_mapping=fixture_mapping),
             )
             self.assertNotEqual(code, 0)
-            self.assertIn("inspect_schema", err)
+            self.assertIn("ambiguous_source_table", err)
 
-            # 5. Missing columns
+            # 5. Pinned policy rejects logical-only table
+            logical_only_xz = _build_sqlite_xz(
+                root / "logical_only.db.xz",
+                [("requests", "Full_HTTP_Request", "Label", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")])],
+            )
+            logical_hash = compute_archive_hashes(logical_only_xz)
+            code, _, err = self._run_cli(
+                logical_only_xz,
+                root / "out_pinned_reject",
+                SourceSpec(
+                    revision="rev",
+                    expected_git_blob=logical_hash.git_blob_sha1,
+                    label_mapping=fixture_mapping,
+                    schema_policy="pinned_combined_data",
+                ),
+            )
+            self.assertNotEqual(code, 0)
+            self.assertIn("missing_source_table", err)
+
+            # 6. Missing columns
             bad_cols_xz = _build_sqlite_xz(
                 root / "badcols.db.xz",
                 [("combined_data", "col1", "wrong_col", [("GET / HTTP/1.1\r\n\r\n", "000 - Normal")])],
@@ -274,7 +309,7 @@ class PrepareWorkflowTests(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertIn("inspect_schema", err)
 
-            # 6. Missing expected class (no SQLi rows)
+            # 7. Missing expected class (no SQLi rows)
             missing_cls_hash = compute_archive_hashes(valid_arch)
             code, _, err = self._run_cli(
                 valid_arch,
@@ -284,23 +319,22 @@ class PrepareWorkflowTests(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertIn("reconcile_labels", err)
 
-            # 7. Unverified label (with canary request text omitted from diagnostics)
-            unverified_xz = _build_sqlite_xz(
-                root / "unverified.db.xz",
-                [("combined_data", "col1", "col2", [("GET /PRISM_CANARY HTTP/1.1\r\n\r\n", "999 - Unknown")])],
+            # 8. Non-text BLOB label counts as unverified_label (not missing_label)
+            blob_lbl_xz = _build_sqlite_xz(
+                root / "bloblbl.db.xz",
+                [("combined_data", "col1", "col2", [("GET /PRISM_CANARY HTTP/1.1\r\n\r\n", b"\x00bad")])],
             )
-            unverified_hash = compute_archive_hashes(unverified_xz)
+            blob_lbl_hash = compute_archive_hashes(blob_lbl_xz)
             code, _, err = self._run_cli(
-                unverified_xz,
-                root / "out_unverified",
-                SourceSpec(revision="rev", expected_git_blob=unverified_hash.git_blob_sha1, label_mapping=fixture_mapping),
+                blob_lbl_xz,
+                root / "out_blob_lbl",
+                SourceSpec(revision="rev", expected_git_blob=blob_lbl_hash.git_blob_sha1, label_mapping=fixture_mapping),
             )
             self.assertNotEqual(code, 0)
             self.assertIn("unverified_labels_observed", err)
             self.assertNotIn("PRISM_CANARY", err)
-            self.assertNotIn("999 - Unknown", err)
 
-            # 8. Existing output directory is preserved untouched
+            # 9. Existing output directory is preserved untouched
             existing_out = root / "existing_out"
             existing_out.mkdir()
             sentinel = existing_out / "keep.txt"
