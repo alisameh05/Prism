@@ -23,6 +23,7 @@ from backend.main import create_app
 from backend.services.development_mock import MOCK_LABEL_MAP, predict_mock
 from backend.services.inference import PredictionFailedError
 from backend.storage import ManagedConnection, StorageError
+from backend.tests.bulk_contract import assert_b5_example, assert_b5_schema
 from backend.tests.test_bundle_and_readiness import build_valid_bundle, default_ann_arrays, write_valid_sample_pack
 from core.contracts import ClassDefinition
 
@@ -63,10 +64,13 @@ class BulkRunApiTests(unittest.TestCase):
         response = client.get(f"{START}/{run_id}", params=params)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
-        return response.json()
+        snapshot = response.json()
+        assert_b5_schema(self, "BulkRunSnapshot", snapshot)
+        return snapshot
 
     def assert_error(self, response, status, code):
         self.assertEqual(response.status_code, status, response.text)
+        assert_b5_schema(self, "BulkApiError", response.json())
         self.assertEqual(response.json()["error"]["code"], code)
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertNotIn("PRIVATE_VALUE", response.text)
@@ -104,13 +108,16 @@ class BulkRunApiTests(unittest.TestCase):
         response = client.get(f"{OPERATIONS}/{body['operation_key']}")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
-        self.assertEqual(response.json(), {
+        operation = response.json()
+        assert_b5_schema(self, "OperationRecovery", operation)
+        self.assertEqual(operation, {
             "operation_key": body["operation_key"],
             "kind": "bulk_start",
             "state": "committed",
             "retry_eligible": False,
             "result": snapshot,
         })
+        return operation
 
     def test_lost_start_reply_recovers_and_polls_the_same_first_page(self):
         app = create_app(self.settings)
@@ -239,6 +246,7 @@ class BulkRunApiTests(unittest.TestCase):
             try:
                 self.assertTrue(last_started.wait(3), "processing stopped before the last usable row")
                 active = self.read(client, run_id, page=2, page_size=3)
+                assert_b5_example(self, "running-page", "BulkRunSnapshot", active)
                 self.assertEqual(active["state"], "running")
                 self.assertEqual(active["counts"], {
                     "data_records": 5, "rejected_at_validation": 1, "submitted_for_inference": 4,
@@ -260,6 +268,7 @@ class BulkRunApiTests(unittest.TestCase):
                 release.set()
 
             result = self.completed(client, run_id)
+            assert_b5_example(self, "mixed-completed", "BulkRunSnapshot", result)
             page_one = self.read(client, run_id, page=1, page_size=3)
             page_two = self.read(client, run_id, page=2, page_size=3)
             for snapshot in (page_one, page_two, self.read(client, run_id, page=3, page_size=3)):
@@ -386,9 +395,12 @@ class BulkRunApiTests(unittest.TestCase):
     def test_unlabeled_run_keeps_observed_predictions_and_reports_zero_coverage(self):
         with self.client() as client:
             body = self.body(self.stage(client, b"request\nfirst\nsecond\n")["staging_id"])
+            assert_b5_example(self, "start-request", "BulkStartRequest", body)
             response = client.post(START, json=body)
             self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(response.headers["cache-control"], "no-store")
             initial = response.json()
+            assert_b5_example(self, "start-created", "BulkRunSnapshot", initial)
             unavailable = {
                 "eligible_for_evaluation": 0, "coverage_denominator": 0, "accuracy": None, "macro_f1": None,
                 "included_class_ids": [], "reference_support": [], "complete": False,
@@ -398,6 +410,64 @@ class BulkRunApiTests(unittest.TestCase):
             result = self.completed(client, initial["run_id"])
             self.assertEqual(result["observed"]["verdict_denominator"], 2)
             self.assertEqual(result["evaluation"], {**unavailable, "coverage_denominator": 2, "complete": True})
+            replay = client.post(START, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.headers["cache-control"], "no-store")
+            self.assertEqual(replay.json(), result)
+            assert_b5_example(self, "committed-replay", "BulkRunSnapshot", replay.json())
+
+    def test_bulk_inference_leaves_status_and_simulation_control_responsive(self):
+        manifest = build_valid_bundle(self.settings.bundle_dir)
+        write_valid_sample_pack(self.settings.samples_dir, manifest)
+        entered, release = Event(), Event()
+
+        def hold_first_bulk_row(request_text):
+            if request_text == "first":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("Bulk inference was not released")
+            return predict_mock(request_text)
+
+        with (
+            self.client() as client,
+            patch("backend.services.inference.predict_mock", side_effect=hold_first_bulk_row) as infer,
+            ThreadPoolExecutor(max_workers=4) as requests,
+        ):
+            simulation = client.post("/api/v1/runs/simulation", json={
+                "operation_key": "simulation-control-key", "model_id": "logistic_regression",
+                "expected_model_version": "lr-fixture-1", "expected_source": "trained",
+                "requests_per_second": 0.5,
+            })
+            self.assertEqual(simulation.status_code, 201, simulation.text)
+            simulation_id = simulation.json()["run_id"]
+            first = self.body(self.stage(client)["staging_id"])
+            queued = self.body(self.stage(client, b"request\nsecond\n")["staging_id"], operation_key="queued-key")
+            try:
+                first_start = client.post(START, json=first)
+                self.assertEqual(first_start.status_code, 201, first_start.text)
+                first_id = first_start.json()["run_id"]
+                self.assertTrue(entered.wait(5), "Bulk inference did not start")
+                calls = (
+                    requests.submit(self.read, client, first_id),
+                    requests.submit(client.get, "/api/v1/readiness"),
+                    requests.submit(client.patch, f"/api/v1/runs/simulation/{simulation_id}", json={"action": "pause"}),
+                    requests.submit(client.post, START, json=queued),
+                )
+                status, readiness, pause, queued_start = (call.result(timeout=3) for call in calls)
+                self.assertEqual(status["state"], "running")
+                self.assertEqual(status["counts"]["predicted"], 0)
+                self.assertEqual(queued_start.status_code, 201, queued_start.text)
+                queued_id = queued_start.json()["run_id"]
+                self.assertEqual(self.read(client, queued_id)["state"], "starting")
+                for response in (readiness, pause):
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertIn(pause.json()["state"], {"pausing", "paused"})
+                infer.assert_called_once_with("first")
+            finally:
+                release.set()
+            self.assertEqual(self.completed(client, first_id)["counts"]["saved"], 1)
+            self.assertEqual(self.completed(client, queued_id)["counts"]["saved"], 1)
 
     def test_staged_rows_settle_in_order_with_exact_saved_evidence(self):
         started = Event()
@@ -464,8 +534,8 @@ class BulkRunApiTests(unittest.TestCase):
                 (malicious["request_id"], "first", "normal", "bulk", run_id),
                 (same_normal["request_id"], "second", "malicious", "bulk", run_id),
             ])
-            self.assertEqual(db.execute("SELECT alert_id, request_id, mode, run_id FROM alerts").fetchall(), [
-                (malicious["alert_id"], malicious["request_id"], "bulk", run_id),
+            self.assertEqual(db.execute("SELECT alert_id, request_id, mode, run_id, category FROM alerts").fetchall(), [
+                (malicious["alert_id"], malicious["request_id"], "bulk", run_id, malicious["prediction"]["class_id"]),
             ])
 
     def test_concurrent_identical_starts_dispatch_one_batch_and_replay_after_cleanup(self):
@@ -825,7 +895,8 @@ class BulkRunApiTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT staging_id FROM bulk_staging").fetchall(), [])
                 self.assertEqual(db.execute("SELECT alert_id, request_id FROM alerts").fetchall(),
                                  [(first["alert_id"], first["request_id"])])
-            self.assert_recovered(client, body, interrupted)
+            operation = self.assert_recovered(client, body, interrupted)
+            assert_b5_example(self, "interrupted-recovery", "BulkOperationRecovery", operation)
             replay = client.post(START, json=body)
             self.assertEqual(replay.status_code, 200, replay.text)
             self.assertEqual(replay.json(), interrupted)
@@ -853,6 +924,8 @@ class BulkRunApiTests(unittest.TestCase):
                 db.execute("UPDATE operation_keys SET state = 'uncertain' WHERE operation_key = ?", (body["operation_key"],))
             operation = client.get(f"{OPERATIONS}/{body['operation_key']}")
             self.assertEqual(operation.status_code, 200, operation.text)
+            self.assertEqual(operation.headers["cache-control"], "no-store")
+            assert_b5_example(self, "unresolved-recovery", "BulkOperationRecovery", operation.json())
             self.assertEqual(operation.json(), {
                 "operation_key": body["operation_key"], "kind": "bulk_start", "state": "uncertain",
                 "retry_eligible": False, "result": None,
@@ -875,7 +948,11 @@ class BulkRunApiTests(unittest.TestCase):
 
             with closing(sqlite3.connect(self.settings.db_path)) as db, db:
                 db.execute("DROP TABLE run_items")
-            self.assert_error(client.get(f"{START}/{completed['run_id']}"), 500, "STORAGE_FAILED")
+            with self.assertLogs("prism", level="ERROR") as logs:
+                read_error = client.get(f"{START}/{completed['run_id']}")
+            self.assert_error(read_error, 500, "STORAGE_FAILED")
+            assert_b5_example(self, "storage-error", "BulkApiError", read_error.json())
+            self.assertEqual(logs.output, ["ERROR:prism.api:Application storage operation failed"])
             self.assert_error(client.get(operation_url), 500, "STORAGE_FAILED")
             self.assert_error(client.post(START, json=body), 500, "STORAGE_FAILED")
 
@@ -973,6 +1050,12 @@ class BulkRunApiTests(unittest.TestCase):
             self.assert_error(client.post(START, json={**body, "expected_model_version": "PRIVATE_VALUE"}), 409, "MODEL_REVISION_MISMATCH")
             self.assert_error(client.post(START, json={**body, "expected_source": "trained"}), 409, "MODEL_REVISION_MISMATCH")
             self.assert_error(client.get(f"{START}/missing"), 404, "RECORD_NOT_FOUND")
+            self.assert_error(client.get(f"{START}/missing?page=0"), 422, "INVALID_INPUT")
+            self.assert_error(client.get(f"{START}/missing?page=0", headers={"Host": "bad.test"}), 400, "INVALID_HOST")
+            self.assert_error(client.get(f"{OPERATIONS}/short"), 422, "INVALID_INPUT")
+            self.assert_error(client.get(f"{OPERATIONS}/short", headers={"Host": "bad.test"}), 400, "INVALID_HOST")
+            self.assert_error(client.get(f"{OPERATIONS}/unknown-key", headers={"Origin": "https://bad.test"}),
+                              404, "RECORD_NOT_FOUND")
             with closing(sqlite3.connect(self.settings.db_path)) as db, db:
                 db.execute("INSERT INTO bulk_staging SELECT 'expired', input_identity, staged_data, created_at, "
                            "'2000-01-01T00:00:00Z' FROM bulk_staging WHERE staging_id = ?", (stage,))

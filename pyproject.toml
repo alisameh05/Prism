@@ -20,6 +20,7 @@ notebooks = [
 ]
 test = [
     "httpx==0.28.1",
+    "jsonschema==4.26.0",
 ]
 
 [tool.setuptools.packages.find]
