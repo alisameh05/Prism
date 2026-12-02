@@ -992,6 +992,7 @@ def control_simulation(
     run_id: str,
     action: str,
     *,
+    rate: float | None = None,
     updated_at: str,
 ) -> dict[str, object] | None:
     """Commit a control after checking state and in-flight work under the claim lock."""
@@ -1004,6 +1005,16 @@ def control_simulation(
             if row is None:
                 return None
             state = row[0]
+            if action == "set_speed":
+                if state not in {"running", "paused"}:
+                    raise OperationConflict("INVALID_RUN_TRANSITION")
+                if rate is None:
+                    raise ValueError("A simulation speed control requires a rate.")
+                connection.execute(
+                    "UPDATE runs SET effective_rate = ?, updated_at = ? WHERE run_id = ? AND mode = 'simulation'",
+                    (rate, updated_at, run_id),
+                )
+                return _simulation_snapshot(connection, run_id)
             pending = connection.execute(
                 "SELECT 1 FROM run_items WHERE run_id = ? AND save_state = 'pending' LIMIT 1",
                 (run_id,),
