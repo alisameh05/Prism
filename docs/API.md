@@ -147,6 +147,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Saved alerts response | `#/$defs/SavedAlertsPage` |
 | Saved request detail | `#/$defs/SavedRequestDetail` |
 | Saved alert detail | `#/$defs/SavedAlertDetail` |
+| Threat summary response | `#/$defs/ThreatSummary` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -780,6 +781,107 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "if": { "properties": { "request_availability": { "const": "available" } } },
       "then": { "properties": { "request": { "type": "object" } } },
       "else": { "properties": { "request": { "type": "null" } } }
+    },
+    "ThreatSummary": {
+      "type": "object",
+      "required": [
+        "scope", "as_of_commit_seq", "read_at", "has_saved_traffic", "alert_filter", "total_alerts",
+        "distinct_categories", "unknown_endpoint_count", "unknown_endpoint_filter", "timeline", "categories", "known_endpoints"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "provider", "run_id", "category", "endpoint", "include_unknown_endpoint"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "provider": { "enum": ["trained", "mock", "all"] },
+            "run_id": { "type": ["string", "null"] },
+            "category": { "type": ["string", "null"] },
+            "endpoint": { "type": ["string", "null"] },
+            "include_unknown_endpoint": { "type": ["boolean", "null"] }
+          }
+        },
+        "as_of_commit_seq": { "type": "integer", "minimum": 0 },
+        "read_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "has_saved_traffic": { "type": "boolean" },
+        "alert_filter": { "$ref": "#/$defs/AlertDrillDown" },
+        "total_alerts": { "type": "integer", "minimum": 0 },
+        "distinct_categories": { "type": "integer", "minimum": 0 },
+        "unknown_endpoint_count": { "type": "integer", "minimum": 0 },
+        "unknown_endpoint_filter": { "anyOf": [{ "$ref": "#/$defs/AlertDrillDown" }, { "type": "null" }] },
+        "timeline": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "interval_minutes", "zone", "bins"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "interval_minutes": { "type": ["integer", "null"], "minimum": 1 },
+            "zone": { "const": "UTC" },
+            "bins": {
+              "type": "array",
+              "maxItems": 120,
+              "items": {
+                "type": "object",
+                "required": ["from_ts", "to_ts", "count", "alert_filter"],
+                "additionalProperties": false,
+                "properties": {
+                  "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+                  "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+                  "count": { "type": "integer", "minimum": 0 },
+                  "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+                }
+              }
+            }
+          }
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["category", "category_label", "count", "alert_filter"],
+            "additionalProperties": false,
+            "properties": {
+              "category": { "type": "string" },
+              "category_label": { "type": ["string", "null"] },
+              "count": { "type": "integer", "minimum": 1 },
+              "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+            }
+          }
+        },
+        "known_endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["endpoint", "endpoint_filter", "count", "alert_filter"],
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": { "type": "string" },
+              "endpoint_filter": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+              "count": { "type": "integer", "minimum": 1 },
+              "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+            }
+          }
+        }
+      }
+    },
+    "AlertDrillDown": {
+      "type": "object",
+      "required": ["provider", "as_of_commit_seq"],
+      "additionalProperties": false,
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "provider": { "enum": ["trained", "mock", "all"] },
+        "run_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+        "as_of_commit_seq": { "type": "integer", "minimum": 0 },
+        "category": { "type": "string", "minLength": 1 },
+        "endpoint": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+        "include_unknown_endpoint": { "enum": ["true", "false"] }
+      }
     },
     "SavedAlertScopeBound": {
       "description": "A normalized UTC query bound with exactly three fractional digits, or null.",
@@ -1651,9 +1753,23 @@ An available request text or related request summary has availability `available
 
 - **Readiness** (`GET /api/v1/readiness`) uses the [component readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
 - **Overview** derives total, normal and malicious prediction counts, malicious share, mean inference time and its contributing count, traffic time bins, attack-category counts and recent alerts from confirmed records. The share denominator is all saved successfully classified predictions in scope. A zero denominator displays N/A. Use the same scope for drill-downs. The independently loaded benchmark snapshot shows matching held-out accuracy and macro F1 for the selected revision and identifies the split.
-- **Threat Analysis** uses the same saved alert population for total alerts, distinct detected categories, time bins, ranked categories, ranked known endpoints, unknown endpoint count and paginated alerts. Bin selection applies the corresponding time scope. Include interval and zone context so drill-downs reproduce the counts. Preserve applicable time, provider and run scope across reads and their drill-downs.
+- **Threat Analysis** uses the [threat summary](#read-threat-summary) and [saved alerts](#list-saved-alerts) from the same saved alert population. Bin selection applies the corresponding time scope. Include the interval and zone context so drill-downs reproduce the counts.
 
-Logical example of Overview counters for a scope with one saved normal prediction
+#### Read threat summary
+
+`GET /api/v1/threats/summary` accepts the [saved alert filters](#list-saved-alerts) and rejects paging parameters. Its response follows `#/$defs/ThreatSummary`. `scope` contains the normalized time and alert filters and the effective `provider`. An omitted filter is represented as null. All aggregates, `has_saved_traffic` and `as_of_commit_seq` come from one SQLite snapshot. `read_at` marks the read in UTC. `has_saved_traffic` checks for any saved prediction at the cutoff in the effective provider and run population, regardless of time, category and endpoint filters.
+
+`total_alerts` includes alerts with unknown endpoints. `distinct_categories` counts captured category IDs. The `categories` and `known_endpoints` arrays rank by descending count, with category ID or exact endpoint text in ascending order for ties. A category takes the first non-null captured label by linked request commit sequence, or null if none is available. Each `endpoint_filter` is the alert ID with the lowest linked request commit sequence in its scoped endpoint bucket. `unknown_endpoint_count` counts null endpoints, which also contribute to timelines and category counts.
+
+Pass the top-level `alert_filter` directly as query parameters to `GET /api/v1/alerts` for the total. Each bin, category and known endpoint provides its narrowed `alert_filter`. The `unknown_endpoint_filter` uses `endpoint=unknown` when the count is positive and is null when the count is zero. All drill-downs retain the effective provider, run, cutoff and other applicable filters. Known endpoint drill-downs use their representative ID and `include_unknown_endpoint=false`, including when the base scope includes unknown endpoints.
+
+Threat Analysis and Overview use UTC half-open bins aligned to the Unix epoch and clipped to the effective bounds. `timeline` returns `zone`, `from_ts`, `to_ts`, `interval_minutes` and `bins`. Choose the first interval that yields at most 120 aligned bins from 1, 5, 15, 60, 360, 1,440 and 10,080 minutes. Then use the smallest fitting whole-week multiple if needed. Bounded ranges include zero-count bins. Open lower bounds start at the oldest matching row rounded down to query precision. Open upper bounds end at the first query millisecond strictly after the newest matching row. At the end of year 9999, the last bin's upper bound stays open because the next millisecond is outside the timestamp range. An open range with no matching rows has no bins and a null interval. Each bin's query uses its exact clipped bounds.
+
+Errors follow the saved alert list contract for invalid filters, unresolved records and unreadable storage. Responses carry `Cache-Control: no-store`.
+
+#### Overview counters
+
+This logical example shows a scope with one saved normal prediction.
 
 ```json
 {
@@ -1744,7 +1860,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D3 | Bulk interruption recovery and labeled-subset evaluation. | B5 backend closed. See [validation and class-map compatibility](#validate-and-stage-csv), [stage ownership and run status](#start-and-read-a-staged-bulk-run), [restart recovery](#recover-a-bulk-start), and [item outcomes, observations and labeled-subset evaluation](#bulk-run-results). |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | [Request History](#search-request-history), [Live Stream](#read-live-stream), [saved alerts](#list-saved-alerts), and [saved request and alert details](#read-saved-request-and-alert-details) publish their routes and wire fields. |
 | D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. [Request History](#search-request-history) and [saved alerts](#list-saved-alerts) publish pinned paging. [Live Stream](#read-live-stream) publishes commit-ordered catch-up. Verify the contracts during integration. |
-| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
+| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 publishes the [Threat Analysis aggregate and UTC bin rule](#read-threat-summary). Overview remains open. |
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |

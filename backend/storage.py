@@ -727,7 +727,7 @@ def insert_prediction_records(
     provider: str,
     classification: str,
     class_id: str,
-    class_label: str,
+    class_label: str | None,
     confidence: float,
     inference_time_ms: float,
     request_text: str,
