@@ -6,11 +6,17 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from uuid import uuid4
 
 
 SCHEMA_VERSION = 4
+TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
+_NONTERMINAL_RUN = f"state NOT IN ({', '.join('?' for _ in TERMINAL_RUN_STATES)})"
+_UNSETTLED_RUN_ITEMS = (
+    "(EXISTS (SELECT 1 FROM run_items AS item WHERE item.run_id = runs.run_id AND item.save_state = 'pending') "
+    "OR (runs.mode = 'simulation' AND runs.submitted_count > runs.saved_count + runs.failed_count))"
+)
 
 
 class StorageError(RuntimeError):
@@ -764,12 +770,11 @@ def initialize_database(path: Path) -> None:
                 + f"\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
             )
             updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                "UPDATE runs SET state = 'interrupted', updated_at = ?, progress_incomplete = CASE "
-                "WHEN EXISTS (SELECT 1 FROM run_items AS item WHERE item.run_id = runs.run_id "
-                "AND item.save_state = 'pending') THEN 1 ELSE progress_incomplete END "
-                "WHERE state NOT IN ('stopped', 'completed', 'interrupted', 'failed')",
-                (updated_at,),
+                "UPDATE runs SET state = 'interrupted', updated_at = ?, finished_at = ?, "
+                f"progress_incomplete = progress_incomplete OR {_UNSETTLED_RUN_ITEMS} WHERE {_NONTERMINAL_RUN}",
+                (updated_at, updated_at, *TERMINAL_RUN_STATES),
             )
             connection.execute(
                 "UPDATE operation_keys SET state = 'interrupted', updated_at = ? "
@@ -780,16 +785,16 @@ def initialize_database(path: Path) -> None:
         raise StorageError("Database initialization failed.") from exc
 
 
-_TERMINAL_RUN_STATES = ("stopped", "completed", "interrupted", "failed")
-
-
-def _simulation_snapshot(connection: sqlite3.Connection, run_id: str) -> dict[str, object] | None:
+def _simulation_snapshot(
+    connection: sqlite3.Connection, run_id: str, *, show_pending: bool = False
+) -> dict[str, object] | None:
     row = connection.execute(
         "SELECT run_id, mode, model_id, model_revision, provider, bundle_id, input_source, "
         "dataset_revision, split_designation, split_id, state, effective_rate, sample_count, "
         "saved_count, failed_count, inference_failed_count, storage_failed_count, "
-        "progress_incomplete, failure_reason FROM runs WHERE run_id = ? AND mode = 'simulation'",
-        (run_id,),
+        f"progress_incomplete OR (? AND {_UNSETTLED_RUN_ITEMS}), failure_reason "
+        "FROM runs WHERE run_id = ? AND mode = 'simulation'",
+        (show_pending, run_id),
     ).fetchone()
     if row is None:
         return None
@@ -820,10 +825,9 @@ def _simulation_snapshot(connection: sqlite3.Connection, run_id: str) -> dict[st
 
 
 def _check_active_simulation(connection: sqlite3.Connection) -> None:
-    placeholders = ",".join("?" for _ in _TERMINAL_RUN_STATES)
     row = connection.execute(
-        f"SELECT run_id FROM runs WHERE mode = 'simulation' AND state NOT IN ({placeholders}) LIMIT 1",
-        _TERMINAL_RUN_STATES,
+        f"SELECT run_id FROM runs WHERE mode = 'simulation' AND {_NONTERMINAL_RUN} LIMIT 1",
+        TERMINAL_RUN_STATES,
     ).fetchone()
     if row is not None:
         raise OperationConflict("RUN_ALREADY_ACTIVE")
@@ -867,7 +871,7 @@ def resolve_simulation_start(
     """Resolve an existing start key before readiness and active-run checks."""
     try:
         with connect_database(path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("BEGIN")
             replay = _resolve_simulation_key(
                 connection, operation_key=operation_key, input_identity=input_identity,
                 model_id=model_id, model_revision=model_revision, provider=provider,
@@ -882,11 +886,11 @@ def resolve_simulation_start(
         raise StorageError("Simulation admission lookup failed.") from exc
 
 
-def get_simulation_snapshot(path: Path, run_id: str) -> dict[str, object] | None:
+def get_simulation_snapshot(path: Path, run_id: str, *, show_pending: bool = False) -> dict[str, object] | None:
     """Read the durable public snapshot of a simulation run."""
     try:
         with connect_database(path) as connection:
-            return _simulation_snapshot(connection, run_id)
+            return _simulation_snapshot(connection, run_id, show_pending=show_pending)
     except (sqlite3.Error, ValueError, TypeError) as exc:
         raise StorageError("Simulation status lookup failed.") from exc
 
@@ -946,30 +950,33 @@ def admit_simulation(
         raise StorageError("Simulation admission could not be committed.") from exc
 
 
-def set_simulation_state(
+def finish_simulation(
     path: Path,
     run_id: str,
-    state: str,
+    state: Literal["failed", "interrupted"],
     *,
     updated_at: str,
     failure_reason: dict[str, str] | None = None,
-    progress_incomplete: bool | None = None,
-) -> dict[str, object] | None:
-    """Persist a lifecycle transition and return its resulting snapshot."""
+) -> dict[str, object]:
+    """Finish a nonterminal run and verify any lost acknowledgement against durable status."""
     try:
         with connect_database(path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            finished_at = updated_at if state in _TERMINAL_RUN_STATES else None
             connection.execute(
-                "UPDATE runs SET state = ?, updated_at = ?, finished_at = COALESCE(?, finished_at), "
-                "failure_reason = ?, progress_incomplete = COALESCE(?, progress_incomplete) "
-                "WHERE run_id = ? AND mode = 'simulation'",
-                (state, updated_at, finished_at,
-                 json.dumps(failure_reason, separators=(",", ":")) if failure_reason else None,
-                 int(progress_incomplete) if progress_incomplete is not None else None, run_id),
+                "UPDATE runs SET state = ?, updated_at = ?, finished_at = ?, failure_reason = ?, "
+                f"progress_incomplete = progress_incomplete OR {_UNSETTLED_RUN_ITEMS} "
+                f"WHERE run_id = ? AND mode = 'simulation' AND {_NONTERMINAL_RUN}",
+                (state, updated_at, updated_at, json.dumps(failure_reason) if failure_reason else None,
+                 run_id, *TERMINAL_RUN_STATES),
             )
-            return _simulation_snapshot(connection, run_id)
-    except sqlite3.Error as exc:
+            snapshot = _simulation_snapshot(connection, run_id)
+            if snapshot is not None and snapshot["state"] in TERMINAL_RUN_STATES:
+                return snapshot
+            raise StorageError("Simulation terminal state could not be confirmed.")
+    except (sqlite3.Error, StorageError) as exc:
+        snapshot = get_simulation_snapshot(path, run_id)
+        if snapshot is not None and snapshot["state"] in TERMINAL_RUN_STATES:
+            return snapshot
         raise StorageError("Simulation state could not be saved.") from exc
 
 
@@ -1103,16 +1110,18 @@ def claim_simulation_item(
             ).fetchone()
             if row is None or row[0] != "running":
                 return False
-            connection.execute(
+            claimed = connection.execute(
                 "INSERT INTO run_items (run_item_id, run_id, record_number, validation_state, "
                 "inference_state, save_state, reference_label, reference_class_id) "
                 "VALUES (?, ?, ?, 'valid', 'pending', 'pending', ?, ?)",
                 (item_id, run_id, record_number, reference_label, reference_label),
             )
-            connection.execute(
+            counted = connection.execute(
                 "UPDATE runs SET submitted_count = submitted_count + 1, updated_at = ? WHERE run_id = ?",
                 (updated_at, run_id),
             )
+            if claimed.rowcount != 1 or counted.rowcount != 1:
+                raise StorageError("Simulation item claim could not be verified.")
             return True
     except sqlite3.Error as exc:
         raise StorageError("Simulation item could not be claimed.") from exc
@@ -1255,6 +1264,6 @@ def fail_simulation_item(
             )
             if updated_run.rowcount != 1:
                 raise StorageError("Simulation outcome counters could not be recorded.")
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, StorageError) as exc:
         if get_simulation_item_outcome(path, run_id, sample_id) != outcome:
             raise StorageError("Simulation outcome could not be recorded.") from exc

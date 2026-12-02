@@ -20,7 +20,6 @@ from backend.services.simulation import SimulationCoordinator
 from backend.storage import (
     OperationConflict,
     StorageError,
-    get_simulation_snapshot,
     resolve_simulation_start,
 )
 from core.contracts import MODEL_IDS
@@ -138,7 +137,7 @@ async def start_simulation(body: SimulationStartRequest, request: Request) -> JS
     except StorageError:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     if replay is not None:
-        return JSONResponse(status_code=200, content=replay)
+        return await _replay_response(coordinator, replay)
 
     if body.model_id not in MODEL_IDS:
         return api_error(422, "UNKNOWN_MODEL", "The selected model is not supported.")
@@ -174,14 +173,21 @@ async def start_simulation(body: SimulationStartRequest, request: Request) -> JS
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     if admitted:
         return JSONResponse(status_code=201, content=snapshot)
+    return await _replay_response(coordinator, snapshot)
+
+
+async def _replay_response(coordinator: SimulationCoordinator, replay: dict[str, object]) -> JSONResponse:
+    snapshot = await coordinator.read_snapshot(str(replay["run_id"]), replay=replay)
+    if snapshot is None:
+        raise StorageError("Committed simulation could not be loaded.")
     return JSONResponse(status_code=200, content=snapshot)
 
 
 @router.get("/{run_id}")
 async def read_simulation(run_id: str, request: Request) -> JSONResponse:
-    registry: ModelRegistry = request.app.state.registry
+    coordinator: SimulationCoordinator = request.app.state.simulation_coordinator
     try:
-        snapshot = await run_in_threadpool(get_simulation_snapshot, registry.db_path, run_id)
+        snapshot = await coordinator.read_snapshot(run_id)
     except StorageError:
         return api_error(500, "STORAGE_FAILED", "The request could not be saved or loaded.")
     if snapshot is None:

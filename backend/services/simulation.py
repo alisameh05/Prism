@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import time
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any, Awaitable, Callable, Literal, TypeVar
 
 from starlette.concurrency import run_in_threadpool
 
@@ -19,17 +19,18 @@ from backend.storage import (
     OperationConflict,
     PredictionSaveError,
     StorageError,
+    TERMINAL_RUN_STATES,
     admit_simulation,
     claim_simulation_item,
     complete_simulation_if_running,
     control_simulation,
     fail_simulation_item,
+    finish_simulation,
     get_simulation_snapshot,
     mark_simulation_running,
     resolve_simulation_start,
     save_simulation_prediction,
     settle_simulation_control,
-    set_simulation_state,
 )
 from core.request_parser import parse_http_request
 
@@ -61,6 +62,7 @@ class SimulationCoordinator:
         self._control_lock = asyncio.Lock()
         self._pending_mutations: set[asyncio.Future[Any]] = set()
         self._shutdown = asyncio.Event()
+        self._suspended_run_id: str | None = None
 
     async def admit_and_start(
         self,
@@ -137,7 +139,14 @@ class SimulationCoordinator:
                 raise StorageError("Simulation admission could not be confirmed.")
             snapshot, admitted = recovered, True
         if admitted and snapshot["state"] == "starting":
-            self.start(snapshot["run_id"], model, pack, rate)  # type: ignore[arg-type]
+            run_id = str(snapshot["run_id"])
+            try:
+                self.start(run_id, model, pack, rate)
+            except Exception:
+                logger.error("Simulation worker could not start")
+                failed = await self._finish_run(run_id, "failed")
+                if failed is not None:
+                    snapshot = failed
         return snapshot, admitted
 
     def start(self, run_id: str, model: ModelEntry, pack: ValidatedSamplePack, rate: float) -> None:
@@ -153,6 +162,13 @@ class SimulationCoordinator:
 
     async def _apply_control(self, run_id: str, action: str, rate: float | None) -> dict[str, object] | None:
         async with self._control_lock:
+            if run_id == self._suspended_run_id:
+                snapshot = await self.read_snapshot(run_id)
+                if snapshot is None:
+                    return None
+                if snapshot["state"] in TERMINAL_RUN_STATES:
+                    raise OperationConflict("INVALID_RUN_TRANSITION")
+                raise StorageError("Simulation settlement could not be confirmed.")
             snapshot = await run_in_threadpool(
                 control_simulation, self.registry.db_path, run_id, action, rate=rate, updated_at=_timestamp()
             )
@@ -175,13 +191,24 @@ class SimulationCoordinator:
         if schedule is not None:
             schedule.changed.set()
 
+    async def read_snapshot(
+        self, run_id: str, *, replay: dict[str, object] | None = None
+    ) -> dict[str, object] | None:
+        """Expose pending work if a suspended worker could not persist a terminal state."""
+        suspended = run_id == self._suspended_run_id
+        if replay is not None and not suspended:
+            return replay
+        return await run_in_threadpool(
+            get_simulation_snapshot, self.registry.db_path, run_id, show_pending=suspended
+        )
+
     async def shutdown(self) -> None:
         """Stop further claims and let any in-flight sample settle before lifespan exits."""
-        if self._pending_mutations:
-            await asyncio.gather(*self._pending_mutations, return_exceptions=True)
         self._shutdown.set()
         for schedule in self._schedules.values():
             schedule.changed.set()
+        if self._pending_mutations:
+            await asyncio.gather(*self._pending_mutations, return_exceptions=True)
         if self._tasks:
             await asyncio.gather(*self._tasks.values(), return_exceptions=True)
 
@@ -199,16 +226,17 @@ class SimulationCoordinator:
         db_path = self.registry.db_path
         index = 1
         try:
-            await run_in_threadpool(mark_simulation_running, db_path, run_id, updated_at=_timestamp())
-            while True:
-                if self._shutdown.is_set():
-                    break
+            if not self._shutdown.is_set():
+                await run_in_threadpool(mark_simulation_running, db_path, run_id, updated_at=_timestamp())
+            while not self._shutdown.is_set():
                 # Clear before checking durable state. A control committed after
                 # this check will set the event; one committed before it is seen
                 # in the snapshot, so a resume cannot be lost between the two.
                 schedule.changed.clear()
                 snapshot = await run_in_threadpool(get_simulation_snapshot, db_path, run_id)
-                if snapshot is None or snapshot["state"] in {"stopped", "completed", "failed", "interrupted"}:
+                if snapshot is None or snapshot["state"] in TERMINAL_RUN_STATES:
+                    break
+                if self._shutdown.is_set():
                     break
                 if snapshot["state"] == "paused":
                     await schedule.changed.wait()
@@ -305,21 +333,32 @@ class SimulationCoordinator:
                     )
                 await run_in_threadpool(settle_simulation_control, db_path, run_id, updated_at=_timestamp())
                 index += 1
-            if self._shutdown.is_set():
-                await run_in_threadpool(set_simulation_state, db_path, run_id, "interrupted", updated_at=_timestamp())
         except Exception:
             logger.error("Simulation worker stopped after an internal failure")
-            try:
-                await run_in_threadpool(
-                    set_simulation_state,
-                    db_path,
-                    run_id,
-                    "failed",
-                    updated_at=_timestamp(),
-                    failure_reason={"code": "SIMULATION_FAILED", "message": "Simulation could not be completed."},
-                    progress_incomplete=True,
-                )
-            except StorageError:
-                logger.error("Simulation failure state could not be confirmed")
+            await self._finish_run(run_id, "failed")
+        else:
+            if self._shutdown.is_set():
+                await self._finish_run(run_id, "interrupted")
         finally:
             self._schedules.pop(run_id, None)
+
+    async def _finish_run(
+        self, run_id: str, state: Literal["failed", "interrupted"]
+    ) -> dict[str, object] | None:
+        failure_reason = (
+            {"code": "SIMULATION_FAILED", "message": "Simulation could not be completed."}
+            if state == "failed" else None
+        )
+        async with self._control_lock:
+            self._suspended_run_id = run_id
+            try:
+                snapshot = await run_in_threadpool(
+                    finish_simulation, self.registry.db_path, run_id, state,
+                    updated_at=_timestamp(), failure_reason=failure_reason,
+                )
+            except StorageError:
+                logger.error("Simulation terminal state could not be confirmed")
+                return None
+            else:
+                self._suspended_run_id = None
+                return snapshot
