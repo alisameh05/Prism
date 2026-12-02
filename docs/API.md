@@ -19,7 +19,7 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
 | `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
-| `GET /api/v1/operations/{operation_key}` | Original tracked operation key. | `200` recovery envelope. | One operation. |
+| `GET /api/v1/operations/{operation_key}` | Original tracked operation key. | `200` recovery envelope. | One operation. Bulk recovery includes the first 50 items. |
 | `POST /api/v1/runs/simulation` | JSON start body with operation key, model identity and optional rate. | `201` new run, `200` replay. | One durable run. |
 | `GET /api/v1/runs/simulation/current` | No application input. | `200` with the active or newest simulation, or JSON `null`. | At most one run. |
 | `GET /api/v1/runs/simulation/{run_id}` | Opaque run ID. | `200` current durable snapshot. | One run. |
@@ -341,7 +341,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
       "properties": {
         "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
-        "kind": { "enum": ["prediction", "run", "simulation_start"] },
+        "kind": { "enum": ["prediction", "run", "simulation_start", "bulk_start"] },
         "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
         "retry_eligible": { "type": "boolean" },
         "result": { "type": ["object", "null"] }
@@ -359,6 +359,12 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
               "state": { "const": "committed" },
               "result": { "$ref": "#/$defs/SimulationSnapshot" }
             }
+          } },
+        { "if": { "properties": { "kind": { "const": "bulk_start" } } },
+          "then": {
+            "properties": { "retry_eligible": { "const": false } },
+            "if": { "properties": { "state": { "const": "committed" } } },
+            "then": { "properties": { "result": { "$ref": "#/$defs/BulkRunSnapshot" } } }
           } }
       ]
     },
@@ -599,7 +605,7 @@ The table lists published backend capabilities and the wire details still owned 
 | Operation | Required input concepts | Result or effect | Route and method |
 | --- | --- | --- | --- |
 | Submit and save a manual prediction | Published inputs. For dashboard work, retained operation key, expected revision and expected provider. | Prediction plus save receipt. | Extend `POST /api/v1/predictions`. Placement under D1. |
-| Recover a prediction or simulation start | Retained operation or start key. | Attempt state, retry eligibility and the original committed prediction or linked simulation snapshot when available. | `GET /api/v1/operations/{operation_key}`. B5 owns bulk-start recovery. |
+| Recover a prediction, simulation Start or bulk Start | Retained operation or Start key. | Attempt state, retry eligibility and the original committed prediction or current linked run snapshot when available. | `GET /api/v1/operations/{operation_key}`. |
 | Read resource readiness or load a manual example | Local setup. Example selection if exposed. | Independent readiness and reasons. Bundled sanitized example loading performs no inference. | `GET /api/v1/readiness`. Manual example delivery remains open and may use a static asset. |
 | Start simulation | Start key, selected model, expected identity and optional scheduling rate. | Durable run ID, fixed provenance, state and effective rate. | `POST /api/v1/runs/simulation`. |
 | Read simulation state | Run ID or current/most-recent lookup for unscoped Live Stream. | State, effective rate, saved and failed counts and applicable failure context. | `GET /api/v1/runs/simulation/{run_id}` or `GET /api/v1/runs/simulation/current`. |
@@ -789,13 +795,59 @@ The standard Host and supplied mutation Origin checks precede upload handling. U
 }
 ```
 
-Start requires an unexpired stage and a ready model with the expected version and source. A stage with mapped references must match the selected model's class map. A successful Start claims the stage and commits the run, row identities and key binding together before inference begins. Bulk inference uses the admitted model and can run without a sample pack. Repeat the same Start to get the original run's current snapshot, even after the model is unavailable or temporary stage data has been removed. A deliberate rerun requires a newly validated stage and a fresh key.
+A fresh Start requires an unexpired stage and a ready model with the expected version and source. A stage with mapped references must match the selected model's class map. A successful Start claims the stage and commits the run, row identities and key binding together before inference begins. The key binds to the bulk Start, the stage ID and its input identity, and the model ID, expected revision and provider. Bulk inference uses the admitted model and can run without a sample pack. Validation prunes expired unclaimed stages and protects stages owned by admitted runs. Completion or failure removes the temporary staged payload and retains the stage ownership, validation summary and results. B5.6 covers cleanup after interruption. A deliberate rerun requires a newly validated stage and a fresh key.
 
 Host and supplied mutation Origin checks precede JSON decoding (`400 INVALID_JSON`) and input validation (`422 INVALID_INPUT`). For a valid body, resolve known keys first (`409 OPERATION_KEY_CONFLICT` or `409 OPERATION_IN_PROGRESS` where applicable). Next check stage ownership and expiry (`409 STAGING_ALREADY_USED` or `404 RECORD_NOT_FOUND`), then model ID, readiness and identity (`422 UNKNOWN_MODEL`, `503 MODEL_UNAVAILABLE`, `409 MODEL_REVISION_MISMATCH`). Unverified storage returns `500 STORAGE_FAILED` with the safe error envelope.
 
-Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. `counts` contains `data_records`, `rejected_at_validation`, `submitted_for_inference`, and `saved`. The initial snapshot is `starting`, admitted work enters `running`, and a successful batch ends `completed`. Failure context uses `progress_incomplete` and nullable `failure_reason`. Unknown IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
+Start and `GET /api/v1/runs/bulk/{run_id}` return the run's `run_id`, `mode`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `created_at`, `updated_at`, and nullable `finished_at`. `input_source` contains the original `staging_id` and safe `file_name`. `validation` contains the staging summary without the stage ID. `counts` contains `data_records`, `rejected_at_validation`, `submitted_for_inference`, and `saved`. The initial snapshot is `starting`, admitted work enters `running`, and a successful batch ends `completed`. Failure context uses `progress_incomplete` and nullable `failure_reason`. Unknown run IDs and IDs from another mode return `404 RECORD_NOT_FOUND`.
 
-`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. This slice exposes the first 50 items by CSV record number, including rejected rows and their stable `run_item_id`. A saved row includes `prediction` with the v1 prediction fields and `analyzed_at`, `request_id`, and `alert_id` for malicious verdicts. The raw request is available as saved evidence through its linked request record. Evaluation eligibility describes the staged reference mapping. Public key lookup, page selection, detailed failure outcomes, and evaluation metrics follow in later B5 slices.
+`items` uses `rows`, `matching_count`, `page`, `page_size`, and `total_pages`. Start, operation recovery and the run-ID read default to the first 50 items by CSV record number, including rejected rows and their stable `run_item_id`. A saved row includes `prediction` with the v1 prediction fields and `analyzed_at`, `request_id`, and `alert_id` for malicious verdicts. The raw request is available as saved evidence through its linked request record. Evaluation eligibility describes the staged reference mapping. Page selection, detailed failure outcomes, and evaluation metrics follow in later B5 slices.
+
+#### Recover a bulk Start
+
+Keep the original Start body and operation key until admission is confirmed. A committed `GET /api/v1/operations/{operation_key}` returns `kind: "bulk_start"`, `state: "committed"`, `retry_eligible: false`, and the current `BulkRunSnapshot` in `result`. Poll the run-ID route using `result.run_id`. Repeating the identical Start returns `200` and the same current snapshot. Both paths leave scheduling untouched and work after stage expiry or cleanup and after a change in model readiness. The Start remains committed when the linked run completes, fails, or is interrupted.
+
+An authoritative lookup `404 RECORD_NOT_FOUND` permits resending the original Start if its stage still qualifies. An unreadable operation or linked result returns `500 STORAGE_FAILED`. A known unresolved bulk Start has a null result and `retry_eligible: false`. Repeating it returns `409 OPERATION_IN_PROGRESS`. A different stage, model selection, or operation kind with the same key returns `409 OPERATION_KEY_CONFLICT`.
+
+Example recovery after a one-row bulk run was interrupted
+
+```json
+{
+  "operation_key": "bulk-start-01",
+  "kind": "bulk_start",
+  "state": "committed",
+  "retry_eligible": false,
+  "result": {
+    "run_id": "0ddb292e-405a-4fc4-b5b5-ced55bc7eeb1",
+    "mode": "bulk",
+    "model_id": "ann",
+    "model_version": "mock-ann-v1",
+    "source": "mock",
+    "bundle_id": "mock-v1",
+    "input_source": { "staging_id": "5648d14e-0d09-4e26-9627-e9a3ffa01994", "file_name": "upload.csv" },
+    "state": "interrupted",
+    "created_at": "2026-11-30T15:00:00Z",
+    "updated_at": "2026-11-30T15:01:00Z",
+    "finished_at": "2026-11-30T15:01:00Z",
+    "validation": {
+      "file_name": "upload.csv", "data_records": 1, "usable_records": 1, "rejected_records": 0, "rejections": [],
+      "label_coverage": { "eligible_count": 0, "unrecognized_count": 0, "absent_count": 1 }
+    },
+    "counts": { "data_records": 1, "rejected_at_validation": 0, "submitted_for_inference": 1, "saved": 0 },
+    "progress_incomplete": true,
+    "failure_reason": null,
+    "items": {
+      "rows": [{
+        "run_item_id": "aae523a4-27f6-47c3-a880-a244f753e048", "record_number": 2,
+        "validation_state": "valid", "validation_reason": null, "inference_state": "pending", "save_state": "pending",
+        "prediction": null, "request_id": null, "alert_id": null, "reference_label": null, "reference_class_id": null,
+        "evaluation_eligible": false, "evaluation_exclusion_reason": "absent_reference_label"
+      }],
+      "matching_count": 1, "page": 1, "page_size": 50, "total_pages": 1
+    }
+  }
+}
+```
 
 #### Bulk run results
 
@@ -942,7 +994,7 @@ The application workstream owns wire contracts before independent frontend and b
 
 | ID | Decision still needed | Gate |
 | --- | --- | --- |
-| D1 | Bulk-start key binding and recovery. Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 owns the bulk extension. I2 owns browser retention. |
+| D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5.4 publishes [bulk Start binding and recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
 | D3 | Complete bulk result, partial count and item paging semantics. | B5.1 publishes [validation and staging](#validate-and-stage-csv) and unclaimed-stage expiry. B5.2 adds reference coverage and class-map identity. B5.3 publishes [stage ownership, Start replay and bulk status](#start-and-read-a-staged-bulk-run). Finish the run contract before bulk integration. |
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | Before traffic and alert integration. |
@@ -951,7 +1003,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5.1 and B5.2 publish [CSV format, limits and reference-label mapping](#validate-and-stage-csv). See the [laptop evidence and release gate](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 and B5.2 publish [CSV upload errors and precedence](#validate-and-stage-csv), including `MODEL_UNAVAILABLE` for reference mapping. See [Errors and readiness](#errors-and-readiness). |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5.1 and B5.2 publish [CSV upload errors and precedence](#validate-and-stage-csv), including `MODEL_UNAVAILABLE` for reference mapping. B5.4 publishes [bulk Start recovery errors](#recover-a-bulk-start). See [Errors and readiness](#errors-and-readiness). |
 
 #### D2 sample-pack readiness (B2.5)
 
