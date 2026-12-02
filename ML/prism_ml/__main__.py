@@ -13,6 +13,7 @@ from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
 from .split_allocation import DEFAULT_SEED
+from .training_budget import qualify_training_budget, verify_selected_subset
 from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
 
 
@@ -46,18 +47,23 @@ def build_parser() -> argparse.ArgumentParser:
     pilot = subparsers.add_parser("pilot", help="Fit and publish shared artifacts for a whole-group training candidate.")
     verify_export = subparsers.add_parser("verify-pilot", help="Verify and load a published training candidate and its artifacts.")
     measure = subparsers.add_parser("measure-baselines", help="Measure three baseline fits on one verified training candidate.")
-    for command in (split, verify, pilot, verify_export, measure):
+    budget = subparsers.add_parser("training-budget", help="Measure staged candidates and publish the largest passing subset.")
+    verify_selected = subparsers.add_parser("verify-selected-subset", help="Verify the qualified training subset and its artifacts.")
+    for command in (split, verify, pilot, verify_export, measure, budget, verify_selected):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
     split.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"Unsigned allocation seed (default {DEFAULT_SEED}).")
-    for command in (verify, pilot, verify_export, measure):
+    for command in (verify, pilot, verify_export, measure, budget, verify_selected):
         command.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen split.")
     pilot.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the pilot.")
     pilot.add_argument("--target-rows", type=int, default=DEFAULT_TARGET_ROWS,
                        help=f"Approximate candidate size in rows (default {DEFAULT_TARGET_ROWS}).")
-    verify_export.add_argument("--pilot-dir", type=Path, required=True, help="Directory containing the published pilot.")
+    for command in (verify_export, budget, verify_selected):
+        command.add_argument("--pilot-dir", type=Path, required=True, help="Directory containing the published pilot.")
     measure.add_argument("--candidate-dir", type=Path, required=True, help="Directory published by the pilot command.")
     measure.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate measurements.")
+    budget.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for qualification evidence.")
+    verify_selected.add_argument("--budget-dir", type=Path, required=True, help="Directory published by training-budget.")
     return parser
 
 
@@ -98,6 +104,28 @@ def main(
                 if fit["reason"]:
                     print(f"[{fit['stage']}] {fit['model_id']}: {fit['reason']}", file=sys.stderr)
             return 0 if report["within_budget"] else 1
+        elif args.command == "training-budget":
+            log = qualify_training_budget(
+                args.split_dir, args.handoff_dir, args.pilot_dir, args.output_dir,
+                source=source, runtime=measurement_runtime,
+            )
+            print(
+                f"Split {log['split_verification']}. Pilot {log['pilot_verification']}. "
+                f"Budget {log['status']}. Evidence: training_budget_log.json"
+            )
+            if (selected := log["selected"]) is not None:
+                print(f"Selected candidate {selected['candidate_id']}, rows={selected['actual_rows']}.")
+                return 0
+            print(f"[budget] {log.get('publication_failure', log['stop_reason'])}", file=sys.stderr)
+            return 1
+        elif args.command == "verify-selected-subset":
+            selected_candidate = verify_selected_subset(
+                args.split_dir, args.handoff_dir, args.pilot_dir, args.budget_dir, source=source,
+                allow_controlled_fixture=measurement_runtime is not None,
+            )
+            selection = selected_candidate.candidate.pilot.manifest
+            print(f"Qualified training subset verified. Candidate ID={selection['candidate_id']}, rows={selection['rows']}.")
+            return 0
         else:
             if args.command == "pilot":
                 export = publish_pilot(args.split_dir, args.handoff_dir, args.output_dir, target_rows=args.target_rows, source=source)
