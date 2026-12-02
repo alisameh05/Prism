@@ -14,6 +14,7 @@ import numpy as np
 from backend.config import Settings
 from backend.main import create_app
 from backend.storage import connect_database
+from backend.tests.api_contract import published_api_validator
 from backend.tests.test_bundle_and_readiness import build_valid_bundle, write_valid_sample_pack
 
 
@@ -74,6 +75,18 @@ class SavedAlertsApiTests(unittest.TestCase):
             "scope": {"from_ts": None, "to_ts": None, "provider": "trained", "run_id": None},
             "as_of_commit_seq": 0,
         })
+
+    def test_list_matches_published_response_schema(self):
+        validator = published_api_validator("SavedAlertsPage")
+
+        validator.validate(self.read_alerts())
+        with connect_database(self.settings.db_path) as connection:
+            self.seed_alert(connection, "known", endpoint="/fixture", timestamp="2026-12-02T16:30:00.000999Z")
+            self.seed_alert(connection, "unknown", label=None, timestamp="1990-12-31T23:59:60.125Z")
+        validator.validate(self.read_alerts(
+            from_ts="1990-12-31T15:59:60-08:00", to_ts="2026-12-02T16:30:00.001Z", provider="all",
+        ))
+        validator.validate(self.read_alerts(page=2))
 
     def test_exact_endpoint_selector_and_explicit_unknown_flag(self):
         with connect_database(self.settings.db_path) as connection:
@@ -282,6 +295,7 @@ class SavedAlertsApiTests(unittest.TestCase):
 
         # The listing client has no loaded model artifacts. It reads the captured identities from SQLite.
         page = self.read_alerts(provider="all")
+        published_api_validator("SavedAlertsPage").validate(page)
         self.assertEqual((page["matching_count"], page["as_of_commit_seq"]), (4, 5))
         self.assertCountEqual([row["mode"] for row in page["rows"]], ["manual", "simulation", "simulation", "bulk"])
         manual_row = next(row for row in page["rows"] if row["mode"] == "manual")

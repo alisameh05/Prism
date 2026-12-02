@@ -144,6 +144,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Bulk Start and run-ID read response | `#/$defs/BulkRunSnapshot` |
 | Bulk Start operation recovery response | `#/$defs/BulkOperationRecovery` |
 | Bulk application error | `#/$defs/BulkApiError` |
+| Saved alerts response | `#/$defs/SavedAlertsPage` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -678,6 +679,61 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           }
         }
       }
+    },
+    "SavedAlertsPage": {
+      "type": "object",
+      "required": ["rows", "matching_count", "page", "page_size", "total_pages", "scope", "as_of_commit_seq"],
+      "additionalProperties": false,
+      "properties": {
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedAlertRow" } },
+        "matching_count": { "type": "integer", "minimum": 0 },
+        "page": { "type": "integer", "minimum": 1 },
+        "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
+        "total_pages": { "type": "integer", "minimum": 0 },
+        "scope": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "provider", "run_id"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "provider": { "enum": ["trained", "mock", "all"] },
+            "run_id": { "type": ["string", "null"] }
+          }
+        },
+        "as_of_commit_seq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SavedAlertRow": {
+      "type": "object",
+      "required": [
+        "alert_id", "request_id", "category", "category_label", "analyzed_at", "endpoint",
+        "confidence", "mode", "model_id", "model_version", "source", "run_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "alert_id": { "type": "string" },
+        "request_id": { "type": "string" },
+        "category": { "type": "string" },
+        "category_label": { "type": ["string", "null"] },
+        "analyzed_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp" },
+        "endpoint": { "type": ["string", "null"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mode": { "enum": ["manual", "simulation", "bulk"] },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "run_id": { "type": ["string", "null"] }
+      }
+    },
+    "SavedAlertScopeBound": {
+      "description": "A normalized UTC query bound with exactly three fractional digits, or null.",
+      "anyOf": [{ "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }, { "type": "null" }]
+    },
+    "SavedAlertUtcTimestamp": {
+      "type": "string",
+      "description": "Normalized UTC with three fractional digits, or six when a saved timestamp includes submillisecond precision. The server validates leap-second instants.",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)\\.[0-9]{3}((?!000Z)[0-9]{3})?Z(?![\\s\\S])"
     },
     "ApiError": {
       "type": "object",
@@ -1510,7 +1566,7 @@ Unknown and non-simulation run IDs return `404 RECORD_NOT_FOUND`. Invalid or rep
 
 #### List saved alerts
 
-`GET /api/v1/alerts` returns alerts linked to committed malicious predictions. Each `rows` entry contains `alert_id`, `request_id`, `category`, `category_label`, `analyzed_at`, `endpoint`, `confidence`, `mode`, `model_id`, `model_version`, `source` and `run_id`. `category` is the captured predicted class ID. `category_label`, `endpoint` and `run_id` are nullable. Model identity and label come from the saved prediction and alert. `analyzed_at` is UTC. Rows sort by analyzed time descending, then linked request commit sequence descending.
+`GET /api/v1/alerts` returns alerts linked to committed malicious predictions. The [JSON schema](#json-schemas) is `#/$defs/SavedAlertsPage`. Each `rows` entry contains `alert_id`, `request_id`, `category`, `category_label`, `analyzed_at`, `endpoint`, `confidence`, `mode`, `model_id`, `model_version`, `source` and `run_id`. `category` is the captured predicted class ID. `category_label`, `endpoint` and `run_id` are nullable. Model identity and label come from the saved prediction and alert. `analyzed_at` is UTC. Rows sort by analyzed time descending, then linked request commit sequence descending.
 
 Send each filter at most once. `from_ts` is inclusive and `to_ts` is exclusive. Either bound may be omitted. Supplied bounds use explicit-offset RFC 3339 with zero to three fractional digits and normalize to UTC. `provider` accepts `trained`, `mock` and `all`. If omitted, use the saved run provider when `run_id` is supplied. Otherwise use `mock` for a mock-only pinned request population and `trained` for all other populations. Apply `category` by its exact captured class ID and `run_id` by its saved ID.
 
