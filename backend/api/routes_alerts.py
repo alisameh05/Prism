@@ -4,28 +4,17 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
-from starlette.routing import Match
-from starlette.types import Scope
 
 from backend.alert_storage import AlertFilters, read_alerts
+from backend.api.saved_read_route import SavedReadRoute
 from backend.errors import api_error
 from backend.saved_records import (
     DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, InvalidSavedScope, Provider, SavedPage, SavedRecordNotFound, SavedScope,
 )
 
 
-class AlertListRoute(APIRoute):
-    def matches(self, scope: Scope) -> tuple[Match, Scope]:
-        # Pass slash variants through validation instead of redirecting their query strings.
-        path = scope.get("path", "")
-        if path.endswith("/"):
-            scope = {**scope, "path": path.rstrip("/")}
-        return super().matches(scope)
-
-
-router = APIRouter(prefix="/api/v1/alerts", tags=["alerts"], route_class=AlertListRoute)
+router = APIRouter(prefix="/api/v1/alerts", tags=["alerts"], route_class=SavedReadRoute)
 
 
 def _require_ascii_digits(value: object) -> object:

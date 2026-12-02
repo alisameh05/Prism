@@ -751,7 +751,8 @@ The table lists published backend capabilities and the wire details still owned 
 | Validate and stage CSV | Raw `text/csv` or one `file` part in `multipart/form-data`. | Validation summary, record-numbered reasons, and an opaque stage ID. | [`POST /api/v1/bulk/validate`](#validate-and-stage-csv). |
 | Start bulk analysis | Start key, selected model, expected identity and validated input source. | Durable run ID and initial state. | [`POST /api/v1/runs/bulk`](#start-and-read-a-staged-bulk-run). |
 | Read bulk status and results | Run ID and optional page selection. | Validation, progress, observed counts and a page of item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). |
-| Search history or read Live Stream | Mode-specific search, scope, sort, page and run context. | Committed rows, history result count and live catch-up or pending count. | Open D4, D5. |
+| Search Request History | Optional search, filters, sort, page and commit cutoff. | Saved request summaries and matching count. | [`POST /api/v1/requests/query`](#search-request-history). |
+| Read Live Stream | Run context and catch-up cursor. | Saved simulation results and pending count. | Open D4, D5. |
 | Read a saved request or alert | Opaque request or alert ID. | Detail and exact record linkage. | Open D4. |
 | Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
 | Read Threat Analysis | Time, predicted category, endpoint including unknown, applicable provider/run scope and alert page. | Scoped totals, bins, distributions and paginated alerts. | Open D4–D6. |
@@ -1456,20 +1457,40 @@ Unreadable snapshot response, `500`
 | Request summary | Opaque request ID, analyzed UTC time, parsed HTTP method and endpoint where known, mode, original model name/ID, revision and provider, class and verdict, confidence, inference duration and run link where applicable. |
 | Request detail | Summary, full saved request text when retrievable, separate reference label when available, and linked alert ID when present. Keep metadata visible when text is unavailable. |
 | Alert summary/detail | Opaque alert ID and exact request ID, category, analyzed time, endpoint where known, confidence, mode and original model identity and provider. Detail includes the related request summary where available. Keep the alert visible if its request is unavailable. |
-| Request History | Search saved request text or endpoint. Filter by date/time, mode, model, verdict, attack category and applicable run and provider. Return scoped result count and a page of rows. Newest first by default, with sorts by time, confidence or inference duration. |
+| [Request History](#search-request-history) | Search saved request text or endpoint. Filter by date/time, mode, model, verdict, attack category and applicable run and provider. Return scoped result count and a page of rows. Newest first by default, with sorts by time, confidence or inference duration. |
 | Live Stream | Read recent saved simulation predictions for an identified run, newest first. Support catch-up and the number of rows waiting during display pause. If incremental, use a commit-ordered cursor separate from analysis-time display ordering so late commits remain visible. |
 | Saved alerts | Filter by time, predicted category and endpoint, including unknown, with applicable provider and run scope. Page newest-first results. |
 | Detail lookup | Resolve by opaque ID independently of current filters and model selection. Distinguish absent records, unavailable evidence and failed reads. |
 
-The backend owns scope, filtering, sorting and pagination. Break ties by a stable ID. Continue a list within its active scope and restart at the first page when filters change. History search must support request text while keeping supplied request content out of URLs. D4 and D5 cover safe search transport, pagination, consistency during inserts and invalid or stale page behavior.
-
-Logical example of an empty history page
-
-```json
-{ "rows": [], "matchingCount": 0 }
-```
+The backend owns scope, filtering, sorting and pagination. Continue a list within its active scope and restart at the first page when filters change. D4 and D5 cover safe search transport, pagination, consistency during inserts and invalid or stale page behavior.
 
 [TR-STORE-01–03](TRD.md#analysis-and-persistence) · [Traffic and history](EXPERIENCE.md#live-traffic--request-history) · [Threat Analysis](EXPERIENCE.md#threat-analysis)
+
+#### Search Request History
+
+Send a UTF-8 JSON object to `POST /api/v1/requests/query` with `Content-Type: application/json`. All fields are optional and filters combine with AND. Send `search` in the JSON body. Search checks a literal substring of the saved request text or parsed endpoint, folds ASCII case and compares other characters exactly. The decoded value may use up to 1,024 UTF-8 bytes before trimming whitespace. Blank values match as an omitted search.
+
+Filter by `mode` (`manual`, `simulation`, `bulk`), `model_id` (`logistic_regression`, `decision_tree`, `ann`), `verdict` (`normal`, `malicious`), or `category` (the exact saved malicious class ID). `from_ts` is inclusive and `to_ts` is exclusive. Each supplied bound uses an explicit offset and zero to three fractional digits, and the server normalizes bounds to UTC. If both are present, the start must precede the end. `provider` accepts `trained`, `mock`, and `all`. With `run_id` and an omitted provider, use the saved run's provider. Without a run or provider, use `mock` for a mock-only population at the cutoff and `trained` otherwise. The provider default is determined before applying filters.
+
+Sort by `timestamp` (default), `confidence`, or `inference_time_ms`. `sort_order` accepts `asc` or `desc` (default). Ties use descending request commit sequence in both directions. `page` starts at 1. `page_size` defaults to 25 and accepts up to 100. Supply the previous `as_of_commit_seq` with the same filters and sort for subsequent pages. Omit it for a fresh read at the database-wide high-water sequence. The cutoff, count and rows are read from one SQLite snapshot.
+
+Each row has `request_id`, `analyzed_at`, `method`, `endpoint`, `mode`, `model_id`, `model_name`, `model_version`, `source`, `verdict`, `class_id`, `class_label`, `confidence`, `inference_time_ms` and `run_id`. The timestamp is UTC. The method is `UNKNOWN` when unavailable. The endpoint, captured class label and run ID are nullable. Model name, revision, provider and class values come from the saved prediction. Older predictions saved before model name capture use the canonical name for the stored model ID. Request Detail provides full request text and any reference label.
+
+An empty database returns the following for `{}`. A page past the end has empty `rows` and retains the matching count and page totals.
+
+```json
+{
+  "rows": [],
+  "matching_count": 0,
+  "page": 1,
+  "page_size": 25,
+  "total_pages": 0,
+  "scope": { "from_ts": null, "to_ts": null, "provider": "trained", "run_id": null },
+  "as_of_commit_seq": 0
+}
+```
+
+Unsupported media returns `415 UNSUPPORTED_MEDIA_TYPE`. Malformed JSON returns `400 INVALID_JSON`. Invalid input, duplicate fields, URL parameters, invalid cutoffs, and offsets above SQLite's signed 64-bit maximum return `422 INVALID_INPUT`. An unknown run returns `404 RECORD_NOT_FOUND`. A known run with no matches returns an empty page. A required storage read failure returns `500 STORAGE_FAILED`. Versioned responses use `Cache-Control: no-store` and the v1 Host and supplied-Origin checks apply.
 
 #### List saved alerts
 

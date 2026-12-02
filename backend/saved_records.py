@@ -68,6 +68,11 @@ def register_saved_timestamps(connection: sqlite3.Connection) -> None:
     )
 
 
+def project_saved_timestamp(analyzed_at: str) -> str:
+    """Keep available sub-millisecond precision in a normalized UTC timestamp."""
+    return analyzed_at[:-4] + "Z" if analyzed_at.endswith("000Z") else analyzed_at
+
+
 @dataclass(frozen=True)
 class SavedScope:
     from_ts: str | None = None

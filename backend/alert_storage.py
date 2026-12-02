@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 
-from backend.saved_records import InvalidSavedScope, SavedPage, SavedRecordNotFound, SavedScope, register_saved_timestamps
+from backend.saved_records import (
+    InvalidSavedScope, SavedPage, SavedRecordNotFound, SavedScope, project_saved_timestamp, register_saved_timestamps,
+)
 from backend.storage import StorageError, connect_database
 
 
@@ -57,11 +59,7 @@ class AlertFilters:
 
 
 def project_alert(row: sqlite3.Row) -> dict[str, object]:
-    projected = dict(row)
-    analyzed_at = row["analyzed_at"]
-    if analyzed_at.endswith("000Z"):
-        projected["analyzed_at"] = analyzed_at[:-4] + "Z"
-    return projected
+    return {**dict(row), "analyzed_at": project_saved_timestamp(row["analyzed_at"])}
 
 
 def read_alerts(path: Path, scope: SavedScope, page: SavedPage, filters: AlertFilters) -> dict[str, object]:

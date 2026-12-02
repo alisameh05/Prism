@@ -7,7 +7,12 @@ import re
 from typing import Any, Literal, Mapping
 
 
-MODEL_IDS: tuple[str, ...] = ("logistic_regression", "decision_tree", "ann")
+MODEL_NAMES = {
+    "logistic_regression": "Logistic Regression",
+    "decision_tree": "Decision Tree",
+    "ann": "Artificial Neural Network",
+}
+MODEL_IDS: tuple[str, ...] = tuple(MODEL_NAMES)
 SUPPORTED_BUNDLE_SCHEMA_VERSION = 1
 SUPPORTED_FEATURE_SCHEMA_VERSION = 1
 SUPPORTED_LABEL_SCHEMA_VERSION = 1
