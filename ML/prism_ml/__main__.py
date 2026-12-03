@@ -8,6 +8,7 @@ import sys
 from typing import Sequence
 
 from .baseline_jobs import MeasurementRuntime
+from .binary_milestone import BINARY_INPUTS_REPORT, publish_binary_inputs
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import freeze_split, verify_split
@@ -49,21 +50,23 @@ def build_parser() -> argparse.ArgumentParser:
     measure = subparsers.add_parser("measure-baselines", help="Measure three baseline fits on one verified training candidate.")
     budget = subparsers.add_parser("training-budget", help="Measure staged candidates and publish the largest passing subset.")
     verify_selected = subparsers.add_parser("verify-selected-subset", help="Verify the qualified training subset and its artifacts.")
-    for command in (split, verify, pilot, verify_export, measure, budget, verify_selected):
+    binary = subparsers.add_parser("binary-milestone", help="Verify the pilot and derive binary train and validation targets.")
+    for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
     split.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"Unsigned allocation seed (default {DEFAULT_SEED}).")
-    for command in (verify, pilot, verify_export, measure, budget, verify_selected):
+    for command in (verify, pilot, verify_export, measure, budget, verify_selected, binary):
         command.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen split.")
     pilot.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the pilot.")
     pilot.add_argument("--target-rows", type=int, default=DEFAULT_TARGET_ROWS,
                        help=f"Approximate candidate size in rows (default {DEFAULT_TARGET_ROWS}).")
-    for command in (verify_export, budget, verify_selected):
+    for command in (verify_export, budget, verify_selected, binary):
         command.add_argument("--pilot-dir", type=Path, required=True, help="Directory containing the published pilot.")
     measure.add_argument("--candidate-dir", type=Path, required=True, help="Directory published by the pilot command.")
     measure.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate measurements.")
     budget.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for qualification evidence.")
     verify_selected.add_argument("--budget-dir", type=Path, required=True, help="Directory published by training-budget.")
+    binary.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate binary input evidence.")
     return parser
 
 
@@ -94,6 +97,16 @@ def main(
             manifest = freeze_split(args.handoff_dir, args.output_dir, seed=args.seed, source=source)
         elif args.command == "verify-split":
             manifest = verify_split(args.split_dir, args.handoff_dir, source=source).manifest
+        elif args.command == "binary-milestone":
+            report = publish_binary_inputs(args.handoff_dir, args.split_dir, args.pilot_dir, args.output_dir, source=source)
+            for label, cohort, identity in (
+                ("Pilot", report["pilot"], "candidate_id"),
+                ("Validation", report["validation"], "split_id"),
+            ):
+                counts = cohort["class_rows"]
+                print(f"{label} {cohort[identity]}: normal={counts['normal']}, malicious={counts['malicious']}")
+            print(f"Binary inputs verified. Evidence: {BINARY_INPUTS_REPORT}")
+            return 0
         elif args.command == "measure-baselines":
             report = measure_baselines(
                 args.handoff_dir, args.split_dir, args.candidate_dir, args.output_dir,

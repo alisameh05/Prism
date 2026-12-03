@@ -1,0 +1,125 @@
+"""Prepare verified pilot and validation data for the binary learning milestone."""
+
+from dataclasses import dataclass
+from pathlib import Path
+import tempfile
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from core.features import Preprocessor
+
+from .data_prep.handoff import GroupedRows
+from .data_prep.prepare import _publish
+from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
+from .frozen_split import _json_bytes, verify_split
+from .training_pilot import resolve_split_candidate
+
+BINARY_INPUTS_REPORT = "binary_inputs.json"
+BINARY_CLASS_ORDER = ("normal", "malicious")
+_STAGE = "binary_milestone"
+# M2 qualification records this candidate ID. It binds the pilot groups and the entire frozen split.
+_QUALIFIED_WAMM_PILOT_ID = "c4639a2192b013ba1ee6cb117ff8995cb710fb1a89cd869c25f4586d85f9462c"
+
+
+@dataclass(frozen=True)
+class BinaryCohort:
+    """Features and per-row binary targets in the same M1 source order."""
+
+    features: NDArray[np.float64]
+    targets: NDArray[np.int64]
+
+    def class_rows(self) -> dict[str, int]:
+        counts = np.bincount(self.targets, minlength=len(BINARY_CLASS_ORDER))
+        return dict(zip(BINARY_CLASS_ORDER, map(int, counts), strict=True))
+
+
+@dataclass(frozen=True)
+class BinaryInputs:
+    """In-memory train and validation arrays and their aggregate provenance."""
+
+    train: BinaryCohort
+    validation: BinaryCohort
+    evidence: dict[str, Any]
+
+
+def _binary_cohort(
+    rows: GroupedRows, preprocessor: Preprocessor, targets_by_index: NDArray[np.int64],
+) -> BinaryCohort:
+    targets = targets_by_index[np.asarray(rows.label_indices, dtype=np.intp)]
+    try:
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            features = preprocessor.transform(rows.request_texts)
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(_STAGE, "invalid_features", "Could not transform a verified cohort.") from None
+    if not np.isfinite(features).all():
+        raise PreparationError(_STAGE, "invalid_features", "Transformed cohort features must be finite.")
+    return BinaryCohort(features, targets)
+
+
+def load_binary_inputs(
+    handoff_dir: Path, split_dir: Path, pilot_dir: Path, *, source: SourceSpec = WAMM_SOURCE,
+) -> BinaryInputs:
+    """Bind binary targets and the saved feature transform to the verified M2 cohorts."""
+    split = verify_split(split_dir, handoff_dir, source=source)
+    candidate = resolve_split_candidate(split, pilot_dir)
+    pilot = candidate.pilot
+    if source == WAMM_SOURCE and pilot.manifest["candidate_id"] != _QUALIFIED_WAMM_PILOT_ID:
+        raise PreparationError(_STAGE, "wamm_pilot_mismatch", "Supply the qualified M2 WAMM pilot and its frozen split.")
+    source_order = [entry.class_id for entry in pilot.label_map.classes]
+    target_by_class = {class_id: int(class_id != "normal") for class_id in source_order}
+    if set(target_by_class.values()) != {0, 1}:
+        raise PreparationError(_STAGE, "missing_binary_class", "Expected normal and at least one attack class.")
+    targets_by_index = np.asarray(list(target_by_class.values()), dtype=np.int64)
+
+    validation = split.manifest["partitions"]["validation"]
+    train = _binary_cohort(candidate.read_rows(), pilot.preprocessor, targets_by_index)
+    valid = _binary_cohort(split.read_validation_rows(), pilot.preprocessor, targets_by_index)
+
+    evidence = {
+        "binary_inputs_version": 1,
+        "source_identity": split.handoff.source_identity,
+        "split_run_id": split.manifest["run_id"],
+        "class_order": list(BINARY_CLASS_ORDER),
+        "source_class_order": source_order,
+        "target_by_class_id": target_by_class,
+        "shared": pilot.manifest["shared"],
+        "feature_schema_version": pilot.manifest["feature_schema_version"],
+        "feature_dimension": pilot.manifest["feature_dimension"],
+        "label_schema_version": pilot.manifest["label_schema_version"],
+        "pilot": {
+            "candidate_id": pilot.manifest["candidate_id"],
+            "artifact_id": pilot.manifest["artifact_id"],
+            "rows": pilot.manifest["rows"],
+            "groups": pilot.manifest["groups"],
+            "class_rows": train.class_rows(),
+        },
+        "validation": {
+            "split_id": validation["split_id"],
+            "rows": validation["rows"],
+            "groups": validation["groups"],
+            "class_rows": valid.class_rows(),
+        },
+    }
+    return BinaryInputs(train, valid, evidence)
+
+
+def publish_binary_inputs(
+    handoff_dir: Path, split_dir: Path, pilot_dir: Path, output_dir: Path, *, source: SourceSpec = WAMM_SOURCE,
+) -> dict[str, Any]:
+    """Publish only aggregate input evidence after the full verification succeeds."""
+    output_dir = output_dir.absolute()
+    if output_dir.exists() or output_dir.is_symlink():
+        raise PreparationError(_STAGE, "output_dir_exists", "Supply a fresh output directory.")
+    evidence = load_binary_inputs(handoff_dir, split_dir, pilot_dir, source=source).evidence
+    try:
+        output_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".staging-binary-", dir=output_dir.parent) as scratch:
+            staged = Path(scratch) / "publish"
+            staged.mkdir()
+            (staged / BINARY_INPUTS_REPORT).write_bytes(_json_bytes(evidence) + b"\n")
+            _publish(staged, output_dir, stage=_STAGE)
+    except OSError:
+        raise PreparationError(_STAGE, "filesystem_error", "Could not write the input evidence.") from None
+    return evidence
