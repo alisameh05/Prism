@@ -40,6 +40,51 @@ class DecisionTreeMathTests(unittest.TestCase):
         np.testing.assert_array_equal(model.params.class_counts[[left, right]], [[2, 0, 0, 0], [0, 2, 2, 0]])
         np.testing.assert_array_equal(model.predict_proba([[1.5, 1.5], [2.0, 2.0]]), [[1, 0, 0, 0], [0, 0.5, 0.5, 0]])
 
+    def test_equal_entropies_from_different_distributions_use_first_feature(self):
+        # Both split candidates have weighted child entropy 3 log2(3) / 5,
+        # even though the class distributions of their children differ.
+        features = np.array([[1, 1], [0, 1], [0, 0], [1, 0], [1, 1]], dtype=np.float64)
+        labels = np.array([0, 1, 2, 2, 2], dtype=np.int64)
+        settings = DecisionTreeSettings(max_depth=1, min_samples_split=2, min_samples_leaf=1, seed=116)
+
+        model = fit(features, labels, ("normal", "zebra_fixture", "alpha_fixture"), settings)
+
+        self.assertEqual(model.params.feature_index[0], 0)
+
+    def test_equal_entropies_from_different_distributions_use_lower_threshold(self):
+        # Both weighted child entropies equal log2(823543 / 6912) / 10.
+        features = np.repeat([0.0, 1.0, 2.0], [3, 4, 3])[:, None]
+        labels = np.array([0, 0, 1, 0, 1, 1, 1, 1, 1, 1], dtype=np.int64)
+        settings = DecisionTreeSettings(max_depth=1, min_samples_split=2, min_samples_leaf=1, seed=116)
+
+        model = fit(features, labels, ("normal", "fixture"), settings)
+
+        self.assertEqual(model.params.threshold[0], 0.5)
+
+    def test_nearly_identical_child_distributions_still_split_on_positive_gain(self):
+        # The two class proportions differ by 1 / (8329 * 16660).
+        features = np.repeat([0.0, 1.0], [8329, 16660])[:, None]
+        labels = np.repeat(np.array([0, 1, 0, 1], dtype=np.int64), [4164, 4165, 8329, 8331])
+        settings = DecisionTreeSettings(max_depth=8, min_samples_split=10, min_samples_leaf=5, seed=116)
+
+        model = fit(features, labels, ("normal", "fixture", "unused"), settings)
+
+        self.assertEqual((model.depth, model.node_count), (1, 3))
+        self.assertGreater(model.information_gain[0], 0.0)
+        np.testing.assert_allclose(model.information_gain[0], 3.32995931684e-17, rtol=1e-10, atol=0)
+
+    def test_distinct_gains_are_ranked_before_rounding_the_reported_score(self):
+        # Moving one class-2 row from the left to the right increases gain by
+        # about 1.06e-16 bits, although both gains round to the same float64.
+        counts = [7205, 7207, 3602, 1, 3603]
+        labels = np.repeat(np.array([0, 1, 2, 2, 2], dtype=np.int64), counts)
+        features = np.repeat([[0.0, 0.0], [1.0, 1.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]], counts, axis=0)
+        settings = DecisionTreeSettings(max_depth=1, min_samples_split=10, min_samples_leaf=5, seed=116)
+
+        model = fit(features, labels, ("normal", "zebra_fixture", "alpha_fixture"), settings)
+
+        self.assertEqual(model.params.feature_index[0], 1)
+
     def test_split_stopping_rules_keep_the_full_leaf_distribution(self):
         cases = (
             ("max depth", [0, 1, 2, 3], [0, 0, 1, 1], 0, 2, 1, [2, 2, 0]),

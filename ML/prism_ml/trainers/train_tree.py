@@ -1,6 +1,8 @@
 """Fit a multiclass Decision Tree by exact greedy Shannon entropy splits."""
 
 from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
+from math import ulp
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -75,12 +77,29 @@ def _entropy(counts: IntArray) -> FloatArray:
     return -(probabilities * logs).sum(axis=1)
 
 
+def _precise_gain(parent: IntArray, left: IntArray, right: IntArray) -> Decimal:
+    def weighted_entropy(counts: IntArray) -> Decimal:
+        # n H in natural log units is n log(n) minus the sum of count log(count).
+        terms = [Decimal(int(count)) for count in counts if count > 0]
+        total = sum(terms, Decimal(0))
+        return total * total.ln() - sum((count * count.ln() for count in terms), Decimal(0))
+
+    with localcontext() as context:
+        context.prec = 64
+        improvement = weighted_entropy(parent) - weighted_entropy(left) - weighted_entropy(right)
+        gain = improvement / (Decimal(int(parent.sum())) * Decimal(2).ln())
+        # Drop the guard digits used by the logarithms and subtraction before comparing gains.
+        context.prec = 48
+        return +gain
+
+
 def _best_split(
     features: FloatArray, labels: IntArray, rows: IntArray, counts: IntArray, min_leaf: int,
 ) -> tuple[int, float, float] | None:
     size = len(rows)
     parent_entropy = _entropy(counts[None, :])[0]
-    best_gain = 0.0
+    roundoff = 16 * ulp(max(1.0, float(parent_entropy)))
+    best_gain = Decimal(0)
     best_split = None
     for feature in range(features.shape[1]):
         values = features[rows, feature]
@@ -96,21 +115,28 @@ def _best_split(
         cumulative[np.arange(size), labels[rows[order]]] = 1
         np.cumsum(cumulative, axis=0, out=cumulative)
         left_counts = cumulative[boundaries - 1]
-        # Weight the entropy differences so unchanged distributions give exactly zero gain.
+        right_counts = counts - left_counts
         gains = (
             boundaries * (parent_entropy - _entropy(left_counts))
-            + (size - boundaries) * (parent_entropy - _entropy(counts - left_counts))
+            + (size - boundaries) * (parent_entropy - _entropy(right_counts))
         ) / size
-        winner = int(np.argmax(gains))
-        gain = float(gains[winner])
-        if gain > best_gain:
+        # Screen candidates in NumPy, then resolve competitive gains at high precision.
+        # Subtracting similar entropies can hide a small positive gain or break an exact tie.
+        finalists = np.flatnonzero(gains >= max(float(gains.max()), float(best_gain)) - roundoff)
+        different_proportions = np.any(
+            left_counts[finalists] * size != boundaries[finalists, None] * counts, axis=1,
+        )
+        for winner in finalists[different_proportions]:
+            gain = _precise_gain(counts, left_counts[winner], right_counts[winner])
+            if gain <= best_gain:
+                continue
             boundary = boundaries[winner]
             low, high = float(sorted_values[boundary - 1]), float(sorted_values[boundary])
             midpoint = low / 2 + high / 2
             # If rounding reaches the upper value, use the lower one to preserve <= routing.
             threshold = midpoint if low <= midpoint < high else low
             best_gain = gain
-            best_split = (feature, threshold, gain)
+            best_split = (feature, threshold, float(gain))
     return best_split
 
 
@@ -145,10 +171,10 @@ def fit(
     # Push right before left to number the nodes in root-first, left-first order.
     pending = [(np.arange(len(y), dtype=np.int64), 0, -1, left_child)]
     while pending:
-        rows, node_depth, parent, siblings = pending.pop()
+        rows, node_depth, parent, parent_child_indices = pending.pop()
         node = len(feature_index)
         if parent >= 0:
-            siblings[parent] = node
+            parent_child_indices[parent] = node
         counts = np.bincount(y[rows], minlength=len(class_order)).astype(np.int64, copy=False)
         depth = max(depth, node_depth)
         feature_index.append(-1)
