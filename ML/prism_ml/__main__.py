@@ -199,7 +199,7 @@ def main(
                 raise PreparationError("experiment", "invalid_settings", str(exc)) from None
             report = run_ann_optimizer_study(
                 args.inputs_dir, args.inputs_id, args.output_dir, settings, args.loss_target,
-                ["python", "-m", "prism_ml", *arguments],
+                [sys.executable, "-m", "prism_ml", *arguments],
             )
             print(f"ANN optimizer comparison {report['status']}. Evidence: {REPORT}")
             return 0 if report["status"] == "complete" else 1

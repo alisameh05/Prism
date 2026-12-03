@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from core import metrics
 from core.models import ann as inference
 
 from .baseline_jobs import BASELINES, process_peak_ram_bytes, resource_limit_exceeded
@@ -54,6 +55,7 @@ def _code_identity() -> dict[str, Any]:
                 (__name__, Path(__file__)),
                 (train_ann.__name__, Path(train_ann.__file__)),
                 (inference.__name__, Path(inference.__file__)),
+                (metrics.__name__, Path(metrics.__file__)),
             )
         },
     }
@@ -87,13 +89,12 @@ def _fit_variant(inputs: ExperimentInputs, settings: ANNSettings, journal: Path)
         confusion = np.bincount(
             class_count * validation[1] + predictions, minlength=class_count**2,
         ).reshape(class_count, class_count)
-        denominators = confusion.sum(axis=0) + confusion.sum(axis=1)
-        class_f1 = np.divide(
-            2 * confusion.diagonal(), denominators,
-            out=np.zeros(class_count, dtype=np.float64), where=denominators != 0,
+        scores = metrics.classification_metrics(
+            [(order[actual], order[predicted]) for actual, predicted in zip(validation[1], predictions, strict=True)],
+            order, include_unrepresented=True,
         )
         result.update(status="complete", validation={
-            "macro_f1": float(class_f1.mean()),
+            "macro_f1": scores.macro_f1,
             "confusion_matrix": confusion.tolist(),
         })
     except KeyboardInterrupt:
@@ -122,7 +123,9 @@ def _fit_variant(inputs: ExperimentInputs, settings: ANNSettings, journal: Path)
     save_evidence(journal, result)
 
 
-def _run_variant(inputs: ExperimentInputs, settings: ANNSettings, target: float, journal: Path) -> dict[str, Any]:
+def _run_variant(
+    inputs: ExperimentInputs, settings: ANNSettings, target: float, journal: Path,
+) -> tuple[dict[str, Any], bool]:
     worker = multiprocessing.get_context("spawn").Process(target=_fit_variant, args=(inputs, settings, journal))
     stop_reason = None
     with closing(worker):
@@ -140,7 +143,9 @@ def _run_variant(inputs: ExperimentInputs, settings: ANNSettings, target: float,
                 worker.terminate()
                 worker.join()
     result = json.loads(journal.read_bytes()) if journal.is_file() else {"epochs": []}
-    if stop_reason or result.get("status") in (None, "running"):
+    # A coordinator interrupt can arrive after the child commits its result.
+    # Keep the terminal journal and report the interruption at the study level.
+    if result.get("status") in (None, "running"):
         result.update(
             status="interrupted" if stop_reason == "interrupted" else "failed",
             reason=stop_reason or "worker_exited",
@@ -158,7 +163,7 @@ def _run_variant(inputs: ExperimentInputs, settings: ANNSettings, target: float,
     elif len(epochs) == settings.epochs:
         status = "unreached"
     result["convergence"] = {"first_epoch": first, "status": status}
-    return result
+    return result, stop_reason == "interrupted" or result["status"] == "interrupted"
 
 
 def _make_plot(output: Path, report: dict[str, Any]) -> None:
@@ -187,7 +192,7 @@ def _make_plot(output: Path, report: dict[str, Any]) -> None:
     axes.set_xlim(0.75, report["fixed_settings"]["epochs"] + 0.25)
     axes.xaxis.set_major_locator(MaxNLocator(integer=True))
     axes.grid(alpha=0.2)
-    axes.legend()
+    axes.legend(loc="upper left", bbox_to_anchor=(1.01, 1))
     with NamedTemporaryFile(dir=output.parent, suffix=".svg", delete=False) as stream:
         temporary = Path(stream.name)
     try:
@@ -224,6 +229,7 @@ def run_ann_optimizer_study(
         "status": "incomplete",
         "reason": "study_in_progress",
         "command": list(command),
+        "working_directory": str(Path.cwd()),
         "inputs_id": inputs.identity,
         "inputs": inputs.manifest,
         "code": _code_identity(),
@@ -266,20 +272,23 @@ def run_ann_optimizer_study(
 
     try:
         save_evidence(output / REPORT, report)
+        interrupted = False
         for optimizer, variant in report["variants"].items():
             variant["status"] = "running"
             save_evidence(output / REPORT, report)
             journal = output / variant["checkpoint"]
-            variant.update(_run_variant(inputs, replace(settings, optimizer=optimizer), target, journal))
+            result, interrupted = _run_variant(inputs, replace(settings, optimizer=optimizer), target, journal)
+            variant.update(result)
             save_evidence(journal, {key: value for key, value in variant.items() if key != "checkpoint"})
             save_evidence(output / REPORT, report)
-            if variant["status"] == "interrupted":
+            if interrupted:
                 break
         for variant in report["variants"].values():
             if variant["status"] == "pending":
                 variant.update(status="skipped", reason="study_interrupted")
-        complete = all(variant["status"] == "complete" for variant in report["variants"].values())
-        report.update(status="complete" if complete else "incomplete", reason=None if complete else "variant_incomplete")
+        complete = not interrupted and all(variant["status"] == "complete" for variant in report["variants"].values())
+        report["status"] = "complete" if complete else "incomplete"
+        report["reason"] = "study_interrupted" if interrupted else None if complete else "variant_incomplete"
         if any(variant["epochs"] for variant in report["variants"].values()):
             try:
                 _make_plot(output / PLOT, report)

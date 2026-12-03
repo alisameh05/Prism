@@ -5,9 +5,12 @@ from fractions import Fraction
 from io import StringIO
 import json
 import math
+from multiprocessing.process import BaseProcess
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from prism_ml.__main__ import main
 from prism_ml.baseline_jobs import MeasurementRuntime
@@ -89,9 +92,10 @@ class ANNOptimizerStudyTests(unittest.TestCase):
         self.run_study(output, identity, "--epochs", 5, "--batch-size", 4, "--loss-target", 0.69)
         first = json.loads((output / "experiment.json").read_bytes())
         replay = self.root / "replay"
-        command = first["command"][3:]
+        command = first["command"].copy()
         command[command.index("--output-dir") + 1] = str(replay)
-        self.invoke(*command)
+        completed = subprocess.run(command, cwd=first["working_directory"], capture_output=True, text=True, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
         second = json.loads((replay / "experiment.json").read_bytes())
         for key in ("inputs_id", "inputs", "changed_variable", "fixed_settings", "protocol", "code"):
             self.assertEqual(first[key], second[key], key)
@@ -182,3 +186,29 @@ class ANNOptimizerStudyTests(unittest.TestCase):
         saved = json.loads((output / adam["checkpoint"]).read_bytes())
         self.assertEqual(saved["epochs"], adam["epochs"])
         self.assertTrue((output / report["plot"]).exists())
+
+    def test_cli_keeps_a_finished_variant_if_the_coordinator_is_interrupted(self):
+        identity = self.snapshot()
+        output = self.root / "interrupted"
+        original_join = BaseProcess.join
+        joined = 0
+
+        def interrupt_second_join(process, *args, **kwargs):
+            nonlocal joined
+            original_join(process, *args, **kwargs)
+            joined += 1
+            if joined == 2:
+                raise KeyboardInterrupt
+
+        with patch.object(BaseProcess, "join", interrupt_second_join):
+            self.run_study(output, identity, "--epochs", 2, expected=1)
+        report = json.loads((output / "experiment.json").read_bytes())
+        self.assertEqual(report["status"], "incomplete")
+        self.assertEqual(report["reason"], "study_interrupted")
+        self.assertTrue((output / report["plot"]).exists())
+        for variant in report["variants"].values():
+            self.assertEqual(variant["status"], "complete")
+            self.assertIsNotNone(variant["validation"]["macro_f1"])
+            journal = json.loads((output / variant["checkpoint"]).read_bytes())
+            self.assertEqual(journal["validation"], variant["validation"])
+            self.assertEqual(journal["resources"], variant["resources"])
