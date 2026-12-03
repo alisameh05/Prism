@@ -589,16 +589,32 @@ class BenchmarkSnapshot:
             return None
         return reading.summary(self.class_ids)
 
+    def held_out_evidence_matches(self, model_id: str) -> bool:
+        """Check selected-model evidence independently of score availability."""
+        model = next((model for model in self.models if model.model_id == model_id), None)
+        if model is None or not model.evidence_is_current:
+            return False
+        reading = self.evidence.held_out.get(model_id)
+        return reading is None or self._held_out_provenance(model, reading).status == "current"
+
     def _held_out_status(
         self, model: BenchmarkModelStatus, reading: HeldOutMeasurement | None,
     ) -> HeldOutStatus:
-        if reading is None or reading.protocol is None or not reading.provenance_complete:
+        if reading is None:
             return HeldOutStatus("unavailable", HELD_OUT_UNAVAILABLE)
-        if reading.protocol.class_ids != self.class_ids:
-            return HeldOutStatus("unavailable", HELD_OUT_CLASS_ORDER_MISMATCH)
+        provenance = self._held_out_provenance(model, reading)
+        if provenance.status == "unavailable":
+            return provenance
         metrics = reading.summary_scores(reading.detail(self.class_ids), self.class_ids)
         if not metrics.complete or all(value is None for value in metrics.values.values()):
             return HeldOutStatus("unavailable", HELD_OUT_UNAVAILABLE)
+        return provenance
+
+    def _held_out_provenance(self, model: BenchmarkModelStatus, reading: HeldOutMeasurement) -> HeldOutStatus:
+        if reading.protocol is None or not reading.provenance_complete:
+            return HeldOutStatus("unavailable", HELD_OUT_UNAVAILABLE)
+        if reading.protocol.class_ids != self.class_ids:
+            return HeldOutStatus("unavailable", HELD_OUT_CLASS_ORDER_MISMATCH)
         if (
             not model.evidence_is_current
             or reading.model_version != model.installed_revision
