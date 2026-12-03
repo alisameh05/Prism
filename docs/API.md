@@ -1572,7 +1572,15 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
                 "split_id": { "type": "string" },
                 "sample_count": { "type": "integer", "minimum": 1 },
                 "model_version": { "type": "string" },
-                "protocol": { "type": "object" }
+                "protocol": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "class_ids": { "type": "array" },
+                    "averaging": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "undefined_class": { "type": "string" }
+                  }
+                }
               }
             }
           } },

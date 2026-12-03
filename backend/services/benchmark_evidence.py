@@ -592,7 +592,7 @@ class BenchmarkSnapshot:
     def held_out_evidence_matches(self, model_id: str) -> bool:
         """Check selected-model evidence independently of score availability."""
         model = next((model for model in self.models if model.model_id == model_id), None)
-        if model is None or not model.evidence_is_current:
+        if model is None or not model.evidence_is_current or self.installed_test_split_id is None:
             return False
         reading = self.evidence.held_out.get(model_id)
         return reading is None or self._held_out_provenance(model, reading).status == "current"

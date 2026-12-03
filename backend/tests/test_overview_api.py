@@ -301,6 +301,9 @@ class OverviewApiTests(unittest.TestCase):
                                 if key not in {"per_class", "confusion_matrix", "detail_reasons"}})
         for key in ("scope", "as_of_commit_seq", "activity", "recent_alerts"):
             self.assertEqual(overview[key], baseline[key])
+        incomplete = deepcopy(overview)
+        incomplete["benchmark"]["data"]["protocol"]["id"] = None
+        self.assertFalse(published_api_validator("OverviewResponse").is_valid(incomplete))
 
     def test_other_models_do_not_gate_the_selected_held_out_summary(self):
         path, original = self.held_out_fixture()
@@ -349,6 +352,19 @@ class OverviewApiTests(unittest.TestCase):
                 row = benchmark["measurements"]["held_out"]["ann"]
                 self.assertEqual(row["status"], "historical")
                 self.assertEqual(row["result"][field], stale_value)
+
+    def test_ambiguous_test_split_is_unverified_even_when_the_selected_scores_are_missing(self):
+        path, artifact = self.held_out_fixture()
+        del artifact["held_out"]["ann"]
+        manifest_path = self.settings.bundle_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["split_ids"]["train"] = manifest["split_ids"]["test"]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        with self.install_evidence(path, artifact) as self.client:
+            panel = self.read(OVERVIEW, {"selected_model_id": "ann"})["benchmark"]
+        self.assertEqual(panel["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+        self.assertIsNone(panel["data"])
 
     def test_provider_defaults_and_run_scope_follow_the_same_lists(self):
         with connect_database(self.settings.db_path) as db:
