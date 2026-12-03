@@ -214,7 +214,7 @@ Complete the M3 binary milestone before final multiclass training, and reserve t
 
 ## Qualify and reuse the training subset
 
-The [M2.5 verification record](../docs/PHASE_M2_QUALIFICATION.md) records the pinned WAMM replay and the current budget status.
+The demo laptop qualified all 493,265 rows in the frozen training partition for the three baseline fits. The verification record contains all six attempts and the selected artifacts to reuse in later training. [M2.5 verification record](../docs/PHASE_M2_QUALIFICATION.md)
 
 From `ML/`, run the budget workflow on the demo laptop with the three baseline adapters available.
 
