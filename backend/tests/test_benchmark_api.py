@@ -670,6 +670,23 @@ class BenchmarkApiTests(unittest.TestCase):
         self.assertEqual(metrics["serialized_model_size"]["status"], "current")
         self.assertEqual(metrics["serialized_model_size"]["record"]["value"], 25)
 
+    def test_invalid_headline_value_or_file_id_preserves_valid_sibling_evidence(self):
+        artifact = self.full_export_artifact()
+        latency = artifact["computational"]["ann"]["metrics"]["inference_latency"]
+        latency["value"] = float("inf")
+        artifact["experiments"]["ann-optimizers"]["evidence_file_ids"].append("invalid/file/id")
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        metric = body["computational"]["ann"]["record"]["metrics"]["inference_latency"]["record"]
+        self.assertIsNone(metric["value"])
+        self.assertEqual(metric["reason"]["code"], "EVIDENCE_RECORD_INVALID")
+        self.assertEqual(metric["scope"], "Prediction only")
+        self.assertEqual(metric["aggregates"]["p95"]["value"], 80.5)
+        experiment = body["experiments"]["records"]["ann-optimizers"]["record"]
+        self.assertEqual(experiment["evidence_file_ids"], ["optimizer-notebook", "loss-export"])
+        self.assertEqual(experiment["evidence_file_ids_reason"]["code"], "EVIDENCE_RECORD_INVALID")
+        self.assertEqual(experiment["results"]["validation_loss"]["record"]["value"], [2.6, 0.9])
+
     def test_api_reads_verified_startup_snapshot_without_export_inputs_at_request_time(self):
         self.write_evidence(self.full_export_artifact())
         with make_client(self.bundle) as client:

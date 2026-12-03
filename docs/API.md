@@ -1208,7 +1208,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             },
             "results": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentResult" } },
             "results_reason": { "$ref": "#/$defs/ReadinessReason" },
-            "evidence_file_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } }
+            "evidence_file_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } },
+            "evidence_file_ids_reason": { "$ref": "#/$defs/ReadinessReason" }
           },
           "additionalProperties": false
         } }
@@ -2727,7 +2728,7 @@ The optional `computational`, `experiments`, and `dataset_preparation` members o
 
 A cohort supplies `split`, `split_id`, and `sample_count`. Its optional `dataset_revision` identifies a different dataset when needed. `train`, `validation`, and `test` match their uniquely identified installed splits. `external` identifies a cohort outside the installed split map and retains its provenance as historical. Model evidence must match the installed benchmark identity, trained revision, and record dataset before it is current. A result with its own cohort is checked against that cohort. Dataset preparation also checks the installed label and feature order, split IDs, training fit split, and fitted preprocessor digest.
 
-A computational model record is current when it has at least one current metric. A current experiment requires a matching experiment cohort and at least one current result. Each child still reports its own state. Invalid aggregate values and invalid optional dataset context appear as null with a reason in the aggregate entry or in `context_reasons`. Invalid names are omitted, with `aggregates_reason` or `results_reason` on the containing record.
+A computational model record is current when it has at least one current metric. A current experiment requires a matching experiment cohort and at least one current result. Each child reports its own state. A computational metric remains readable when its primary value or at least one aggregate is readable. Individual missing or invalid observations appear as null with a reason. Invalid optional dataset context appears as null with a reason in `context_reasons`. When names or file IDs are invalid, valid entries remain available and the record carries `aggregates_reason`, `results_reason`, or `evidence_file_ids_reason` as applicable.
 
 Export a measured zero as `0`. Use `value: null` and a `reason` code for an undefined measurement or named result. The API expands recognized codes such as `NO_TIMING_SAMPLES` to a safe `{code, message}` and uses `UNDEFINED_METRIC` otherwise. Non-finite values are invalid. Status and reason wrappers in the response are added by the backend.
 
