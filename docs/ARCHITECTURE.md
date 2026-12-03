@@ -111,7 +111,7 @@ The shared core has no dependencies on the HTTP adapter, dashboard, database, or
 | --- | --- |
 | Dashboard | Next.js App Router on Node.js with TypeScript. Use the course-selected Tailwind CSS, shadcn/ui, and Recharts for the five views. A self-hosted Node.js build serves route links and the local API forwarding boundary. [Next.js installation](https://nextjs.org/docs/app/getting-started/installation) · [Self-hosting](https://nextjs.org/docs/app/getting-started/deploying) · [Rewrites](https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites) · [Chart integration](https://ui.shadcn.com/docs/components/base/chart) |
 | Local backend and storage | Python, FastAPI, Pydantic, Uvicorn, and SQLite. Use one API worker to own job execution and SQLite-backed state. [FastAPI documentation](https://fastapi.tiangolo.com/) · [Uvicorn settings](https://uvicorn.dev/settings/) · [SQLite transactions](https://sqlite.org/lang_transaction.html) |
-| Training and inference | Python/NumPy shared core. Offline notebooks or scripts produce the installed numeric bundle and experiment evidence. [NumPy loading](https://numpy.org/doc/stable/reference/generated/numpy.load.html) |
+| Training and inference | Python/NumPy shared core. Offline Python modules own preparation, training, evaluation and export. Every phase M1–M7 includes a Jupyter notebook that calls those modules to demonstrate and verify its outputs. [NumPy loading](https://numpy.org/doc/stable/reference/generated/numpy.load.html) |
 
 Pin tested dependency versions in implementation manifests and lockfiles. Record the runtime versions and hardware used for the benchmark and rehearsal. Treat generated UI source as part of the dashboard and prepare all runtime assets locally.
 

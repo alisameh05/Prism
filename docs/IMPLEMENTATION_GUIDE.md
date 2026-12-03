@@ -130,7 +130,7 @@ Prism/
 │
 ├── ML/                           # Offline workspace for Track A
 │   ├── README.md                 # Setup, commands, evidence, and recovery
-│   ├── notebooks/m1/             # Optional fixture lessons and aggregate plots
+│   ├── notebooks/                # Required phase companions, indexed in notebooks/README.md
 │   ├── Dataset/                  # Existing local WAMM downloads, ignored in Git
 │   ├── data/                     # Prepared rows and split membership, ignored in Git
 │   ├── runs/                     # Local run configuration, measurements, and results, ignored in Git
@@ -169,7 +169,7 @@ Prism/
 
 ### How the ML modules fit together
 
-Run the repeatable workflow through `python -m prism_ml` from `ML/`. The CLI verifies the source, runs preparation, publishes artifacts, and signals M2 readiness. The optional [JupyterLab lessons](../ML/notebooks/README.md) call the same Python functions with inert fixtures and read aggregate reports from local runs. Keep archives, extracted databases, prepared rows, and training runs in Git-ignored storage.
+Run the repeatable workflow through `python -m prism_ml` from `ML/`. The CLI verifies the source, runs preparation, publishes artifacts, and signals M2 readiness. The required M1–M7 [JupyterLab companions](../ML/notebooks/README.md) call the same Python functions with inert fixtures and read aggregate reports from local runs. Keep archives, extracted databases, prepared rows, and training runs in Git-ignored storage.
 
 M1 verifies, cleans, and groups the source. M2 verifies the handoff, assigns whole groups to approximately 70/15/15 train, validation, and test partitions, proves class coverage in each, freezes validation and test membership, and fits preprocessing on training data. M3–M5 use reproducible examples and training modules to implement and study Logistic Regression, Decision Tree, and ANN with Python and NumPy. M6 selects configurations on validation data and evaluates the selected models on the common frozen test set. M7 verifies runtime parity and exports [bundle v1](API.md#model-bundle-v1) for the backend. Training and runtime reuse root `core/` for preprocessing, label validation, and forward prediction.
 
@@ -351,6 +351,8 @@ Track A runs in `ML/` and imports `core/` for shared preprocessing, label valida
 
 ### Phase M1: WAMM Dataset Verification, Cleaning & Duplicate Grouping
 
+- **Python and notebook acceptance.** Verify the preparation modules with the three M1 lessons on dataset verification, cleaning, exploration and grouping.
+
 - **Goal:** Verify the pinned WAMM `DS_Augmented_v2.db.xz` archive, audit labels, clean invalid rows, and group exact and near-duplicate HTTP requests before splitting.
 - **Requirements covered:** [FR-1](PRD.md#features-and-requirements), [OQ-9](PRD.md#oq-9-dataset-and-training-budget), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-DATA-01](TRD.md#dataset-and-feature-pipeline), `AC-01`.
 
@@ -378,6 +380,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 
 ### Phase M2: Disjoint 70/15/15 Splits, 25k Pilot Budget & Shared Feature Fitting
 
+- **Python and notebook acceptance.** Use the split, preprocessing and measurement modules to demonstrate disjoint groups, class coverage, training-only feature fitting and interpretation of a pilot budget report.
+
 - **Goal:** Create frozen group-disjoint train/validation/test partitions, measure the 25,000-row pilot budget on the demo laptop, select the common training subset size, and fit `core/features.py` on training data only.
 - **Requirements covered:** [OQ-9](PRD.md#oq-9-dataset-and-training-budget), [RULE-2](PRD.md#rules), [AD-2](ARCHITECTURE.md#ad-2--shared-inference-core-and-an-offline-training-boundary-adopted), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-DATA-02–04](TRD.md#dataset-and-feature-pipeline), `AC-01`, `AC-02`.
 - **Implementation tasks:**
@@ -392,6 +396,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 
 ### Phase M3: Stage 1 Binary Classification Learning Milestone
 
+- **Python and notebook acceptance.** Use the binary training modules to trace a prediction and update, check gradients and inspect milestone results.
+
 - **Goal:** Complete and record the mandatory Stage 1 binary classification milestone (`Normal` = `0` vs. `Malicious` = `1`) across the from-scratch formulations before final multiclass training.
 - **Requirements covered:** [RULE-7](PRD.md#rules), [TR-ML-02](TRD.md#model-implementation), [TR-ML-03](TRD.md#model-implementation), PDF Section 5 (p. 7).
 - **Implementation tasks:**
@@ -403,6 +409,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Verification gate:** Finite-difference gradient check passes on binary Logistic Regression ($\|\nabla_{\text{analytical}} - \nabla_{\text{numerical}}\|_\infty < 10^{-5}$) and binary validation metrics are logged.
 
 ### Phase M4: Stage 2 Multiclass From-Scratch Models (Python & NumPy Only)
+
+- **Python and notebook acceptance.** Provide a companion for each of Logistic Regression, Decision Tree and ANN. Call its trainer, explain its mathematics and verify parity after export and reload.
 
 - **Goal:** Implement the three independent multiclass classifiers from scratch using Python and NumPy without scikit-learn, TensorFlow, or PyTorch learning code.
 - **Requirements covered:** [FR-2](PRD.md#features-and-requirements), [RULE-1](PRD.md#rules), [TR-ML-01–05](TRD.md#model-implementation), `AC-03`–`AC-11`.
@@ -432,6 +440,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 
 ### Phase M5: Reproducible Mathematical Experiments
 
+- **Python and notebook acceptance.** Run the Python experiment modules from notebooks to compare optimizers, regularization and tree depth. Plot the results and interpret each controlled comparison.
+
 - **Goal:** Execute and export the required mathematical experiments for the Mathematical Foundations course and Model Benchmark page.
 - **Requirements covered:** [FR-3](PRD.md#features-and-requirements), [SM-2](PRD.md#success-metrics), [OQ-10](PRD.md#oq-10-model-baselines-and-selection), [TR-EVAL-05](TRD.md#evaluation-and-evidence), `AC-07`–`AC-11`, `AC-20`, optional `AC-23`–`AC-24`.
 - **Implementation tasks (`ML/prism_ml/experiments/`):**
@@ -446,6 +456,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Verification gate:** Each experiment runs from a recorded command and writes its configuration, results, and applicable plots under `ML/runs/`. M7 exports the selected evidence into `artifacts/bundle_v1/evidence/`.
 
 ### Phase M6: Validation Model Selection, Held-Out Test Benchmark & Computational Metrics
+
+- **Python and notebook acceptance.** Use the evaluation modules to select on validation data, then inspect the frozen model’s held-out benchmark and computational metrics.
 
 - **Goal:** Select each model's winning configuration by validation macro F1, freeze models, and run the single unbiased comparison on the reserved held-out test split.
 - **Requirements covered:** [FR-3](PRD.md#features-and-requirements), [SM-1](PRD.md#success-metrics), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-EVAL-01–04](TRD.md#evaluation-and-evidence), `AC-12`, `AC-13`.
@@ -464,6 +476,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Verification gate:** Independent verification test recomputes all metrics from exported test predictions and ground-truth labels and confirms exact equality with `benchmark.json`.
 
 ### Phase M7: Bundle v1 Exporter, Sample Pack & Parity Fixture Generation
+
+- **Python and notebook acceptance.** Use the exporter and reader to demonstrate bundle creation, sample-pack generation and parity fixture verification.
 
 - **Goal:** Package the winning trained models, preprocessing, labels, benchmark evidence, held-out simulation samples, and parity test fixtures into `artifacts/`.
 - **Requirements covered:** [OQ-11](PRD.md#oq-11-prediction-and-artifact-contract), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [AD-4](ARCHITECTURE.md#ad-4--versioned-bundle-and-independent-readiness-adopted), [TR-API-01](TRD.md#model-artifacts-and-api), [TR-API-06](TRD.md#model-artifacts-and-api), [Model bundle v1](API.md#model-bundle-v1).
@@ -572,7 +586,7 @@ Use this checklist to sign off every course acceptance criterion (`AC-01`–`AC-
 | **AC-17** (Mandatory) | Request history & security alerts work (`FR-5`, `TR-STORE-01–03`) | Phase B3, B6, I2 | Atomic request + malicious alert save, search/filter history, alert-to-request navigation |
 | **AC-18** (Mandatory) | All five dashboard pages are functional (`FR-6`, `TR-UI-01–06`) | Phase B6, B7, I2 | Overview, Live Traffic & History, Threat Analysis, Testing Lab, Model Benchmark wired to API |
 | **AC-19** (Mandatory) | Dashboard displays genuine model predictions (`FR-7`, `RULE-5`, `TR-API-06`, `TR-REL-02`) | Phase M7, I1, I2 | All 3 models report `source: "trained"` and pass `test_parity.py` |
-| **AC-20** (Mandatory) | Mathematical experiments are documented (`FR-3`, `SM-2`, `TR-EVAL-05`, `TR-UI-06`) | Phase M5, B7, I2 | Runnable notebooks/scripts and results indexed and downloadable from Model Benchmark |
+| **AC-20** (Mandatory) | Mathematical experiments are documented (`FR-3`, `SM-2`, `TR-EVAL-05`, `TR-UI-06`) | Phase M5, B7, I2 | Runnable companion notebooks, Python experiment code and results indexed and downloadable from Model Benchmark |
 | **AC-21** (Mandatory) | Application runs locally (`FR-7`, `SM-3`, `AD-1`, `AD-9`, `TR-PLAT-01–03`, `TR-REL-02`) | Phase B1, I2, I3 | Full `UJ-1` rehearsal passes on demo laptop with external network disabled |
 | **AC-22** (Mandatory) | External design system consistently applied (`FR-6`, `TR-UI-07`) | Completed in `web/` + Phase I2 | [DESIGN.md](DESIGN.md) tokens and [EXPERIENCE.md](EXPERIENCE.md) states preserved after API wiring |
 | **AC-23** (Recommended) | Previously unseen attack variations evaluated (`TR-EVAL-05`) | Phase M5 | Generalization experiment evaluated separately from frozen test split and indexed in Benchmark |
