@@ -1112,7 +1112,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "aggregates": {
               "type": "object",
               "additionalProperties": { "$ref": "#/$defs/BenchmarkExportedObservation", "unevaluatedProperties": false }
-            }
+            },
+            "aggregates_reason": { "$ref": "#/$defs/ReadinessReason" }
           },
           "unevaluatedProperties": false
         } }
@@ -1147,7 +1148,14 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
                   } } }
                 }
               },
-              "patternProperties": { ".+": { "$ref": "#/$defs/BenchmarkComputationalMetric" } }
+              "patternProperties": {
+                ".+": { "$ref": "#/$defs/BenchmarkComputationalMetric" },
+                "^(training_wall_time|peak_training_ram|inference_latency|throughput)$": {
+                  "properties": { "record": { "if": { "type": "object" }, "then": {
+                    "required": ["cohort"], "properties": { "cohort": { "type": "object" } }
+                  } } }
+                }
+              }
             }
           },
           "additionalProperties": false
@@ -1199,6 +1207,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
               "additionalProperties": false
             },
             "results": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentResult" } },
+            "results_reason": { "$ref": "#/$defs/ReadinessReason" },
             "evidence_file_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } }
           },
           "additionalProperties": false
@@ -1261,7 +1270,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "label_verification": { "type": ["object", "null"] },
             "cleaning": { "type": ["object", "null"] },
             "duplicate_grouping": { "type": ["object", "null"] },
-            "training_subset": { "type": ["object", "null"] }
+            "training_subset": { "type": ["object", "null"] },
+            "context_reasons": { "type": "object", "additionalProperties": { "$ref": "#/$defs/ReadinessReason" } }
           },
           "additionalProperties": false
         } }
@@ -2709,13 +2719,15 @@ Multiclass precision, recall, and F1 use the averaging named for each metric in 
 
 The optional `computational`, `experiments`, and `dataset_preparation` members of `benchmark.json` are read independently of validation and held-out results. The API returns these sections for every verified benchmark, including identity-only artifacts. A record uses `{status, reason, record}`. `current` has a null reason. `historical` preserves the record and its original provenance with `EVIDENCE_PROVENANCE_MISMATCH`. `unavailable` carries a null record and `EVIDENCE_RECORD_MISSING` or `EVIDENCE_RECORD_INVALID`. The backend checks and snapshots the export at startup. It serves the exported measurements during reads.
 
-**Computational.** In the artifact, map supported model IDs to objects with `dataset_revision`, `model_version`, `measurement_conditions`, and `metrics`. Conditions contain `hardware`, `software_versions`, and `timing_protocol`. Supply whichever named metrics apply: `training_wall_time`, `peak_training_ram`, `inference_latency`, `throughput`, and `serialized_model_size`. Each metric has `value` and its exported `unit`. Include `cohort` where applicable and a nonblank `scope` for inference latency, such as `preprocessing and prediction` or `prediction only`. An optional `aggregates` map gives named values in the same unit, scope, and cohort. The response includes all three model IDs and adds a status to each model and to each metric of a readable model record.
+**Computational.** In the artifact, map supported model IDs to objects with `dataset_revision`, `model_version`, `measurement_conditions`, and `metrics`. Conditions contain `hardware`, `software_versions`, and `timing_protocol`. Supply whichever named metrics apply: `training_wall_time`, `peak_training_ram`, `inference_latency`, `throughput`, and `serialized_model_size`. Each metric has `value` and its exported `unit`. Include `cohort` for time, RAM, latency, and throughput measurements. For inference latency, include a nonblank `scope`, such as `preprocessing and prediction` or `prediction only`. An optional `aggregates` map gives named values in the same unit, scope, and cohort. The response includes all three model IDs and adds a status to each model and to each metric of a readable model record.
 
 **Experiments.** In the artifact, map experiment IDs to records with `model_id`, `model_version`, `dataset_revision`, `configuration`, `seed`, `changed_variable`, `cohort`, `protocol`, `measurement_conditions` (`hardware` and `software_versions`), and `results`. Optional `evidence_file_ids` are opaque IDs from the export. The read retains them for linking to indexed evidence. Each result has a `value` and may supply a `unit` or its own `cohort`. Use named results for training and validation curves, optimizer or regularization comparisons, tree depth and complexity, and generalization measurements. Values support scalar measurements, arrays of points, and structured comparisons. The response places individually tagged experiments under `experiments.records` and tags each result. The collection status is `current` if any experiment is current and `historical` if all readable experiments are historical.
 
 **Dataset preparation.** Export `dataset_revision`, `label_schema_version`, ordered `class_ids`, `splits`, and `preprocessing`. Each `train`, `validation`, and `test` split supplies a distinct `split_id`, `size`, and `label_support` whose class counts add up to `size`. Preprocessing includes `feature_schema_version`, ordered `feature_names`, `fit_split_id`, and `preprocessor_sha256` for the shared fitted component. Supply `label_verification`, `cleaning`, `duplicate_grouping`, and `training_subset` as objects where available. Use `training_subset` to retain the measured candidates, resource conditions, selection rationale, and chosen subset. These objects carry exporter context as supplied.
 
 A cohort supplies `split`, `split_id`, and `sample_count`. Its optional `dataset_revision` identifies a different dataset when needed. `train`, `validation`, and `test` match their uniquely identified installed splits. `external` identifies a cohort outside the installed split map and retains its provenance as historical. Model evidence must match the installed benchmark identity, trained revision, and record dataset before it is current. A result with its own cohort is checked against that cohort. Dataset preparation also checks the installed label and feature order, split IDs, training fit split, and fitted preprocessor digest.
+
+A computational model record is current when it has at least one current metric. A current experiment requires a matching experiment cohort and at least one current result. Each child still reports its own state. Invalid aggregate values and invalid optional dataset context appear as null with a reason in the aggregate entry or in `context_reasons`. Invalid names are omitted, with `aggregates_reason` or `results_reason` on the containing record.
 
 Export a measured zero as `0`. Use `value: null` and a `reason` code for an undefined measurement or named result. The API expands recognized codes such as `NO_TIMING_SAMPLES` to a safe `{code, message}` and uses `UNDEFINED_METRIC` otherwise. Non-finite values are invalid. Status and reason wrappers in the response are added by the backend.
 

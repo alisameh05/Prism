@@ -5,11 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import re
-from typing import Annotated, Literal, Mapping, Self, Union
+from typing import Annotated, Generic, Literal, Mapping, Self, TypeVar, Union
 
 from pydantic import (
     AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, NonNegativeInt, PositiveInt,
-    ValidationError, model_validator,
+    TypeAdapter, ValidationError, model_validator,
 )
 from typing_extensions import TypeAliasType
 
@@ -62,6 +62,7 @@ ExportedJson = TypeAliasType("ExportedJson", Union[
     bool, int, Annotated[float, BeforeValidator(_decimal_to_number)], None,
 ])
 ExportedObject = dict[IdentityText, ExportedJson]
+EXPORTED_OBJECT = TypeAdapter(ExportedObject, config=ConfigDict(strict=True, allow_inf_nan=False))
 Split = Literal["train", "validation", "test"]
 ModelId = Literal["logistic_regression", "decision_tree", "ann"]
 EVIDENCE_ID_PATTERN = r"[A-Za-z0-9_-]{1,128}"
@@ -84,8 +85,11 @@ class TimingConditions(Conditions):
     timing_protocol: IdentityText
 
 
-class Observation(EvidenceRecord):
-    value: NonNegativeNumber | None
+MeasurementValue = TypeVar("MeasurementValue")
+
+
+class Measurement(EvidenceRecord, Generic[MeasurementValue]):
+    value: MeasurementValue
     reason: IdentityText | None = Field(default=None, exclude=True)
 
     def to_dict(self) -> dict[str, object]:
@@ -95,16 +99,22 @@ class Observation(EvidenceRecord):
         return record
 
 
+Observation = Measurement[NonNegativeNumber | None]
+
+
 class ComputationalMetric(Observation):
     unit: IdentityText
     cohort: Cohort | None = None
     scope: IdentityText | None = None
-    aggregates: dict[IdentityText, Observation] = Field(default_factory=dict, exclude=True)
+    aggregates: object = Field(default=None, exclude=True)
 
     def to_dict(self) -> dict[str, object]:
         record = super().to_dict()
         if "aggregates" in self.model_fields_set:
-            record["aggregates"] = {name: aggregate.to_dict() for name, aggregate in self.aggregates.items()}
+            aggregates = _valid_named_values(self.aggregates)
+            record["aggregates"] = {name: _read_aggregate(value) for name, value in aggregates.items()}
+            if not isinstance(self.aggregates, dict) or len(aggregates) != len(self.aggregates):
+                record["aggregates_reason"] = INVALID.to_dict()
         return record
 
 
@@ -115,17 +125,9 @@ class ComputationalRecord(EvidenceRecord):
     metrics: dict[str, object]
 
 
-class ExperimentResult(EvidenceRecord):
-    value: ExportedJson
+class ExperimentResult(Measurement[ExportedJson]):
     unit: IdentityText | None = None
     cohort: Cohort | None = None
-    reason: IdentityText | None = Field(default=None, exclude=True)
-
-    def to_dict(self) -> dict[str, object]:
-        record = self.model_dump(mode="json", exclude_unset=True)
-        if self.value is None:
-            record["reason"] = _undefined_reason(self.reason)
-        return record
 
 
 class ExperimentRecord(EvidenceRecord):
@@ -138,7 +140,7 @@ class ExperimentRecord(EvidenceRecord):
     cohort: Cohort
     protocol: IdentityText
     measurement_conditions: Conditions
-    results: dict[IdentityText, object]
+    results: dict[str, object]
     evidence_file_ids: Annotated[tuple[EvidenceId, ...], Field(strict=False)] = ()
 
 
@@ -161,10 +163,10 @@ class DatasetPreparation(EvidenceRecord):
     class_ids: TextList
     splits: dict[Split, DatasetSplit]
     preprocessing: FittedPreprocessing
-    label_verification: ExportedObject | None = None
-    cleaning: ExportedObject | None = None
-    duplicate_grouping: ExportedObject | None = None
-    training_subset: ExportedObject | None = None
+    label_verification: object = Field(default=None, exclude=True)
+    cleaning: object = Field(default=None, exclude=True)
+    duplicate_grouping: object = Field(default=None, exclude=True)
+    training_subset: object = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def validate_split_support(self) -> Self:
@@ -177,6 +179,22 @@ class DatasetPreparation(EvidenceRecord):
             if split.label_support.keys() != class_ids or sum(split.label_support.values()) != split.size:
                 raise ValueError("Label support must cover the recorded classes and split size.")
         return self
+
+    def to_dict(self) -> dict[str, object]:
+        record = self.model_dump(mode="json", exclude_unset=True)
+        reasons = {}
+        for name in ("label_verification", "cleaning", "duplicate_grouping", "training_subset"):
+            if name not in self.model_fields_set:
+                continue
+            value = getattr(self, name)
+            try:
+                record[name] = EXPORTED_OBJECT.validate_python(value) if value is not None else None
+            except ValidationError:
+                record[name] = None
+                reasons[name] = INVALID.to_dict()
+        if reasons:
+            record["context_reasons"] = reasons
+        return record
 
 
 COMPUTATIONAL_METRICS = (
@@ -227,6 +245,25 @@ def _undefined_reason(reason: str | None) -> dict[str, str]:
     return UNDEFINED_REASONS.get(reason or "", UNDEFINED).to_dict()
 
 
+def _valid_named_values(value: object) -> dict[str, object]:
+    fields = {}
+    if isinstance(value, dict):
+        for name, data in value.items():
+            try:
+                nonblank_utf8_byte_length(name)
+            except ValueError:
+                continue
+            fields[name] = data
+    return fields
+
+
+def _read_aggregate(value: object) -> dict[str, object]:
+    try:
+        return Observation.model_validate(value).to_dict()
+    except ValidationError:
+        return {"value": None, "reason": INVALID.to_dict()}
+
+
 def _readable(record: dict[str, object], current: bool) -> dict[str, object]:
     return {
         "status": "current" if current else "historical",
@@ -241,6 +278,8 @@ def _computational_metric(
     try:
         metric = ComputationalMetric.model_validate(value)
     except ValidationError:
+        return _unavailable(value)
+    if name != "serialized_model_size" and metric.cohort is None:
         return _unavailable(value)
     if name == "inference_latency" and metric.scope is None:
         return _unavailable(value)
@@ -259,6 +298,7 @@ def _computational_record(model_id: str, value: object, context: RecordContext) 
     }
     if all(metric["record"] is None for metric in metrics.values()):
         return _unavailable(value)
+    current = any(metric["status"] == "current" for metric in metrics.values())
     return _readable({**record.model_dump(mode="json", exclude={"metrics"}), "metrics": metrics}, current)
 
 
@@ -284,12 +324,18 @@ def _experiment_record(value: object, context: RecordContext) -> dict[str, objec
     current_model = context.model_matches(record.model_id, record.model_version, record.dataset_revision)
     results = {
         name: _experiment_result(result, current_model, record.cohort, context)
-        for name, result in record.results.items()
+        for name, result in _valid_named_values(record.results).items()
     }
     if all(result["record"] is None for result in results.values()):
         return _unavailable(value)
     metadata = record.model_dump(mode="json", exclude={"results"}, exclude_unset=True)
-    return _readable({**metadata, "results": results}, current_model and context.cohort_matches(record.cohort))
+    if len(results) != len(record.results):
+        metadata["results_reason"] = INVALID.to_dict()
+    current = (
+        context.cohort_matches(record.cohort)
+        and any(result["status"] == "current" for result in results.values())
+    )
+    return _readable({**metadata, "results": results}, current)
 
 
 def read_experiments(value: object, context: RecordContext) -> dict[str, object]:
@@ -310,4 +356,4 @@ def read_dataset_preparation(value: object, context: RecordContext) -> dict[str,
         record = DatasetPreparation.model_validate(value)
     except ValidationError:
         return _unavailable(value)
-    return _readable(record.model_dump(mode="json", exclude_unset=True), context.dataset_matches(record))
+    return _readable(record.to_dict(), context.dataset_matches(record))

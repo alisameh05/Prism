@@ -374,13 +374,19 @@ class BenchmarkApiTests(unittest.TestCase):
                         "value": 123, "unit": "s",
                         "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 100},
                     },
-                    "peak_training_ram": {"value": 6144, "unit": "KiB"},
+                    "peak_training_ram": {
+                        "value": 6144, "unit": "KiB",
+                        "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 100},
+                    },
                     "inference_latency": {
                         "value": 37.125, "unit": "us", "scope": "Prediction only",
                         "cohort": {"split": "test", "split_id": artifact["split_id"], "sample_count": 4},
                         "aggregates": {"p95": {"value": 80.5}, "min": {"value": 0}},
                     },
-                    "throughput": {"value": 480, "unit": "requests/s"},
+                    "throughput": {
+                        "value": 480, "unit": "requests/s",
+                        "cohort": {"split": "test", "split_id": artifact["split_id"], "sample_count": 4},
+                    },
                     "serialized_model_size": {"value": 25, "unit": "bytes"},
                 },
             },
@@ -557,7 +563,9 @@ class BenchmarkApiTests(unittest.TestCase):
         del artifact["dataset_preparation"]
         metrics = artifact["computational"]["ann"]["metrics"]
         del metrics["peak_training_ram"]
-        metrics["inference_latency"]["aggregates"].update(p99={"value": None, "reason": "NO_TIMING_SAMPLES"})
+        metrics["inference_latency"]["aggregates"].update(
+            p99={"value": None, "reason": "NO_TIMING_SAMPLES"}, max={"value": float("inf")},
+        )
         metrics["training_wall_time"]["value"] = 0
         metrics["throughput"].update(value=None, reason="NO_TIMING_SAMPLES")
         metrics["serialized_model_size"]["value"] = float("inf")
@@ -566,6 +574,7 @@ class BenchmarkApiTests(unittest.TestCase):
             invalid_result={"value": [0, float("nan")]},
             undefined_result={"value": None, "reason": "internal/fixture/error"},
         )
+        artifact["experiments"]["ann-optimizers"]["results"][""] = {"value": 1}
         self.write_evidence(artifact)
         body = self.read_benchmark()
         self.assertTrue(body["evidence_is_current"])
@@ -578,11 +587,21 @@ class BenchmarkApiTests(unittest.TestCase):
         undefined = metrics["throughput"]["record"]
         self.assertIsNone(undefined["value"])
         self.assertEqual(undefined["reason"]["code"], "NO_TIMING_SAMPLES")
-        p99 = metrics["inference_latency"]["record"]["aggregates"]["p99"]
+        latency = metrics["inference_latency"]["record"]
+        self.assertEqual(latency["value"], 37.125)
+        self.assertEqual(latency["scope"], "Prediction only")
+        self.assertEqual(latency["aggregates"]["min"]["value"], 0)
+        self.assertEqual(latency["aggregates"]["p95"]["value"], 80.5)
+        invalid_aggregate = latency["aggregates"]["max"]
+        self.assertIsNone(invalid_aggregate["value"])
+        self.assertEqual(invalid_aggregate["reason"]["code"], "EVIDENCE_RECORD_INVALID")
+        p99 = latency["aggregates"]["p99"]
         self.assertIsNone(p99["value"])
         self.assertEqual(p99["reason"]["code"], "NO_TIMING_SAMPLES")
         experiments = body["experiments"]["records"]
-        results = experiments["ann-optimizers"]["record"]["results"]
+        optimizer = experiments["ann-optimizers"]["record"]
+        self.assertEqual(optimizer["results_reason"]["code"], "EVIDENCE_RECORD_INVALID")
+        results = optimizer["results"]
         self.assertEqual(results["generalization"]["record"]["value"], 0.71)
         self.assertIsNone(results["undefined_result"]["record"]["value"])
         self.assertEqual(results["undefined_result"]["record"]["reason"]["code"], "UNDEFINED_METRIC")
@@ -606,6 +625,50 @@ class BenchmarkApiTests(unittest.TestCase):
         self.assertEqual(body["dataset_preparation"]["reason"]["code"], "EVIDENCE_RECORD_INVALID")
         self.assertEqual(body["experiments"]["status"], "current")
         self.assertEqual(body["computational"]["ann"]["status"], "current")
+
+    def test_invalid_dataset_context_keeps_verified_splits_and_preprocessing(self):
+        artifact = self.full_export_artifact()
+        artifact["dataset_preparation"]["cleaning"] = "invalid context"
+        self.write_evidence(artifact)
+        dataset = self.read_benchmark()["dataset_preparation"]
+        self.assertEqual(dataset["status"], "current")
+        self.assertIsNone(dataset["record"]["cleaning"])
+        self.assertEqual(dataset["record"]["context_reasons"]["cleaning"]["code"], "EVIDENCE_RECORD_INVALID")
+        self.assertEqual(dataset["record"]["splits"], artifact["dataset_preparation"]["splits"])
+        self.assertEqual(dataset["record"]["preprocessing"], artifact["dataset_preparation"]["preprocessing"])
+        self.assertEqual(dataset["record"]["duplicate_grouping"]["groups"], 121)
+
+    def test_only_historical_child_measurements_keep_enclosing_evidence_historical(self):
+        artifact = self.full_export_artifact()
+        metrics = artifact["computational"]["ann"]["metrics"]
+        latency = metrics["inference_latency"]
+        latency["cohort"]["split_id"] = "test-older"
+        artifact["computational"]["ann"]["metrics"] = {"inference_latency": latency}
+        experiment = artifact["experiments"]["ann-optimizers"]
+        generalization = experiment["results"]["generalization"]
+        generalization["cohort"]["split_id"] = "test-older"
+        experiment["results"] = {"generalization": generalization}
+        artifact["experiments"] = {"ann-optimizers": experiment}
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        ann = body["computational"]["ann"]
+        experiments = body["experiments"]
+        optimizer = experiments["records"]["ann-optimizers"]
+        for reading in (ann, ann["record"]["metrics"]["inference_latency"], experiments, optimizer,
+                        optimizer["record"]["results"]["generalization"]):
+            self.assertEqual(reading["status"], "historical")
+            self.assertEqual(reading["reason"]["code"], "EVIDENCE_PROVENANCE_MISMATCH")
+        self.assertEqual(optimizer["record"]["results"]["generalization"]["record"]["value"], 0.71)
+
+    def test_computational_timing_requires_cohort_and_keeps_static_model_size(self):
+        artifact = self.full_export_artifact()
+        del artifact["computational"]["ann"]["metrics"]["throughput"]["cohort"]
+        self.write_evidence(artifact)
+        metrics = self.read_benchmark()["computational"]["ann"]["record"]["metrics"]
+        self.assertEqual(metrics["throughput"]["status"], "unavailable")
+        self.assertEqual(metrics["throughput"]["reason"]["code"], "EVIDENCE_RECORD_INVALID")
+        self.assertEqual(metrics["serialized_model_size"]["status"], "current")
+        self.assertEqual(metrics["serialized_model_size"]["record"]["value"], 25)
 
     def test_api_reads_verified_startup_snapshot_without_export_inputs_at_request_time(self):
         self.write_evidence(self.full_export_artifact())
