@@ -228,3 +228,15 @@ The workflow verifies the frozen split and pilot and measures the pilot first. I
 `training_budget_log.json` is the qualification record. It captures the verification status, machine and software environment, staging decisions, candidate membership identities and class counts, and the three fits per measured candidate. The per-attempt reports under `attempts/` serve as checkpoints for runs that stop during measurement. The final log commits qualification after the selected export is staged and records the largest passing actual row count. Only qualified runs exit successfully. Use a fresh output directory for retries.
 
 For later comparative training, load the handoff with `prism_ml.training_budget.verify_selected_subset`. It verifies the published budget, original pilot provenance, frozen split IDs, canonical training group membership, and digests for `selected/preprocessor.json` and `selected/labels.json`. The selected candidate's preprocessor supplies the authoritative fitted state. Its candidate can resolve the training rows in source order. The verifier requires measured trainer evidence by default. Tests explicitly opt in to controlled fixture evidence.
+
+## Verify binary milestone inputs
+
+From `ML/`, use the [qualified M2 pilot](../docs/PHASE_M2_QUALIFICATION.md#verified-inputs), the split it came from, and their M1 handoff.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml binary-milestone --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01 --pilot-dir .\runs\m2-pilot-01 --output-dir .\runs\m3-inputs-01
+```
+
+The command verifies the handoff, split, whole-group pilot, ordered labels, and fitted preprocessor. It maps each row's `normal` label to 0 and every other verified class to 1, including rows with conflicting labels inside a group. The saved pilot preprocessor transforms both cohorts. The held-out test partition is checked as part of split verification and supplies no features or targets.
+
+The command prints the pilot candidate ID and validation split ID with both class counts and publishes aggregate `binary_inputs.json` to a fresh directory. A rejected run prints a stage and reason and preserves earlier reports. This step prepares inputs for later binary model fits. Work the counts by hand in the [M3 input notebook](notebooks/m3/01_binary_milestone_inputs.ipynb).

@@ -23,7 +23,7 @@ from core.contracts import (
 )
 from core.features import Preprocessor
 
-from .data_prep.handoff import VerifiedHandoff
+from .data_prep.handoff import GroupedRows as CandidateRows, VerifiedHandoff, read_grouped_cohort
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import VerifiedSplit, _identity, _json_bytes, verify_split
@@ -46,15 +46,6 @@ class VerifiedPilot:
 
 
 @dataclass(frozen=True)
-class CandidateRows:
-    """Verified candidate rows in the original M1 source order."""
-
-    row_ids: tuple[str, ...]
-    request_texts: tuple[str, ...]
-    label_indices: tuple[int, ...]
-
-
-@dataclass(frozen=True)
 class ResolvedCandidate:
     """Verified membership and artifacts, ready to load training rows."""
 
@@ -65,7 +56,9 @@ class ResolvedCandidate:
     def read_rows(self) -> CandidateRows:
         class_rows = self.pilot.manifest["class_rows"]
         try:
-            rows = _training_rows(self.handoff, self.group_rows, class_rows)
+            rows = read_grouped_cohort(
+                self.handoff, self.group_rows, class_rows, stage="pilot", mismatch_reason="invalid_candidate",
+            )
         except OSError:
             raise PreparationError("pilot", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
         fitted = Preprocessor.fit(rows.request_texts)
@@ -184,39 +177,6 @@ def _select_candidate(split: VerifiedSplit, target: object) -> _Candidate:
     )
 
 
-def _training_rows(
-    handoff: VerifiedHandoff, expected_groups: dict[str, int], expected_classes: dict[str, int]
-) -> CandidateRows:
-    """Collect only candidate rows and prove every selected group was read in full."""
-    path = handoff.grouped_rows_path
-    indices = {entry.class_id: entry.index for entry in handoff.label_map.classes}
-    actual: Counter[str] = Counter()
-    class_rows: Counter[str] = Counter()
-    digest = hashlib.sha256()
-    ids: list[str] = []
-    texts: list[str] = []
-    labels: list[int] = []
-    try:
-        with path.open("rb") as stream:
-            for line in stream:
-                digest.update(line)
-                row = json.loads(line)
-                group_id = row["group_id"]
-                if group_id in expected_groups:
-                    ids.append(row["row_id"])
-                    texts.append(row["request_text"])
-                    labels.append(indices[row["class_id"]])
-                    actual[group_id] += 1
-                    class_rows[row["class_id"]] += 1
-    except (KeyError, TypeError, ValueError, RecursionError):
-        raise PreparationError("pilot", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
-    if digest.hexdigest() != handoff.artifact_digests[path.name]:
-        raise PreparationError("pilot", "m1_rows_changed", "M1 grouped rows changed after split verification.")
-    if actual != expected_groups or class_rows != expected_classes:
-        raise PreparationError("pilot", "invalid_candidate", "Selected rows do not match the verified whole groups.")
-    return CandidateRows(tuple(ids), tuple(texts), tuple(labels))
-
-
 def _ref(path: str, payload: bytes) -> ComponentRef:
     return ComponentRef(path, hashlib.sha256(payload).hexdigest())
 
@@ -301,7 +261,10 @@ def _publish_candidate(split: VerifiedSplit, candidate: _Candidate, output_dir: 
         raise PreparationError("pilot", "output_dir_exists", "Supply a fresh output directory.")
     try:
         expected_groups = {group.group_id: group.rows for group in candidate.groups}
-        preprocessor = Preprocessor.fit(_training_rows(split.handoff, expected_groups, candidate.class_rows).request_texts)
+        rows = read_grouped_cohort(
+            split.handoff, expected_groups, candidate.class_rows, stage="pilot", mismatch_reason="invalid_candidate",
+        )
+        preprocessor = Preprocessor.fit(rows.request_texts)
         label_map = split.handoff.label_map
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".staging-pilot-", dir=output_dir.parent) as scratch:

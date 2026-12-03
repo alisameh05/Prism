@@ -1,5 +1,6 @@
 """Integrity checks shared by the M1 producer and the M2-facing reader."""
 
+from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import json
@@ -38,6 +39,50 @@ class VerifiedHandoff:
     retained_class_counts: dict[str, int]
     group_size_distribution: dict[int, int]
     artifact_digests: dict[str, str]
+
+
+@dataclass(frozen=True)
+class GroupedRows:
+    """Rows of a verified cohort in M1 source order."""
+
+    row_ids: tuple[str, ...]
+    request_texts: tuple[str, ...]
+    label_indices: tuple[int, ...]
+
+
+def read_grouped_cohort(
+    handoff: VerifiedHandoff, expected_groups: dict[str, int], expected_classes: dict[str, int],
+    *, stage: str, mismatch_reason: str,
+) -> GroupedRows:
+    """Collect only the requested whole groups and verify the bytes used to select them."""
+    path = handoff.grouped_rows_path
+    indices = {entry.class_id: entry.index for entry in handoff.label_map.classes}
+    group_rows: Counter[str] = Counter()
+    class_rows: Counter[str] = Counter()
+    digest = hashlib.sha256()
+    ids: list[str] = []
+    texts: list[str] = []
+    labels: list[int] = []
+    try:
+        with path.open("rb") as stream:
+            for line in stream:
+                digest.update(line)
+                row = json.loads(line)
+                group_id = row["group_id"]
+                if group_id in expected_groups:
+                    class_id = row["class_id"]
+                    ids.append(row["row_id"])
+                    texts.append(row["request_text"])
+                    labels.append(indices[class_id])
+                    group_rows[group_id] += 1
+                    class_rows[class_id] += 1
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise PreparationError(stage, "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
+    if digest.hexdigest() != handoff.artifact_digests[path.name]:
+        raise PreparationError(stage, "m1_rows_changed", "M1 grouped rows changed after split verification.")
+    if group_rows != expected_groups or class_rows != expected_classes:
+        raise PreparationError(stage, mismatch_reason, "Selected rows do not match the verified whole groups.")
+    return GroupedRows(tuple(ids), tuple(texts), tuple(labels))
 
 
 def _read_json(path: Path) -> dict:

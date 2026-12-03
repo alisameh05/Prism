@@ -11,7 +11,7 @@ import tempfile
 from typing import Any
 
 from .data_prep.grouping import GROUPING_RULE_VERSION, exact_signature, group_id_from_anchor
-from .data_prep.handoff import HANDOFF_VERSION, VerifiedHandoff, verify_handoff
+from .data_prep.handoff import HANDOFF_VERSION, GroupedRows, VerifiedHandoff, read_grouped_cohort, verify_handoff
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .split_allocation import DEFAULT_SEED, PARTITIONS, RULE_VERSION, TARGET_PERCENT, Group, allocate
@@ -31,10 +31,22 @@ class VerifiedSplit:
     manifest: dict[str, Any]
     partition_by_group: dict[str, str]
     train_groups: tuple[Group, ...]
+    validation_groups: tuple[Group, ...]
 
     @property
     def split_ids(self) -> dict[str, str]:
         return {name: self.manifest["partitions"][name]["split_id"] for name in PARTITIONS}
+
+    def read_validation_rows(self) -> GroupedRows:
+        """Read all frozen validation rows and verify group and class support."""
+        try:
+            return read_grouped_cohort(
+                self.handoff, {group.group_id: group.rows for group in self.validation_groups},
+                self.manifest["partitions"]["validation"]["class_rows"],
+                stage="validation", mismatch_reason="invalid_cohort",
+            )
+        except OSError:
+            raise PreparationError("validation", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
 
 
 def _seed(value: object) -> int:
@@ -248,9 +260,11 @@ def verify_split(
             raise PreparationError("split", "split_allocation_mismatch", "Membership differs from the recorded allocation rule and seed.")
     except (OSError, ValueError, RecursionError):
         raise PreparationError("split", "invalid_split_manifest", "Cannot read the frozen split evidence.") from None
-    return VerifiedSplit(handoff, expected, assignments, tuple(
-        group for group in groups if assignments[group.group_id] == "train"
-    ))
+    return VerifiedSplit(
+        handoff, expected, assignments,
+        tuple(group for group in groups if assignments[group.group_id] == "train"),
+        tuple(group for group in groups if assignments[group.group_id] == "validation"),
+    )
 
 
 def freeze_split(
