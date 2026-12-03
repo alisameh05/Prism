@@ -13,6 +13,7 @@ from backend.api.saved_read_route import OpaqueId, QueryInteger, SavedReadRoute
 from backend.errors import api_error
 from backend.overview_storage import read_overview_saved
 from backend.saved_records import SQLITE_MAX_INTEGER, InvalidSavedScope, Provider, SavedRecordNotFound, SavedScope
+from backend.services.benchmark_evidence import EVIDENCE_UNAVAILABLE
 from backend.services.readiness import ReadinessReason, read_readiness
 from backend.services.registry import ModelRegistry
 from core.contracts import MODEL_IDS
@@ -43,23 +44,36 @@ def _benchmark_panel(registry: ModelRegistry, selected_model_id: str | None) -> 
     try:
         model = registry.get_model(selected_model_id) if selected_model_id is not None else None
         evidence = registry.benchmark_evidence
+        summary = None
         if model is None:
             reason = ReadinessReason("MODEL_NOT_SELECTED", "Select a model to view its benchmark.")
         elif model.status != "ready":
             reason = ReadinessReason("MODEL_UNAVAILABLE", "The selected model is currently unavailable.")
-        elif evidence.reason is not None:
-            reason = evidence.reason
         else:
-            reason = ReadinessReason("BENCHMARK_SCORES_UNAVAILABLE", "Matching held-out benchmark scores are unavailable.")
+            benchmark = registry.benchmark
+            if benchmark is not None:
+                summary = benchmark.current_held_out_summary(model.model_id)
+            if summary is not None:
+                reason = None
+            elif benchmark is None or not benchmark.held_out_evidence_matches(model.model_id):
+                reason = EVIDENCE_UNAVAILABLE
+            else:
+                reason = ReadinessReason(
+                    "BENCHMARK_SCORES_UNAVAILABLE", "Matching held-out benchmark scores are unavailable.",
+                )
         return _checked_panel({
-            "status": "unavailable", "reason": reason.to_dict(), "selected_model_id": selected_model_id,
+            "status": "available" if summary is not None else "unavailable",
+            "reason": reason.to_dict() if reason is not None else None,
+            "selected_model_id": selected_model_id,
             "model": model.to_readiness_dict() if model is not None else None,
             "evidence_readiness": evidence.to_dict(),
+            "data": summary,
         })
     except Exception:
         logger.error("Overview benchmark readiness could not be loaded.")
         return {
             "status": "unavailable", "selected_model_id": selected_model_id, "model": None, "evidence_readiness": None,
+            "data": None,
             "reason": ReadinessReason("BENCHMARK_UNAVAILABLE", "Benchmark readiness could not be loaded.").to_dict(),
         }
 

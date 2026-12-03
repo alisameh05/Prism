@@ -1,5 +1,6 @@
 """Verify Overview and its drill-downs through the public FastAPI routes."""
 
+from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -13,7 +14,8 @@ from backend.main import create_app
 from backend.storage import admit_simulation, connect_database, insert_prediction_records
 from backend.tests.api_contract import published_api_validator
 from backend.tests.test_bundle_and_readiness import (
-    build_valid_bundle, default_ann_arrays, default_decision_tree_arrays, write_valid_benchmark_evidence,
+    build_valid_bundle, default_ann_arrays, default_decision_tree_arrays, update_benchmark_digest,
+    write_valid_benchmark_evidence,
 )
 
 
@@ -22,6 +24,7 @@ HISTORY = "/api/v1/requests/query"
 ALERTS = "/api/v1/alerts"
 THREATS = "/api/v1/threats/summary"
 READINESS = "/api/v1/readiness"
+BENCHMARK = "/api/v1/benchmark"
 START = "2026-12-02T16:30:15.000Z"
 END = "2026-12-02T16:33:30.000Z"
 
@@ -52,6 +55,43 @@ class OverviewApiTests(unittest.TestCase):
         if path == OVERVIEW:
             published_api_validator("OverviewResponse").validate(payload)
         return payload
+
+    def held_out_fixture(self):
+        manifest = build_valid_bundle(
+            self.settings.bundle_dir, decision_tree=default_decision_tree_arrays(), ann=default_ann_arrays(),
+        )
+        path = write_valid_benchmark_evidence(self.settings.bundle_dir, manifest)
+        artifact = json.loads(path.read_bytes())
+        artifact["held_out"] = {
+            model_id: {
+                "dataset_revision": artifact["dataset_revision"],
+                "split_id": artifact["split_id"],
+                "sample_count": 4,
+                "model_version": model["model_version"],
+                "protocol": {
+                    "id": "overview-test-v1",
+                    "class_ids": [entry["class_id"] for entry in artifact["classes"]],
+                    "averaging": {
+                        "precision": "macro", "recall": "macro", "f1": "macro",
+                        "macro_f1": "macro", "weighted_f1": "weighted",
+                    },
+                    "undefined_class": "zero",
+                },
+                "metrics": {
+                    "accuracy": score, "precision": score, "recall": score, "f1": score,
+                    "macro_f1": score, "weighted_f1": score,
+                    "attack_false_positive_rate": 0, "attack_false_negative_rate": None,
+                },
+                "metric_reasons": {"attack_false_negative_rate": "NO_ATTACK_SAMPLES"},
+            }
+            for (model_id, model), score in zip(artifact["models"].items(), (0.5, 0.75, 1), strict=True)
+        }
+        return path, artifact
+
+    def install_evidence(self, path, artifact):
+        path.write_text(json.dumps(artifact), encoding="utf-8")
+        update_benchmark_digest(self.settings.bundle_dir)
+        return TestClient(create_app(self.settings), base_url="http://127.0.0.1:8000")
 
     def assert_drill_downs(self, overview):
         activity = overview["activity"]["data"]
@@ -227,6 +267,104 @@ class OverviewApiTests(unittest.TestCase):
                 self.assertEqual(benchmark["evidence_readiness"], {"status": "ready", "reason": None})
                 self.assertEqual(benchmark["status"], "unavailable")
                 self.assertEqual(benchmark["reason"]["code"], "BENCHMARK_SCORES_UNAVAILABLE")
+
+    def test_selected_held_out_scores_match_benchmark_and_keep_the_saved_snapshot(self):
+        path, artifact = self.held_out_fixture()
+        with connect_database(self.settings.db_path) as db:
+            self.seed(db, "saved-ann")
+            self.seed(db, "saved-tree", model="decision_tree")
+            self.seed(db, "after-cutoff")
+        params = {"as_of_commit_seq": 2}
+        baseline = self.read(OVERVIEW, params)
+        self.assertEqual(baseline["activity"]["data"]["total_predictions"], 2)
+        self.assertEqual([row["alert_id"] for row in baseline["recent_alerts"]["data"]["rows"]], [
+            "alert-saved-tree", "alert-saved-ann",
+        ])
+        with self.install_evidence(path, artifact) as self.client:
+            overview = self.read(OVERVIEW, {**params, "selected_model_id": "ann"})
+            benchmark = self.read(BENCHMARK)
+
+        panel = overview["benchmark"]
+        self.assertEqual(panel["status"], "available")
+        self.assertIsNone(panel["reason"])
+        self.assertEqual(panel["selected_model_id"], "ann")
+        self.assertEqual(panel["model"]["model_version"], "ann-fixture-1")
+        self.assertEqual(panel["evidence_readiness"], {"status": "ready", "reason": None})
+        data = panel["data"]
+        self.assertEqual(data["metrics"]["accuracy"], 1)
+        self.assertEqual(data["metrics"]["attack_false_positive_rate"], 0)
+        self.assertEqual(data["metric_reasons"]["attack_false_negative_rate"]["code"], "NO_ATTACK_SAMPLES")
+        self.assertEqual(data["split_id"], "split-test-1")
+        self.assertEqual(data["model_version"], "ann-fixture-1")
+        result = benchmark["measurements"]["held_out"]["ann"]["result"]
+        self.assertEqual(data, {key: value for key, value in result.items()
+                                if key not in {"per_class", "confusion_matrix", "detail_reasons"}})
+        for key in ("scope", "as_of_commit_seq", "activity", "recent_alerts"):
+            self.assertEqual(overview[key], baseline[key])
+        incomplete = deepcopy(overview)
+        incomplete["benchmark"]["data"]["protocol"]["id"] = None
+        self.assertFalse(published_api_validator("OverviewResponse").is_valid(incomplete))
+
+    def test_other_models_do_not_gate_the_selected_held_out_summary(self):
+        path, original = self.held_out_fixture()
+        for other_state in ("stale", "missing"):
+            with self.subTest(other_state=other_state):
+                artifact = deepcopy(original)
+                if other_state == "stale":
+                    artifact["models"]["decision_tree"]["model_version"] = "old-tree"
+                    artifact["held_out"]["decision_tree"]["model_version"] = "old-tree"
+                else:
+                    del artifact["models"]["decision_tree"]
+                    del artifact["held_out"]["decision_tree"]
+                with self.install_evidence(path, artifact) as self.client:
+                    panel = self.read(OVERVIEW, {"selected_model_id": "ann"})["benchmark"]
+                    self.assertEqual(panel["status"], "available")
+                    self.assertEqual(panel["data"]["metrics"]["accuracy"], 1)
+                    self.assertEqual(panel["evidence_readiness"]["status"], "unavailable")
+
+                del artifact["held_out"]["ann"]
+                with self.install_evidence(path, artifact) as self.client:
+                    panel = self.read(OVERVIEW, {"selected_model_id": "ann"})["benchmark"]
+                    self.assertEqual(panel["reason"]["code"], "BENCHMARK_SCORES_UNAVAILABLE")
+                    self.assertIsNone(panel["data"])
+
+    def test_selected_held_out_provenance_mismatch_leaves_other_sections_readable(self):
+        path, original = self.held_out_fixture()
+        with connect_database(self.settings.db_path) as db:
+            self.seed(db, "saved")
+        baseline = self.read(OVERVIEW)
+        self.assertEqual(baseline["benchmark"]["reason"]["code"], "MODEL_NOT_SELECTED")
+        self.assertIsNone(baseline["benchmark"]["data"])
+
+        for field, stale_value in (
+            ("model_version", "ann-fixture-0"), ("split_id", "earlier-test"), ("dataset_revision", "earlier-dataset"),
+        ):
+            with self.subTest(field=field):
+                artifact = deepcopy(original)
+                artifact["held_out"]["ann"][field] = stale_value
+                with self.install_evidence(path, artifact) as self.client:
+                    overview = self.read(OVERVIEW, {"selected_model_id": "ann"})
+                    benchmark = self.read(BENCHMARK)
+                self.assertEqual(overview["benchmark"]["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+                self.assertIsNone(overview["benchmark"]["data"])
+                for key in ("scope", "as_of_commit_seq", "activity", "recent_alerts"):
+                    self.assertEqual(overview[key], baseline[key])
+                row = benchmark["measurements"]["held_out"]["ann"]
+                self.assertEqual(row["status"], "historical")
+                self.assertEqual(row["result"][field], stale_value)
+
+    def test_ambiguous_test_split_is_unverified_even_when_the_selected_scores_are_missing(self):
+        path, artifact = self.held_out_fixture()
+        del artifact["held_out"]["ann"]
+        manifest_path = self.settings.bundle_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["split_ids"]["train"] = manifest["split_ids"]["test"]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        with self.install_evidence(path, artifact) as self.client:
+            panel = self.read(OVERVIEW, {"selected_model_id": "ann"})["benchmark"]
+        self.assertEqual(panel["reason"]["code"], "EVIDENCE_UNAVAILABLE")
+        self.assertIsNone(panel["data"])
 
     def test_provider_defaults_and_run_scope_follow_the_same_lists(self):
         with connect_database(self.settings.db_path) as db:

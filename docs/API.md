@@ -1326,12 +1326,10 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "result": { "anyOf": [{ "$ref": "#/$defs/BenchmarkHeldOutResult" }, { "type": "null" }] }
       }
     },
-    "BenchmarkHeldOutResult": {
+    "BenchmarkHeldOutSummary": {
       "type": "object",
-      "additionalProperties": false,
       "required": [
-        "dataset_revision", "split_id", "sample_count", "model_version", "protocol", "metrics",
-        "metric_reasons", "per_class", "confusion_matrix", "detail_reasons"
+        "dataset_revision", "split_id", "sample_count", "model_version", "protocol", "metrics", "metric_reasons"
       ],
       "properties": {
         "dataset_revision": { "type": ["string", "null"], "minLength": 1 },
@@ -1357,7 +1355,14 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "attack_false_positive_rate", "attack_false_negative_rate"
           ] },
           "additionalProperties": { "$ref": "#/$defs/BenchmarkHeldOutMetricReason" }
-        },
+        }
+      }
+    },
+    "BenchmarkHeldOutResult": {
+      "$ref": "#/$defs/BenchmarkHeldOutSummary",
+      "unevaluatedProperties": false,
+      "required": ["per_class", "confusion_matrix", "detail_reasons"],
+      "properties": {
         "per_class": {
           "type": ["array", "null"], "minItems": 2,
           "items": { "$ref": "#/$defs/BenchmarkHeldOutClassResult" }
@@ -1543,15 +1548,49 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         },
         "benchmark": {
           "type": "object",
-          "required": ["status", "reason", "selected_model_id", "model", "evidence_readiness"],
+          "required": ["status", "reason", "data", "selected_model_id", "model", "evidence_readiness"],
           "additionalProperties": false,
           "properties": {
-            "status": { "const": "unavailable" },
-            "reason": { "$ref": "#/$defs/ReadinessReason" },
+            "status": { "enum": ["available", "unavailable"] },
+            "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+            "data": { "type": ["object", "null"] },
             "selected_model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
             "model": { "anyOf": [{ "$ref": "#/$defs/ModelReadinessEntry" }, { "type": "null" }] },
             "evidence_readiness": { "anyOf": [{ "$ref": "#/$defs/ComponentReadiness" }, { "type": "null" }] }
-          }
+          },
+          "if": { "properties": { "status": { "const": "available" } } },
+          "then": { "properties": {
+            "reason": { "type": "null" },
+            "selected_model_id": { "$ref": "#/$defs/ModelId" },
+            "model": { "type": "object", "properties": { "status": { "const": "ready" }, "source": { "const": "trained" } } },
+            "evidence_readiness": { "type": "object" },
+            "data": {
+              "$ref": "#/$defs/BenchmarkHeldOutSummary",
+              "unevaluatedProperties": false,
+              "properties": {
+                "dataset_revision": { "type": "string" },
+                "split_id": { "type": "string" },
+                "sample_count": { "type": "integer", "minimum": 1 },
+                "model_version": { "type": "string" },
+                "protocol": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "class_ids": { "type": "array" },
+                    "averaging": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "undefined_class": { "type": "string" }
+                  }
+                }
+              }
+            }
+          } },
+          "else": { "properties": {
+            "data": { "type": "null" },
+            "reason": { "type": "object", "properties": { "code": { "enum": [
+              "MODEL_NOT_SELECTED", "MODEL_UNAVAILABLE", "EVIDENCE_UNAVAILABLE",
+              "BENCHMARK_SCORES_UNAVAILABLE", "BENCHMARK_UNAVAILABLE"
+            ] } } }
+          } }
         }
       },
       "if": { "properties": { "scope": { "type": "null" } } },
@@ -2691,7 +2730,9 @@ Send the activity `history_filter` or a bin's `history_filter` as the JSON body 
 
 `activity`, `recent_alerts` and `readiness` each carry `status`, `reason` and `data`. An `available` section has data and a null reason. An `unavailable` section has null data and a safe reason. If the saved scope cannot be loaded, `scope` and `as_of_commit_seq` are null and both saved-record sections report `STORAGE_FAILED`. If the readiness read fails, its section reports `READINESS_UNAVAILABLE`. A successful `readiness.data` follows the [component readiness contract](#read-component-readiness-d6-b2), including `active_simulation` and each component's own status.
 
-`benchmark` carries its status and reason, the requested model ID, the selected model's readiness entry, and the verified `evidence_readiness` for the installed bundle. The reason distinguishes an omitted selection (`MODEL_NOT_SELECTED`), an unavailable model (`MODEL_UNAVAILABLE`), unavailable matching evidence (`EVIDENCE_UNAVAILABLE`), and verified evidence identity with unavailable held-out scores (`BENCHMARK_SCORES_UNAVAILABLE`). A failed benchmark readiness read reports `BENCHMARK_UNAVAILABLE`. B7 supplies the matching held-out measurement values and evidence access.
+`benchmark` carries `status`, `reason`, `data`, `selected_model_id`, `model` and the bundle-wide `evidence_readiness`. For an available selection, `data` contains the scores, metric reasons, model revision, dataset revision, frozen test split ID, reference sample count and measurement protocol from the selected model's [held-out result](#read-held-out-measurements). Overview checks the selected model's evidence and held-out provenance against the installed trained bundle. Its summary can be available while bundle-wide evidence readiness is unavailable because another model's evidence is stale or missing.
+
+An unavailable benchmark has null `data`. The reason distinguishes an omitted selection (`MODEL_NOT_SELECTED`), an unavailable model (`MODEL_UNAVAILABLE`), unverified or stale selected evidence (`EVIDENCE_UNAVAILABLE`), and matching evidence with unavailable held-out scores (`BENCHMARK_SCORES_UNAVAILABLE`). A failed benchmark section read reports `BENCHMARK_UNAVAILABLE`. Model Benchmark retains readable historical results with their original provenance.
 
 Section failures return `200` with all readable sections. Repeated, unsupported or invalid parameters and invalid cutoffs return `422 INVALID_INPUT`. An unsupported selected model ID returns `422 UNKNOWN_MODEL`. A missing run returns `404 RECORD_NOT_FOUND`. Responses use `Cache-Control: no-store`.
 

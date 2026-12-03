@@ -878,6 +878,7 @@
       },
       "benchmark": {
         "status": "unavailable",
+        "data": null,
         "reason": {
           "code": "MODEL_UNAVAILABLE",
           "message": "The selected model is currently unavailable."
