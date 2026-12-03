@@ -22,7 +22,7 @@ class ANNSettings:
     l2: float
     seed: int
     batch_size: int | None = None
-    optimizer: str = field(default="gradient_descent", init=False)
+    optimizer: str = "gradient_descent"
     imbalance_treatment: str = field(default="unweighted", init=False)
 
     def __post_init__(self) -> None:
@@ -33,6 +33,8 @@ class ANNSettings:
             raise ValueError("ANN batch size must be a positive integer or None for a full batch.")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("ANN seed must be a nonnegative integer.")
+        if self.optimizer not in ("gradient_descent", "adam"):
+            raise ValueError("ANN optimizer must be gradient_descent or adam.")
         if isinstance(self.learning_rate, bool) or not math.isfinite(self.learning_rate) or self.learning_rate <= 0:
             raise ValueError("ANN learning rate must be finite and positive.")
         _check_l2(self.l2)
@@ -68,6 +70,36 @@ def _parameter_arrays(params: ANNParams) -> dict[str, FloatArray]:
         "output_weights": params.output_weights,
         "output_bias": params.output_bias,
     }
+
+
+class _Adam:
+    """Keep zero-initialized moments across all mini-batches in one fit."""
+
+    def __init__(self, params: ANNParams) -> None:
+        arrays = _parameter_arrays(params)
+        self.first_moments = {name: np.zeros_like(array) for name, array in arrays.items()}
+        self.second_moments = {name: np.zeros_like(array) for name, array in arrays.items()}
+        self.step = 0
+
+    def update(self, params: ANNParams, gradients: ANNParams, rate: float) -> ANNParams:
+        beta1, beta2, epsilon = 0.9, 0.999, 1e-8
+        self.step += 1
+        first_correction = 1 - beta1**self.step
+        second_correction = 1 - beta2**self.step
+        gradient_arrays = _parameter_arrays(gradients)
+        updated: dict[str, FloatArray] = {}
+        for name, parameter in _parameter_arrays(params).items():
+            gradient = gradient_arrays[name]
+            first = self.first_moments[name]
+            second = self.second_moments[name]
+            first *= beta1
+            first += (1 - beta1) * gradient
+            second *= beta2
+            second += (1 - beta2) * np.square(gradient)
+            corrected_first = first / first_correction
+            corrected_second = second / second_correction
+            updated[name] = parameter - rate * corrected_first / (np.sqrt(corrected_second) + epsilon)
+        return ANNParams(**updated)
 
 
 def _check_l2(l2: float) -> None:
@@ -175,6 +207,7 @@ def fit(
         output_weights=rng.normal(0.0, math.sqrt(1 / hidden_width), (hidden_width, class_count)),
         output_bias=np.zeros(class_count),
     )
+    adam = _Adam(params) if settings.optimizer == "adam" else None
     batch_size = min(settings.batch_size or row_count, row_count)
     rate = settings.learning_rate
     l2_per_training_row = settings.l2 / row_count
@@ -190,12 +223,15 @@ def fit(
                     batch = x[indices], y[indices]
                 _, forward = _objective(batch, params, l2_per_training_row)
                 gradients = _gradients(batch, params, l2_per_training_row, forward)
-                params = ANNParams(
-                    hidden_weights=params.hidden_weights - rate * gradients.hidden_weights,
-                    hidden_bias=params.hidden_bias - rate * gradients.hidden_bias,
-                    output_weights=params.output_weights - rate * gradients.output_weights,
-                    output_bias=params.output_bias - rate * gradients.output_bias,
-                )
+                if adam is None:
+                    params = ANNParams(
+                        hidden_weights=params.hidden_weights - rate * gradients.hidden_weights,
+                        hidden_bias=params.hidden_bias - rate * gradients.hidden_bias,
+                        output_weights=params.output_weights - rate * gradients.output_weights,
+                        output_bias=params.output_bias - rate * gradients.output_bias,
+                    )
+                else:
+                    params = adam.update(params, gradients, rate)
             training_loss.append(_objective(training, params, l2_per_training_row)[0])
             if validation is not None:
                 validation_loss.append(_objective(validation, params, l2_per_training_row)[0])
