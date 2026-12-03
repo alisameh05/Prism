@@ -25,6 +25,10 @@ To view an existing grouped WAMM run, set `PRISM_M1_REPORT_DIR` before starting 
 
 Keep the archive, database, and JSONL files local. Use the aggregate views for provenance, cleaning, and grouping feasibility. After M2 freezes membership, use training data for feature and preprocessing decisions, validation data for model selection, and the held-out test data for final evaluation. Clear all outputs and execution counts before committing notebook source.
 
+## M3 binary ANN lesson
+
+The [binary ANN notebook](m3/04_binary_ann.ipynb) traces a ReLU forward pass and checks a gradient-descent update against the trainer. Run it with the built-in fixture or provide the M1 handoff, M2 frozen split, and qualified M2 pilot directories to report aggregate results for frozen validation.
+
 ## Phase notebook status
 
 | Phase | Companion |
