@@ -21,6 +21,7 @@ from backend.services.benchmark_records import (
     EvidenceRecord as _Identity, IdentityText, RecordContext, TextList, read_computational,
     read_dataset_preparation, read_experiments,
 )
+from backend.services.evidence_files import EvidenceFileIndex
 from backend.services.readiness import ComponentReadiness, ReadinessReason
 from core.bundle_loader import read_verified_component
 from core.contracts import (
@@ -465,6 +466,7 @@ class BenchmarkEvidence(_Identity):
     computational: object = Field(default=None, exclude=True)
     experiments: object = Field(default=None, exclude=True)
     dataset_preparation: object = Field(default=None, exclude=True)
+    files: object = Field(default=None, exclude=True)
 
     @field_validator("models")
     @classmethod
@@ -538,6 +540,7 @@ class BenchmarkSnapshot:
     computational: dict[str, object]
     experiments: dict[str, object]
     dataset_preparation: dict[str, object]
+    file_index: EvidenceFileIndex
 
     @property
     def class_ids(self) -> tuple[str, ...]:
@@ -686,11 +689,9 @@ def _read_integer(literal: str) -> int | Decimal:
         return Decimal("NaN")
 
 
-def _read_verified_evidence(bundle_dir: Path, ref: ComponentRef) -> BenchmarkEvidence | None:
+def _read_verified_evidence(bundle_root: Path, ref: ComponentRef) -> BenchmarkEvidence | None:
     try:
-        evidence_bytes = read_verified_component(
-            bundle_dir.resolve(strict=True), ref, missing_code=EVIDENCE_UNAVAILABLE.code,
-        )
+        evidence_bytes = read_verified_component(bundle_root, ref, missing_code=EVIDENCE_UNAVAILABLE.code)
         return BenchmarkEvidence.model_validate(json.loads(
             evidence_bytes.decode("utf-8"), parse_float=_read_decimal,
             parse_constant=_read_decimal, parse_int=_read_integer,
@@ -710,7 +711,11 @@ def load_benchmark_snapshot(
     """Verify once at startup and retain readable evidence even when it is stale."""
     if manifest is None or not isinstance(manifest.benchmark, ComponentRef):
         return None
-    evidence = _read_verified_evidence(bundle_dir, manifest.benchmark)
+    try:
+        bundle_root = bundle_dir.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    evidence = _read_verified_evidence(bundle_root, manifest.benchmark)
     if evidence is None:
         return None
 
@@ -760,4 +765,5 @@ def load_benchmark_snapshot(
         computational=read_computational(evidence.computational, record_context),
         experiments=read_experiments(evidence.experiments, record_context),
         dataset_preparation=read_dataset_preparation(evidence.dataset_preparation, record_context),
+        file_index=EvidenceFileIndex.from_verified_artifact(bundle_root, evidence.files),
     )
