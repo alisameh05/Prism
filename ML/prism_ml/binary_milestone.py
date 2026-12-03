@@ -8,8 +8,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from core.contracts import ArtifactValidationError
 from core.features import Preprocessor
 
+from .binary_metrics import BINARY_CLASS_ORDER as BINARY_CLASS_ORDER
 from .binary_metrics import binary_validation_metrics
 from .data_prep.handoff import GroupedRows
 from .data_prep.prepare import _publish
@@ -20,11 +22,13 @@ from .trainers.train_binary_lr import (
     check_binary_logistic_gradient,
     fit_binary_logistic,
 )
+from .trainers.train_tree import DecisionTreeFit, DecisionTreeSettings, fit as fit_tree
 from .training_pilot import resolve_split_candidate
 
 BINARY_INPUTS_REPORT = "binary_inputs.json"
 BINARY_LOGISTIC_REPORT = "binary_logistic_regression.json"
-BINARY_CLASS_ORDER = ("normal", "malicious")
+BINARY_DECISION_TREE_REPORT = "binary_decision_tree.json"
+BINARY_DECISION_TREE_SETTINGS = DecisionTreeSettings(max_depth=8, min_samples_split=10, min_samples_leaf=5, seed=116)
 _STAGE = "binary_milestone"
 # M2 qualification records this candidate ID. It binds the pilot groups and the entire frozen split.
 _QUALIFIED_WAMM_PILOT_ID = "c4639a2192b013ba1ee6cb117ff8995cb710fb1a89cd869c25f4586d85f9462c"
@@ -160,9 +164,47 @@ def run_binary_logistic_regression(
     }
 
 
+def fit_binary_decision_tree(
+    train: BinaryCohort, settings: DecisionTreeSettings = BINARY_DECISION_TREE_SETTINGS,
+) -> DecisionTreeFit:
+    """Fit the shared entropy tree on the pilot's already-derived binary targets."""
+    return fit_tree(train.features, train.targets, BINARY_CLASS_ORDER, settings)
+
+
+def run_binary_decision_tree(
+    inputs: BinaryInputs, settings: DecisionTreeSettings = BINARY_DECISION_TREE_SETTINGS,
+) -> tuple[DecisionTreeFit, dict[str, Any]]:
+    """Score frozen validation and attach the verified cohort identities and settings."""
+    try:
+        tree = fit_binary_decision_tree(inputs.train, settings)
+        predictions = tree.predict_proba(inputs.validation.features).argmax(axis=1)
+        metrics = binary_validation_metrics(inputs.validation.targets, predictions)
+    except (ArtifactValidationError, FloatingPointError, ValueError):
+        raise PreparationError(_STAGE, "decision_tree_failed", "Could not fit or score the binary Decision Tree.") from None
+    if metrics["support"] != inputs.evidence["validation"]["class_rows"]:
+        raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+
+    return tree, {
+        "binary_decision_tree_version": 1,
+        "model_id": "decision_tree",
+        "inputs": inputs.evidence,
+        "settings": asdict(settings),
+        "tree": {"depth": tree.depth, "node_count": tree.node_count},
+        "decision_rule": {
+            "routing": "Go left for feature <= threshold and right otherwise.",
+            "leaf": "Predict the class with the largest training count. A tie predicts normal (class index 0).",
+            "split_ties": "Equal positive gains favor the lowest feature index and then the lowest threshold.",
+            "stopping": "Stop at maximum depth, a pure node, too few rows for a split or its leaves, "
+                        "or when no eligible split has positive information gain. Root depth is zero.",
+            "seed": "Recorded for provenance. Split search is deterministic and does not use randomness.",
+        },
+        "validation_metrics": metrics,
+    }
+
+
 def publish_binary_inputs(
     handoff_dir: Path, split_dir: Path, pilot_dir: Path, output_dir: Path, *,
-    source: SourceSpec = WAMM_SOURCE, logistic_regression: bool = False,
+    source: SourceSpec = WAMM_SOURCE, logistic_regression: bool = False, decision_tree: bool = False,
 ) -> dict[str, Any]:
     """Publish aggregate evidence after verification and any requested fit succeeds."""
     output_dir = output_dir.absolute()
@@ -172,6 +214,8 @@ def publish_binary_inputs(
     reports = {BINARY_INPUTS_REPORT: inputs.evidence}
     if logistic_regression:
         reports[BINARY_LOGISTIC_REPORT] = run_binary_logistic_regression(inputs)
+    if decision_tree:
+        _, reports[BINARY_DECISION_TREE_REPORT] = run_binary_decision_tree(inputs)
     try:
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".staging-binary-", dir=output_dir.parent) as scratch:

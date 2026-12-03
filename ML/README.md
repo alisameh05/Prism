@@ -252,3 +252,15 @@ From `ML/`, replay the qualified WAMM pilot and frozen validation run with the M
 The command checks the single-logit objective on a deterministic float64 fixture before fitting. It publishes `binary_inputs.json` and `binary_logistic_regression.json` together in the fresh output directory after the gradient check, fit and validation succeed. The Logistic Regression report binds the gradient check, seed, settings, objective history and aggregate validation results to the verified inputs. Epoch 0 is the initialization objective. The confusion matrix uses actual rows and predicted columns in normal, malicious order. An undefined ratio is JSON `null` when its denominator is zero. Precision uses predicted malicious support, recall uses actual malicious support, and F1 uses twice TP plus FP plus FN.
 
 The [binary Logistic Regression notebook](notebooks/m3/02_binary_logistic_regression.ipynb) works through a prediction, objective and gradient step using inert data, with an optional view of the local WAMM report. The option publishes model-specific learning evidence for M3.2. The complete three-model evidence belongs to the final M3 qualification.
+
+## Train and evaluate the binary Decision Tree
+
+From `ML/`, add `--decision-tree` to the binary milestone command and use a fresh output directory.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml binary-milestone --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01 --pilot-dir .\runs\m2-pilot-01 --output-dir .\runs\m3-tree-01 --decision-tree
+```
+
+The shared entropy trainer fits the pilot's binary targets with maximum depth 8, minimum split size 10, and minimum leaf size 5. It scores the frozen validation cohort and publishes `binary_decision_tree.json` alongside `binary_inputs.json`. The tree report records input identities, class support, split and leaf decision rules, fitted depth, node count, confusion counts, accuracy, and malicious precision, recall, and F1. Undefined ratios appear as JSON `null` when their denominator is zero.
+
+Work through an inert example in the [binary Decision Tree notebook](notebooks/m3/03_binary_decision_tree.ipynb). To inspect a completed pilot run in the same notebook, set `PRISM_M3_TREE_REPORT` to the absolute path of its aggregate tree report before starting JupyterLab.

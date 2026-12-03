@@ -5,6 +5,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+BINARY_CLASS_ORDER = ("normal", "malicious")
+
 
 def _ratio(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
@@ -25,7 +27,7 @@ def binary_validation_metrics(targets: NDArray[np.int64], predictions: NDArray[n
         "confusion_matrix": {
             "rows": "actual",
             "columns": "predicted",
-            "class_order": ["normal", "malicious"],
+            "class_order": list(BINARY_CLASS_ORDER),
             "counts": [[tn, fp], [fn, tp]],
         },
         "confusion_counts": {"tn": tn, "fp": fp, "fn": fn, "tp": tp},

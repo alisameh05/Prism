@@ -8,7 +8,12 @@ import sys
 from typing import Sequence
 
 from .baseline_jobs import MeasurementRuntime
-from .binary_milestone import BINARY_INPUTS_REPORT, BINARY_LOGISTIC_REPORT, publish_binary_inputs
+from .binary_milestone import (
+    BINARY_DECISION_TREE_REPORT,
+    BINARY_INPUTS_REPORT,
+    BINARY_LOGISTIC_REPORT,
+    publish_binary_inputs,
+)
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import freeze_split, verify_split
@@ -68,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     verify_selected.add_argument("--budget-dir", type=Path, required=True, help="Directory published by training-budget.")
     binary.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate binary input evidence.")
     binary.add_argument("--logistic-regression", action="store_true", help="Fit and evaluate binary Logistic Regression.")
+    binary.add_argument("--decision-tree", action="store_true", help="Also fit and evaluate the binary Decision Tree.")
     return parser
 
 
@@ -101,7 +107,7 @@ def main(
         elif args.command == "binary-milestone":
             report = publish_binary_inputs(
                 args.handoff_dir, args.split_dir, args.pilot_dir, args.output_dir,
-                source=source, logistic_regression=args.logistic_regression,
+                source=source, logistic_regression=args.logistic_regression, decision_tree=args.decision_tree,
             )
             for label, cohort, identity in (
                 ("Pilot", report["pilot"], "candidate_id"),
@@ -112,6 +118,8 @@ def main(
             print(f"Binary inputs verified. Evidence: {BINARY_INPUTS_REPORT}")
             if args.logistic_regression:
                 print(f"Binary Logistic Regression fit and scored. Evidence: {BINARY_LOGISTIC_REPORT}")
+            if args.decision_tree:
+                print(f"Binary Decision Tree evaluated. Evidence: {BINARY_DECISION_TREE_REPORT}")
             return 0
         elif args.command == "measure-baselines":
             report = measure_baselines(
