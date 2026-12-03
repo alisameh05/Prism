@@ -1,4 +1,4 @@
-"""Read the verified benchmark identity installed at backend startup."""
+"""Read verified benchmark identity, validation measurements, and the recommendation."""
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
