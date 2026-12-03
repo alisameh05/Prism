@@ -11,7 +11,7 @@ import numpy as np
 from core.bundle_loader import LoadedANNHandle, load_bundle
 from core.contracts import ClassDefinition, LabelMap
 from core.features import Preprocessor
-from core.models.ann import ANNParams, predict_proba
+from core.models.ann import ANNParams, forward_pass, predict_proba
 from prism_ml.trainers.train_ann import ANNSettings, fit, loss_and_gradients
 
 
@@ -151,10 +151,11 @@ class ANNFitTests(unittest.TestCase):
         outcome = bundle.models["ann"]
         self.assertIsInstance(outcome.handle, LoadedANNHandle, outcome)
         self.assertEqual(tuple(entry.class_id for entry in bundle.label_map.classes), model.class_order)
-        scores = model.predict_proba(features)
+        scores = forward_pass(features, model.params).scores
         runtime_scores = predict_proba(bundle.preprocessor.transform(requests), outcome.handle.params)
         self.assertEqual(scores.shape, (3, 3))
         self.assertEqual(scores.tobytes(), runtime_scores.tobytes())
+        self.assertEqual(scores.tobytes(), model.predict_proba(features).tobytes())
         np.testing.assert_allclose(scores.sum(axis=1), 1.0, rtol=0, atol=1e-15)
         np.testing.assert_array_equal(scores.argmax(axis=1), labels)
         for index, request in enumerate(requests):

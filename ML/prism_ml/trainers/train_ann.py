@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 from numpy.typing import NDArray
 
-from core.models.ann import ANNParams, predict_proba, validate_ann_arrays
+from core.models.ann import ANNForwardPass, ANNParams, forward_pass, predict_proba, validate_ann_arrays
 
 FloatArray = NDArray[np.float64]
 TrainingData = tuple[FloatArray, NDArray[np.int64]]
@@ -55,10 +55,19 @@ class ANNFit:
         with NamedTemporaryFile(dir=path.parent, suffix=".npz", delete=False) as stream:
             temporary = Path(stream.name)
         try:
-            np.savez(temporary, **vars(self.params))
+            np.savez(temporary, allow_pickle=False, **_parameter_arrays(self.params))
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def _parameter_arrays(params: ANNParams) -> dict[str, FloatArray]:
+    return {
+        "hidden_weights": params.hidden_weights,
+        "hidden_bias": params.hidden_bias,
+        "output_weights": params.output_weights,
+        "output_bias": params.output_bias,
+    }
 
 
 def _check_l2(l2: float) -> None:
@@ -80,15 +89,12 @@ def _checked_data(features: FloatArray, labels: NDArray[np.int64], class_count: 
 
 def _objective(
     data: TrainingData, params: ANNParams, l2_per_training_row: float,
-) -> tuple[float, FloatArray, FloatArray]:
+) -> tuple[float, ANNForwardPass]:
     features, labels = data
-    hidden = np.maximum(0.0, features @ params.hidden_weights + params.hidden_bias)
-    logits = hidden @ params.output_weights + params.output_bias
-    shifted = logits - logits.max(axis=-1, keepdims=True)
-    exponentials = np.exp(shifted)
-    totals = exponentials.sum(axis=-1, keepdims=True)
+    forward = forward_pass(features, params)
     # Log-space cross-entropy stays finite when the target probability underflows.
-    cross_entropy = np.mean(np.log(totals[:, 0]) - shifted[np.arange(len(labels)), labels])
+    target_logits = forward.shifted_logits[np.arange(len(labels)), labels]
+    cross_entropy = np.mean(np.log(forward.normalizer[:, 0]) - target_logits)
     penalty = 0.0
     if l2_per_training_row:
         squared_weights = np.vdot(params.hidden_weights, params.hidden_weights) + np.vdot(
@@ -98,22 +104,22 @@ def _objective(
     loss = float(cross_entropy + penalty)
     if not math.isfinite(loss):
         raise ValueError("ANN loss is not finite.")
-    return loss, hidden, exponentials / totals
+    return loss, forward
 
 
 def _gradients(
-    data: TrainingData, params: ANNParams, l2_per_training_row: float, hidden: FloatArray, scores: FloatArray,
+    data: TrainingData, params: ANNParams, l2_per_training_row: float, forward: ANNForwardPass,
 ) -> ANNParams:
     features, labels = data
     # Each row has every output column even when the batch omits some classes.
-    output_delta = scores.copy()
+    output_delta = forward.scores.copy()
     output_delta[np.arange(len(labels)), labels] -= 1
     output_delta /= len(labels)
-    hidden_delta = (output_delta @ params.output_weights.T) * (hidden > 0)
+    hidden_delta = (output_delta @ params.output_weights.T) * (forward.hidden > 0)
     return ANNParams(
         hidden_weights=features.T @ hidden_delta + l2_per_training_row * params.hidden_weights,
         hidden_bias=hidden_delta.sum(axis=0),
-        output_weights=hidden.T @ output_delta + l2_per_training_row * params.output_weights,
+        output_weights=forward.hidden.T @ output_delta + l2_per_training_row * params.output_weights,
         output_bias=output_delta.sum(axis=0),
     )
 
@@ -128,11 +134,11 @@ def loss_and_gradients(
     """
     _check_l2(l2)
     data = _checked_data(features, label_indices, params.output_bias.size)
-    params = validate_ann_arrays(vars(params), data[0].shape[1], params.output_bias.size)
+    params = validate_ann_arrays(_parameter_arrays(params), data[0].shape[1], params.output_bias.size)
     l2_per_training_row = l2 / len(data[1])
     with np.errstate(over="raise", invalid="raise", under="ignore"):
-        loss, hidden, scores = _objective(data, params, l2_per_training_row)
-        return loss, _gradients(data, params, l2_per_training_row, hidden, scores)
+        loss, forward = _objective(data, params, l2_per_training_row)
+        return loss, _gradients(data, params, l2_per_training_row, forward)
 
 
 def fit(
@@ -170,6 +176,7 @@ def fit(
         output_bias=np.zeros(class_count),
     )
     batch_size = min(settings.batch_size or row_count, row_count)
+    rate = settings.learning_rate
     l2_per_training_row = settings.l2 / row_count
     training_loss: list[float] = []
     validation_loss: list[float] = []
@@ -181,9 +188,8 @@ def fit(
                 if order is not None:
                     indices = order[start:start + batch_size]
                     batch = x[indices], y[indices]
-                _, hidden, scores = _objective(batch, params, l2_per_training_row)
-                gradients = _gradients(batch, params, l2_per_training_row, hidden, scores)
-                rate = settings.learning_rate
+                _, forward = _objective(batch, params, l2_per_training_row)
+                gradients = _gradients(batch, params, l2_per_training_row, forward)
                 params = ANNParams(
                     hidden_weights=params.hidden_weights - rate * gradients.hidden_weights,
                     hidden_bias=params.hidden_bias - rate * gradients.hidden_bias,
@@ -194,6 +200,6 @@ def fit(
             if validation is not None:
                 validation_loss.append(_objective(validation, params, l2_per_training_row)[0])
 
-    for array in vars(params).values():
+    for array in _parameter_arrays(params).values():
         array.setflags(write=False)
     return ANNFit(params, class_order, settings, tuple(training_loss), tuple(validation_loss))
