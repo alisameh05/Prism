@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -14,6 +15,7 @@ from core.features import FEATURE_NAMES
 from prism_ml.__main__ import main
 from prism_ml.binary_milestone import load_binary_inputs
 from prism_ml.data_prep.wamm import SourceSpec, compute_archive_hashes
+from prism_ml.trainers.train_binary_lr import BinaryLogisticGradientCheck
 from tests.test_prepare import _build_sqlite_xz
 
 
@@ -91,8 +93,41 @@ class BinaryMilestoneTests(unittest.TestCase):
         np.testing.assert_array_equal(inputs.validation.features[:, length_feature],
                                       np.full(5, lengths["validation"] - lengths["train"]))
 
-    def assert_rejected(self, reason, output):
-        stdout, stderr = self.invoke("binary-milestone", *self.inputs, "--output-dir", output, expected=1)
+    def test_command_fits_and_reports_frozen_validation(self):
+        stdout, _ = self.invoke("binary-milestone", *self.inputs, "--logistic-regression", "--output-dir", self.output)
+        report_path = self.output / "binary_logistic_regression.json"
+        report = json.loads(report_path.read_bytes())
+        self.assertEqual(report["inputs"], json.loads((self.output / "binary_inputs.json").read_bytes()))
+        self.assertEqual(report["inputs"]["pilot"]["class_rows"], {"normal": 2, "malicious": 3})
+        self.assertEqual(report["inputs"]["validation"]["class_rows"], {"normal": 2, "malicious": 3})
+        self.assertEqual(report["validation_metrics"]["confusion_counts"], {"tn": 0, "fp": 2, "fn": 0, "tp": 3})
+        self.assertEqual(report["validation_metrics"]["accuracy"], 0.6)
+        self.assertEqual(report["validation_metrics"]["malicious_precision"], 0.6)
+        self.assertEqual(report["validation_metrics"]["malicious_recall"], 1.0)
+        self.assertEqual(report["validation_metrics"]["malicious_f1"], 0.75)
+        self.assertLess(report["loss_history"][-1], report["loss_history"][0])
+        self.assertEqual(len(report["loss_history"]), report["settings"]["epochs"] + 1)
+        self.assertTrue(report["gradient_check"]["passed"])
+        self.assertIn("binary_logistic_regression.json", stdout)
+        self.assertNotIn("PRISM_BINARY_CANARY", stdout + json.dumps(report))
+        self.assertFalse((self.output / "binary_milestone_evidence.json").exists())
+
+        replay = self.root / "replay"
+        self.invoke("binary-milestone", *self.inputs, "--logistic-regression", "--output-dir", replay)
+        self.assertEqual(report_path.read_bytes(), (replay / report_path.name).read_bytes())
+
+    def test_failed_gradient_check_or_fit_never_publishes_reports(self):
+        at_threshold = BinaryLogisticGradientCheck(1e-6, 1e-5, 1e-5, 4)
+        with patch("prism_ml.binary_milestone.check_binary_logistic_gradient", return_value=at_threshold):
+            self.assert_rejected("gradient_check_failed", self.output, "--logistic-regression")
+        self.assertFalse(self.output.exists())
+
+        with patch("prism_ml.binary_milestone.fit_binary_logistic", side_effect=FloatingPointError):
+            self.assert_rejected("logistic_fit_failed", self.output, "--logistic-regression")
+        self.assertFalse(self.output.exists())
+
+    def assert_rejected(self, reason, output, *options):
+        stdout, stderr = self.invoke("binary-milestone", *self.inputs, *options, "--output-dir", output, expected=1)
         self.assertEqual(stdout, "")
         self.assertIn(reason, stderr)
         self.assertNotIn("PRISM_BINARY_CANARY", stderr)

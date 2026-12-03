@@ -1,6 +1,6 @@
-"""Prepare verified pilot and validation data for the binary learning milestone."""
+"""Prepare verified cohorts and evaluate models for the binary learning milestone."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import tempfile
 from typing import Any
@@ -10,13 +10,20 @@ from numpy.typing import NDArray
 
 from core.features import Preprocessor
 
+from .binary_metrics import binary_validation_metrics
 from .data_prep.handoff import GroupedRows
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import _json_bytes, verify_split
+from .trainers.train_binary_lr import (
+    BinaryLogisticSettings,
+    check_binary_logistic_gradient,
+    fit_binary_logistic,
+)
 from .training_pilot import resolve_split_candidate
 
 BINARY_INPUTS_REPORT = "binary_inputs.json"
+BINARY_LOGISTIC_REPORT = "binary_logistic_regression.json"
 BINARY_CLASS_ORDER = ("normal", "malicious")
 _STAGE = "binary_milestone"
 # M2 qualification records this candidate ID. It binds the pilot groups and the entire frozen split.
@@ -105,21 +112,74 @@ def load_binary_inputs(
     return BinaryInputs(train, valid, evidence)
 
 
-def publish_binary_inputs(
-    handoff_dir: Path, split_dir: Path, pilot_dir: Path, output_dir: Path, *, source: SourceSpec = WAMM_SOURCE,
+def run_binary_logistic_regression(
+    inputs: BinaryInputs, settings: BinaryLogisticSettings = BinaryLogisticSettings(),
 ) -> dict[str, Any]:
-    """Publish only aggregate input evidence after the full verification succeeds."""
+    """Check the objective, fit on the pilot and score the frozen validation cohort."""
+    try:
+        gradient_check = check_binary_logistic_gradient()
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(
+            _STAGE, "gradient_check_failed", "Could not check binary Logistic Regression gradients.",
+        ) from None
+    if not gradient_check.passed:
+        raise PreparationError(_STAGE, "gradient_check_failed", "Central-difference error must be below 1e-5.")
+
+    try:
+        fit = fit_binary_logistic(inputs.train.features, inputs.train.targets, settings)
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(
+            _STAGE, "logistic_fit_failed", "Could not fit binary Logistic Regression on the pilot.",
+        ) from None
+    try:
+        predictions = fit.predict(inputs.validation.features)
+        metrics = binary_validation_metrics(inputs.validation.targets, predictions)
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(
+            _STAGE, "logistic_validation_failed", "Could not score binary Logistic Regression on validation.",
+        ) from None
+
+    validation = inputs.evidence["validation"]
+    if metrics["support"] != validation["class_rows"] or sum(metrics["confusion_counts"].values()) != validation["rows"]:
+        raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+
+    return {
+        "binary_logistic_regression_version": 1,
+        "model_id": "logistic_regression",
+        "inputs": inputs.evidence,
+        "decision_rule": "Predict malicious when sigmoid(logit) >= 0.5.",
+        "settings": {
+            **asdict(settings),
+            "optimizer": "full_batch_gradient_descent",
+            "initialization": "PCG64 normal weights and zero bias",
+            "objective": "Mean binary cross-entropy + L2 * squared weight norm / (2 * train rows).",
+        },
+        "loss_history": fit.loss_history,
+        "gradient_check": {**asdict(gradient_check), "passed": gradient_check.passed},
+        "validation_metrics": metrics,
+    }
+
+
+def publish_binary_inputs(
+    handoff_dir: Path, split_dir: Path, pilot_dir: Path, output_dir: Path, *,
+    source: SourceSpec = WAMM_SOURCE, logistic_regression: bool = False,
+) -> dict[str, Any]:
+    """Publish aggregate evidence after verification and any requested fit succeeds."""
     output_dir = output_dir.absolute()
     if output_dir.exists() or output_dir.is_symlink():
         raise PreparationError(_STAGE, "output_dir_exists", "Supply a fresh output directory.")
-    evidence = load_binary_inputs(handoff_dir, split_dir, pilot_dir, source=source).evidence
+    inputs = load_binary_inputs(handoff_dir, split_dir, pilot_dir, source=source)
+    reports = {BINARY_INPUTS_REPORT: inputs.evidence}
+    if logistic_regression:
+        reports[BINARY_LOGISTIC_REPORT] = run_binary_logistic_regression(inputs)
     try:
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".staging-binary-", dir=output_dir.parent) as scratch:
             staged = Path(scratch) / "publish"
             staged.mkdir()
-            (staged / BINARY_INPUTS_REPORT).write_bytes(_json_bytes(evidence) + b"\n")
+            for filename, report in reports.items():
+                (staged / filename).write_bytes(_json_bytes(report) + b"\n")
             _publish(staged, output_dir, stage=_STAGE)
     except OSError:
-        raise PreparationError(_STAGE, "filesystem_error", "Could not write the input evidence.") from None
-    return evidence
+        raise PreparationError(_STAGE, "filesystem_error", "Could not write the binary milestone evidence.") from None
+    return inputs.evidence
