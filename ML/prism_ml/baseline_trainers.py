@@ -2,6 +2,7 @@
 
 from .baseline_jobs import Baseline, FitInput
 from .trainers.train_lr import LogisticRegressionSettings, fit
+from .trainers.train_tree import DecisionTreeSettings, fit as fit_tree
 
 
 def fit_logistic_regression(inputs: FitInput, baseline: Baseline) -> None:
@@ -21,4 +22,27 @@ def fit_logistic_regression(inputs: FitInput, baseline: Baseline) -> None:
         inputs.label_indices,
         inputs.class_order,
         LogisticRegressionSettings(epochs=epochs, learning_rate=learning_rate, l2=l2, seed=baseline.seed),
+    )
+
+
+def fit_decision_tree(inputs: FitInput, baseline: Baseline) -> None:
+    """Run one unweighted entropy tree fit on the worker's training rows."""
+    if baseline.model_id != "decision_tree" or baseline.imbalance_treatment != "unweighted":
+        raise ValueError("Expected the unweighted Decision Tree baseline.")
+    settings = baseline.settings
+    if settings.keys() != {"criterion", "max_depth", "min_samples_split", "min_samples_leaf"} or settings["criterion"] != "entropy":
+        raise ValueError("Expected Decision Tree entropy settings.")
+    max_depth = settings["max_depth"]
+    min_samples_split = settings["min_samples_split"]
+    min_samples_leaf = settings["min_samples_leaf"]
+    if type(max_depth) is not int or type(min_samples_split) is not int or type(min_samples_leaf) is not int:
+        raise ValueError("Decision Tree split and depth settings must be integers.")
+    fit_tree(
+        inputs.features,
+        inputs.label_indices,
+        inputs.class_order,
+        DecisionTreeSettings(
+            max_depth=max_depth, min_samples_split=min_samples_split, min_samples_leaf=min_samples_leaf,
+            seed=baseline.seed,
+        ),
     )
