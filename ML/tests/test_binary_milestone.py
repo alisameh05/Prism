@@ -223,6 +223,7 @@ class BinaryMilestoneTests(unittest.TestCase):
         for model in report["models"].values():
             self.assertEqual(model["settings"]["seed"], 116)
             self.assertTrue(model["decision_rule"])
+            self.assertEqual(model["train_support"], {"normal": 2, "malicious": 3})
             metrics = model["validation_metrics"]
             tn, fp, fn, tp = (metrics["confusion_counts"][key] for key in ("tn", "fp", "fn", "tp"))
             self.assertEqual((tn + fp, fn + tp), (2, 3))
@@ -236,7 +237,7 @@ class BinaryMilestoneTests(unittest.TestCase):
                 self.assertIsNone(metrics["malicious_precision"])
                 self.assertTrue(metrics["undefined_metrics"]["malicious_precision"])
         self.assertNotIn("PRISM_BINARY_CANARY", stdout + payload.decode())
-        self.assertFalse({"request_text", "predictions", "features", "targets"} & set(payload.decode().split('"')))
+        self.assertNotRegex(payload.decode(), r'"(?:request_text|predictions|features|targets)"\s*:')
 
         replay = self.root / "replay"
         self.invoke(*args, replay)

@@ -27,9 +27,15 @@ The pilot-fitted preprocessor produced 36 features for both cohorts. The binary 
 | Decision Tree | 68,860 | 5,167 | 688 | 30,985 | 94.46% | 85.71% | 97.83% | 91.37% |
 | ANN | 66,596 | 7,431 | 1,110 | 30,563 | 91.92% | 80.44% | 96.50% | 87.74% |
 
-The Decision Tree raised the fewest false alarms (5,167) and missed the fewest malicious requests (688). Logistic Regression caught 97.40% of malicious requests and raised 32,883 false alarms, so fewer than half of its alerts were correct. Each model's TN plus FP matches the normal support, and FN plus TP matches the malicious support.
+The Decision Tree raised the fewest false alarms (5,167) and missed the fewest malicious requests (688). Logistic Regression caught 97.40% of malicious requests and raised 32,883 false alarms, so fewer than half of its malicious predictions were correct. Each model's TN plus FP matches the normal support, and FN plus TP matches the malicious support.
 
 The Logistic Regression gradient check perturbed three weights and the bias by `1e-6` on a fixed float64 example. Its maximum absolute error was `1.2374845592688644e-10`, below the strict `1e-5` threshold. Each trainer recorded seed `116`. The split used seed `114`. The report records model settings, decision rules, loss histories for Logistic Regression and ANN, and fitted tree size. [Aggregate evidence](../ML/evidence/m3/binary_milestone_evidence.json)
+
+| Model | Trainer source revision |
+| --- | --- |
+| Logistic Regression | [`a34e2d8`](https://github.com/alisameh05/Prism/blob/a34e2d82efa8a9c4aafb8732df4c1974edff4746/ML/prism_ml/trainers/train_binary_lr.py) |
+| Decision Tree | [`df4ca23`](https://github.com/alisameh05/Prism/blob/df4ca23a372313a3db3384b3aa8a14e67862664a/ML/prism_ml/trainers/train_tree.py) |
+| ANN | [`39c9bbc`](https://github.com/alisameh05/Prism/blob/39c9bbcdf622906a7cbb00d155d6282b505c2e6f/ML/prism_ml/trainers/train_ann.py) |
 
 ## Replay
 
@@ -45,7 +51,7 @@ Get-FileHash -LiteralPath 'runs/m3-milestone-replay/binary_milestone_evidence.js
 Two offline runs with Windows, Python 3.13.7, NumPy 2.4.4 and one OpenBLAS thread produced the same report SHA-256. Compare counts and input IDs exactly. Different NumPy or BLAS builds can change the last digits of diagnostic floats. For those fields use `rtol=1e-8` and `atol=1e-10` and independently require the gradient error to be below `1e-5`.
 
 ```text
-a52505d46ba1a93cbc19dcfead4191cf1922b014cc76c4348c3e820c3cc64166
+7313ad84da6da96c115b5311bf9e0ddf5da84f32451288adedfa688096fba5ae
 ```
 
 Run the inert fixture, deterministic replay, and failure tests with `& $prismPython -m unittest tests.test_binary_milestone` from `ML/`. The cases exercise aggregate-only output, crossed membership, a failing gradient check, a failing fit and preservation of a successful destination.

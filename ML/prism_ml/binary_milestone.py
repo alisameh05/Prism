@@ -120,6 +120,14 @@ def load_binary_inputs(
     return BinaryInputs(train, valid, evidence)
 
 
+def _reconcile_validation(metrics: dict[str, Any], inputs: BinaryInputs) -> None:
+    validation = inputs.evidence["validation"]
+    counts = metrics["confusion_counts"]
+    actual_support = {"normal": counts["tn"] + counts["fp"], "malicious": counts["fn"] + counts["tp"]}
+    if actual_support != validation["class_rows"] or sum(counts.values()) != validation["rows"]:
+        raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+
+
 def run_binary_logistic_regression(
     inputs: BinaryInputs, settings: BinaryLogisticSettings = BinaryLogisticSettings(),
 ) -> dict[str, Any]:
@@ -147,9 +155,7 @@ def run_binary_logistic_regression(
             _STAGE, "logistic_validation_failed", "Could not score binary Logistic Regression on validation.",
         ) from None
 
-    validation = inputs.evidence["validation"]
-    if metrics["support"] != validation["class_rows"] or sum(metrics["confusion_counts"].values()) != validation["rows"]:
-        raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+    _reconcile_validation(metrics, inputs)
 
     return {
         "binary_logistic_regression_version": 1,
@@ -185,8 +191,7 @@ def run_binary_decision_tree(
         metrics = binary_validation_metrics(inputs.validation.targets, predictions)
     except (ArtifactValidationError, FloatingPointError, OverflowError, ValueError):
         raise PreparationError(_STAGE, "decision_tree_failed", "Could not fit or score the binary Decision Tree.") from None
-    if metrics["support"] != inputs.evidence["validation"]["class_rows"]:
-        raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+    _reconcile_validation(metrics, inputs)
 
     return tree, {
         "binary_decision_tree_version": 1,
@@ -211,33 +216,32 @@ def run_binary_milestone(inputs: BinaryInputs) -> dict[str, Any]:
     logistic = run_binary_logistic_regression(inputs)
     _, tree = run_binary_decision_tree(inputs)
     ann = evaluate_binary_ann(inputs)
+    _reconcile_validation(ann.validation_metrics, inputs)
+
+    train_support = inputs.evidence["pilot"]["class_rows"]
     models = {
         "logistic_regression": {
             "settings": logistic["settings"],
             "decision_rule": logistic["decision_rule"],
             "training_loss": logistic["loss_history"],
+            "train_support": train_support,
             "validation_metrics": logistic["validation_metrics"],
         },
         "decision_tree": {
             "settings": tree["settings"],
             "decision_rule": tree["decision_rule"],
             "tree": tree["tree"],
+            "train_support": train_support,
             "validation_metrics": tree["validation_metrics"],
         },
         "ann": {
             "settings": {**ann.evidence["settings"], "regularization": ann.evidence["regularization"]},
             "decision_rule": ann.evidence["decision_rule"],
             "training_loss": ann.evidence["training_loss"],
+            "train_support": ann.evidence["train_support"],
             "validation_metrics": ann.validation_metrics,
         },
     }
-    validation = inputs.evidence["validation"]
-    for model in models.values():
-        metrics = model["validation_metrics"]
-        counts = metrics["confusion_counts"]
-        actual_support = {"normal": counts["tn"] + counts["fp"], "malicious": counts["fn"] + counts["tp"]}
-        if actual_support != validation["class_rows"] or sum(counts.values()) != validation["rows"]:
-            raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
 
     return {
         "binary_milestone_version": 1,
