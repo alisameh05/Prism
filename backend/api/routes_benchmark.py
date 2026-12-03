@@ -1,4 +1,4 @@
-"""Read verified benchmark identity, validation measurements, and the recommendation."""
+"""Read verified benchmark identity, validation, and held-out measurements."""
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse

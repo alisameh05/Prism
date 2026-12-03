@@ -1,4 +1,4 @@
-"""Exercise installed benchmark identity and validation through the FastAPI lifespan."""
+"""Exercise installed benchmark evidence through the FastAPI lifespan."""
 
 import json
 from pathlib import Path
@@ -67,6 +67,279 @@ class BenchmarkApiTests(unittest.TestCase):
         }
         return artifact
 
+    def held_out_artifact(self):
+        artifact = self.validation_artifact()
+        class_ids = [entry["class_id"] for entry in artifact["classes"]]
+        artifact["held_out"] = {
+            model_id: {
+                "dataset_revision": artifact["dataset_revision"],
+                "split_id": artifact["split_id"],
+                "sample_count": 4,
+                "model_version": artifact["models"][model_id]["model_version"],
+                "protocol": {
+                    "id": "fixture-test-v1",
+                    "class_ids": class_ids,
+                    "averaging": {
+                        "precision": "macro", "recall": "macro", "f1": "macro",
+                        "macro_f1": "macro", "weighted_f1": "weighted",
+                    },
+                    "undefined_class": "zero",
+                },
+                "metrics": {
+                    "accuracy": 0.75, "precision": 5 / 6, "recall": 0.75, "f1": 11 / 15,
+                    "macro_f1": 11 / 15, "weighted_f1": 11 / 15,
+                    "attack_false_positive_rate": 0, "attack_false_negative_rate": 0.5,
+                },
+                "per_class": [
+                    {"class_id": class_ids[0], "support": 2, "metrics": {"precision": 2 / 3, "recall": 1, "f1": 0.8}},
+                    {"class_id": class_ids[1], "support": 2, "metrics": {"precision": 1, "recall": 0.5, "f1": 2 / 3}},
+                ],
+                "confusion_matrix": {
+                    "class_ids": class_ids,
+                    "counts": [[2, 0], [1, 1]],
+                    "row_shares": [[1, 0], [0.5, 0.5]],
+                },
+            }
+            for model_id in MODEL_IDS
+        }
+        return artifact
+
+    def test_current_held_out_comparison_preserves_measurements_and_class_order(self):
+        self.write_evidence(self.held_out_artifact())
+        body = self.read_benchmark()
+        self.assertEqual(body["held_out_comparison"], {"status": "current", "reason": None})
+        self.assertEqual(body["recommendation"]["recommended_model_ids"], ["decision_tree"])
+        held_out = body["measurements"]["held_out"]
+        self.assertEqual(set(held_out), set(MODEL_IDS))
+        for model_id, revision in zip(MODEL_IDS, ("lr-fixture-1", "dt-fixture-1", "ann-fixture-1"), strict=True):
+            with self.subTest(model=model_id):
+                reading = held_out[model_id]
+                self.assertEqual(reading["status"], "current")
+                self.assertIsNone(reading["reason"])
+                result = reading["result"]
+                self.assertEqual(result["dataset_revision"], "fixture-ds-1")
+                self.assertEqual(result["split_id"], "split-test-1")
+                self.assertEqual(result["sample_count"], 4)
+                self.assertEqual(result["model_version"], revision)
+                self.assertEqual(result["protocol"]["id"], "fixture-test-v1")
+                self.assertEqual(result["protocol"]["averaging"]["weighted_f1"], "weighted")
+                self.assertEqual(result["metrics"]["attack_false_positive_rate"], 0)
+                self.assertEqual(result["metrics"]["attack_false_negative_rate"], 0.5)
+                self.assertEqual(result["metrics"]["accuracy"], 0.75)
+                self.assertEqual(result["metric_reasons"], {})
+                self.assertEqual([row["class_id"] for row in result["per_class"]], ["normal", "sql_injection"])
+                self.assertEqual([row["support"] for row in result["per_class"]], [2, 2])
+                self.assertEqual(result["per_class"][1]["metrics"], {"precision": 1, "recall": 0.5, "f1": 2 / 3})
+                self.assertEqual(result["confusion_matrix"], {
+                    "class_ids": ["normal", "sql_injection"],
+                    "counts": [[2, 0], [1, 1]],
+                    "row_shares": [[1, 0], [0.5, 0.5]],
+                    "row_share_reasons": {},
+                })
+
+    def test_partial_held_out_comparison_keeps_independent_current_summary(self):
+        artifact = self.held_out_artifact()
+        del artifact["validation"]
+        del artifact["held_out"]["ann"]
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assert_held_out_status(body["held_out_comparison"], "unavailable", "HELD_OUT_UNAVAILABLE")
+        self.assert_recommendation_unavailable(body, "VALIDATION_UNAVAILABLE")
+        rows = body["measurements"]["held_out"]
+        self.assertEqual(rows["logistic_regression"]["status"], "current")
+        self.assertEqual(rows["ann"]["result"], None)
+        self.assert_held_out_status(rows["ann"], "unavailable", "HELD_OUT_UNAVAILABLE")
+        with make_client(self.bundle) as client:
+            snapshot = client.app.state.registry.benchmark
+            summary = snapshot.current_held_out_summary("logistic_regression")
+            self.assertEqual(summary["model_version"], "lr-fixture-1")
+            self.assertEqual(summary["split_id"], "split-test-1")
+            self.assertEqual(summary["metrics"]["macro_f1"], 11 / 15)
+            self.assertIsNone(snapshot.current_held_out_summary("ann"))
+
+    def test_a_stale_held_out_revision_retains_its_original_provenance(self):
+        for change_installed in (False, True):
+            with self.subTest(change_installed=change_installed):
+                artifact = self.held_out_artifact()
+                if change_installed:
+                    manifest = json.loads(self.manifest.read_bytes())
+                    manifest["models"]["ann"]["model_version"] = "ann-fixture-2"
+                    self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+                    historical_revision = "ann-fixture-1"
+                else:
+                    historical_revision = "ann-fixture-0"
+                    artifact["held_out"]["ann"]["model_version"] = historical_revision
+                self.write_evidence(artifact)
+                body = self.read_benchmark()
+                self.assert_held_out_status(body["held_out_comparison"], "historical", "HELD_OUT_IDENTITY_MISMATCH")
+                rows = body["measurements"]["held_out"]
+                self.assert_held_out_status(rows["ann"], "historical", "HELD_OUT_IDENTITY_MISMATCH")
+                self.assertEqual(rows["ann"]["result"]["model_version"], historical_revision)
+                self.assertEqual(rows["ann"]["result"]["dataset_revision"], "fixture-ds-1")
+                self.assertEqual(rows["ann"]["result"]["metrics"]["accuracy"], 0.75)
+                self.assertEqual(rows["decision_tree"]["status"], "current")
+                with make_client(self.bundle) as client:
+                    self.assertIsNone(client.app.state.registry.benchmark.current_held_out_summary("ann"))
+
+    def test_different_split_or_protocol_leaves_other_held_out_rows_readable(self):
+        for field, value, row_status in (
+            ("split_id", "split-test-earlier", "historical"),
+            ("protocol", {"id": "fixture-test-v2"}, "current"),
+            ("protocol", {"undefined_class": "exclude"}, "current"),
+        ):
+            with self.subTest(field=field, value=value):
+                artifact = self.held_out_artifact()
+                row = artifact["held_out"]["ann"]
+                if field == "protocol":
+                    row[field].update(value)
+                else:
+                    row[field] = value
+                self.write_evidence(artifact)
+                body = self.read_benchmark()
+                self.assert_held_out_status(body["held_out_comparison"], "unavailable", "HELD_OUT_INCOMPARABLE")
+                rows = body["measurements"]["held_out"]
+                self.assertEqual(rows["ann"]["status"], row_status)
+                self.assertEqual(rows["ann"]["result"][field], row[field])
+                self.assertEqual(rows["ann"]["result"]["sample_count"], 4)
+                self.assertEqual(rows["decision_tree"]["status"], "current")
+
+    def test_partial_held_out_provenance_preserves_readable_fields_and_measurements(self):
+        artifact = self.held_out_artifact()
+        row = artifact["held_out"]["ann"]
+        del row["split_id"]
+        row["protocol"]["averaging"]["recall"] = []
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assert_held_out_status(body["held_out_comparison"], "unavailable", "HELD_OUT_UNAVAILABLE")
+        reading = body["measurements"]["held_out"]["ann"]
+        self.assert_held_out_status(reading, "unavailable", "HELD_OUT_UNAVAILABLE")
+        protocol = reading["result"]["protocol"]
+        self.assertEqual(protocol["id"], "fixture-test-v1")
+        self.assertEqual(protocol["class_ids"], ["normal", "sql_injection"])
+        self.assertEqual(protocol["averaging"]["precision"], "macro")
+        self.assertIsNone(protocol["averaging"]["recall"])
+        self.assertIsNone(reading["result"]["split_id"])
+        self.assertEqual(reading["result"]["model_version"], "ann-fixture-1")
+        self.assertEqual(reading["result"]["metrics"]["accuracy"], 0.75)
+
+    def test_unknown_held_out_fields_leave_known_evidence_readable(self):
+        for section in ("result", "protocol", "averaging"):
+            with self.subTest(section=section):
+                artifact = self.held_out_artifact()
+                row = artifact["held_out"]["ann"]
+                containers = {"result": row, "protocol": row["protocol"], "averaging": row["protocol"]["averaging"]}
+                containers[section]["unknown_field"] = "private artifact detail"
+                self.write_evidence(artifact)
+                body = self.read_benchmark()
+                self.assert_held_out_status(body["held_out_comparison"], "unavailable", "HELD_OUT_UNAVAILABLE")
+                reading = body["measurements"]["held_out"]["ann"]
+                self.assert_held_out_status(reading, "unavailable", "HELD_OUT_UNAVAILABLE")
+                self.assertEqual(reading["result"]["protocol"]["id"], "fixture-test-v1")
+                self.assertEqual(reading["result"]["metrics"]["accuracy"], 0.75)
+                self.assertNotIn("private artifact detail", json.dumps(body))
+
+    def test_held_out_order_or_dimensions_never_produce_a_current_comparison(self):
+        for case, detail, code in (
+            ("protocol order", None, "HELD_OUT_CLASS_ORDER_MISMATCH"),
+            ("per-class order", "per_class", "HELD_OUT_DETAIL_UNAVAILABLE"),
+            ("per-class dimension", "per_class", "HELD_OUT_DETAIL_UNAVAILABLE"),
+            ("matrix order", "confusion_matrix", "HELD_OUT_DETAIL_UNAVAILABLE"),
+            ("matrix dimension", "confusion_matrix", "HELD_OUT_DETAIL_UNAVAILABLE"),
+            ("share dimension", "confusion_matrix", "HELD_OUT_DETAIL_UNAVAILABLE"),
+            ("share value", "confusion_matrix", "HELD_OUT_DETAIL_UNAVAILABLE"),
+            ("reference support", "reference_support", "HELD_OUT_DETAIL_UNAVAILABLE"),
+        ):
+            with self.subTest(case=case):
+                artifact = self.held_out_artifact()
+                row = artifact["held_out"]["ann"]
+                matrix = row["confusion_matrix"]
+                if case == "protocol order":
+                    row["protocol"]["class_ids"] = ["sql_injection", "normal"]
+                elif case == "per-class order":
+                    row["per_class"].reverse()
+                elif case == "per-class dimension":
+                    row["per_class"].pop()
+                elif case == "matrix order":
+                    matrix["class_ids"] = ["sql_injection", "normal"]
+                elif case == "matrix dimension":
+                    matrix["counts"][1].pop()
+                elif case == "share dimension":
+                    matrix["row_shares"].pop()
+                elif case == "share value":
+                    matrix["row_shares"][0] = [0.5, 0.5]
+                else:
+                    row["per_class"][0]["support"] = 3
+                    row["per_class"][1]["support"] = 1
+                self.write_evidence(artifact)
+                body = self.read_benchmark()
+                self.assert_held_out_status(body["held_out_comparison"], "unavailable", code)
+                rows = body["measurements"]["held_out"]
+                result = rows["ann"]["result"]
+                self.assertEqual(result["metrics"]["accuracy"], 0.75)
+                self.assertEqual(result["protocol"], row["protocol"])
+                self.assertEqual(rows["decision_tree"]["status"], "current")
+                if detail is not None:
+                    self.assertEqual(result["detail_reasons"][detail]["code"], code)
+                if detail == "confusion_matrix":
+                    self.assertIsNone(result["confusion_matrix"])
+                    self.assertEqual([entry["class_id"] for entry in result["per_class"]], ["normal", "sql_injection"])
+
+    def test_held_out_zero_support_rows_and_undefined_rates_have_reasons(self):
+        artifact = self.held_out_artifact()
+        for model_id, row in artifact["held_out"].items():
+            row["per_class"][0].update(support=4, metrics={"precision": 1, "recall": 1, "f1": 1})
+            row["per_class"][1].update(support=0, metrics={"precision": None, "recall": None, "f1": None})
+            row["confusion_matrix"].update(counts=[[4, 0], [0, 0]], row_shares=[[1, 0], [None, None]])
+            row["metrics"].update(
+                accuracy=1, precision=0.5, recall=0.5, f1=0.5, macro_f1=0.5, weighted_f1=1,
+                attack_false_negative_rate=0 if model_id == "ann" else None,
+            )
+            row["metric_reasons"] = {"attack_false_negative_rate": "NO_ATTACK_SAMPLES"}
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assertEqual(body["held_out_comparison"]["status"], "current")
+        row = body["measurements"]["held_out"]["ann"]["result"]
+        self.assertEqual(row["metrics"]["attack_false_positive_rate"], 0)
+        self.assertIsNone(row["metrics"]["attack_false_negative_rate"])
+        self.assertEqual(row["metric_reasons"]["attack_false_negative_rate"]["code"], "NO_ATTACK_SAMPLES")
+        self.assertEqual(row["per_class"][1]["support"], 0)
+        self.assertIsNone(row["per_class"][1]["metrics"]["recall"])
+        self.assertEqual(row["per_class"][1]["metric_reasons"]["recall"]["code"], "UNDEFINED_METRIC")
+        self.assertEqual(row["confusion_matrix"]["row_shares"], [[1, 0], [None, None]])
+        self.assertEqual(row["confusion_matrix"]["row_share_reasons"]["sql_injection"]["code"], "ZERO_REFERENCE_SUPPORT")
+        lr = body["measurements"]["held_out"]["logistic_regression"]["result"]
+        self.assertIsNone(lr["metrics"]["attack_false_negative_rate"])
+        self.assertEqual(lr["metric_reasons"]["attack_false_negative_rate"]["code"], "NO_ATTACK_SAMPLES")
+
+    def test_held_out_rejects_nonfinite_measurements_without_hiding_valid_values(self):
+        artifact = self.held_out_artifact()
+        row = artifact["held_out"]["ann"]
+        row["metrics"].update(accuracy=float("nan"), recall=float("inf"), macro_f1="overflow")
+        del row["metrics"]["weighted_f1"]
+        row["metric_reasons"] = {"accuracy": "private artifact detail"}
+        row["per_class"][1]["metrics"]["recall"] = float("-inf")
+        row["confusion_matrix"]["row_shares"][0][1] = float("inf")
+        self.write_evidence_text(json.dumps(artifact).replace('"overflow"', "1e99999999999999999999999"))
+        body = self.read_benchmark()
+        self.assert_held_out_status(body["held_out_comparison"], "unavailable", "HELD_OUT_UNAVAILABLE")
+        rows = body["measurements"]["held_out"]
+        self.assert_held_out_status(rows["ann"], "unavailable", "HELD_OUT_UNAVAILABLE")
+        result = rows["ann"]["result"]
+        for name in ("accuracy", "recall", "macro_f1"):
+            self.assertIsNone(result["metrics"][name])
+            self.assertEqual(result["metric_reasons"][name]["code"], "INVALID_METRIC")
+        self.assertEqual(result["metric_reasons"]["weighted_f1"]["code"], "METRIC_UNAVAILABLE")
+        self.assertEqual(result["metrics"]["attack_false_positive_rate"], 0)
+        self.assertEqual(result["per_class"][1]["metric_reasons"]["recall"]["code"], "INVALID_METRIC")
+        self.assertIsNone(result["confusion_matrix"])
+        self.assertEqual(rows["decision_tree"]["status"], "current")
+        self.assertNotIn("private artifact detail", json.dumps(body))
+
+    def assert_held_out_status(self, value, status, reason_code):
+        self.assertEqual(value["status"], status)
+        self.assertEqual(value["reason"]["code"], reason_code)
+        published_api_validator("ReadinessReason").validate(value["reason"])
+
     def test_validation_recommends_unique_leader_with_measurements_and_provenance(self):
         artifact = self.validation_artifact()
         artifact["validation"]["logistic_regression"]["attack_recall"] = 0.625
@@ -127,13 +400,22 @@ class BenchmarkApiTests(unittest.TestCase):
                 self.assertEqual(body["recommendation"]["recommended_model_ids"], ["decision_tree"])
 
     def test_held_out_leader_does_not_determine_validation_recommendation(self):
-        artifact = self.validation_artifact()
-        artifact["held_out"] = {
-            "split_id": "split-test-1",
-            "models": {"logistic_regression": {"macro_f1": 0.94}, "decision_tree": {"macro_f1": 0.68}, "ann": {"macro_f1": 0.59}},
-        }
+        artifact = self.held_out_artifact()
+        for model_id in ("decision_tree", "ann"):
+            row = artifact["held_out"][model_id]
+            row["metrics"].update(
+                accuracy=0, precision=0, recall=0, f1=0, macro_f1=0, weighted_f1=0,
+                attack_false_positive_rate=1, attack_false_negative_rate=1,
+            )
+            row["confusion_matrix"].update(counts=[[0, 2], [2, 0]], row_shares=[[0, 1], [1, 0]])
+            for class_result in row["per_class"]:
+                class_result["metrics"].update(precision=0, recall=0, f1=0)
         self.write_evidence(artifact)
         body = self.read_benchmark()
+        self.assertEqual(body["held_out_comparison"]["status"], "current")
+        held_out = body["measurements"]["held_out"]
+        self.assertEqual(held_out["logistic_regression"]["result"]["metrics"]["macro_f1"], 11 / 15)
+        self.assertEqual(held_out["decision_tree"]["result"]["metrics"]["macro_f1"], 0)
         self.assertTrue(body["current_recommendation_available"])
         self.assertEqual(body["recommendation"]["recommended_model_ids"], ["decision_tree"])
 
@@ -283,6 +565,7 @@ class BenchmarkApiTests(unittest.TestCase):
         self.assertTrue(body["evidence_is_current"])
         self.assert_recommendation_unavailable(body, "VALIDATION_UNAVAILABLE")
         self.assertIsNone(body["measurements"])
+        self.assert_held_out_status(body["held_out_comparison"], "unavailable", "HELD_OUT_UNAVAILABLE")
         self.assertEqual(readiness["benchmark_evidence"], {"status": "ready", "reason": None})
         for model_id, revision in (
             ("logistic_regression", "lr-fixture-1"), ("decision_tree", "dt-fixture-1"), ("ann", "ann-fixture-1")
