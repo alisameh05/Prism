@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from typing import Any
 import unittest
 import zipfile
 
@@ -37,10 +38,11 @@ def build_valid_bundle(
     ann: dict[str, np.ndarray] | None = None,
     ann_version: str = "ann-fixture-1",
     classes: list[dict[str, object]] | None = None,
-) -> dict[str, object]:
+    training_requests: list[str] | None = None,
+) -> dict[str, Any]:
     bundle_dir.mkdir(parents=True, exist_ok=True)
     preprocessor = Preprocessor.fit(
-        [
+        training_requests if training_requests is not None else [
             "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
             "POST /login?user=admin' OR '1'='1 HTTP/1.1\r\nHost: example.test\r\n\r\na=1",
         ]

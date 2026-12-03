@@ -1,0 +1,405 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Prism Benchmark Artifact v1",
+  "description": "Exporter contract for benchmark.json. The loader also retains readable records from degraded exports.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "benchmark_schema_version", "bundle_id", "dataset_revision", "feature_schema_version", "feature_names",
+    "label_schema_version", "classes", "evaluation_split", "split_id", "models"
+  ],
+  "properties": {
+    "benchmark_schema_version": { "type": "integer", "const": 1 },
+    "bundle_id": { "$ref": "#/$defs/Text" },
+    "dataset_revision": { "$ref": "#/$defs/Text" },
+    "feature_schema_version": { "type": "integer", "minimum": 1 },
+    "feature_names": { "$ref": "#/$defs/UniqueTextList" },
+    "label_schema_version": { "type": "integer", "minimum": 1 },
+    "classes": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/Class" } },
+    "evaluation_split": { "const": "test" },
+    "split_id": { "$ref": "#/$defs/Text" },
+    "models": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/ModelId" },
+      "additionalProperties": { "$ref": "#/$defs/Model" }
+    },
+    "validation": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/ModelId" },
+      "additionalProperties": { "$ref": "#/$defs/ValidationResult" }
+    },
+    "held_out": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/ModelId" },
+      "additionalProperties": { "$ref": "#/$defs/HeldOutResult" }
+    },
+    "computational": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/ModelId" },
+      "additionalProperties": { "$ref": "#/$defs/ComputationalRecord" }
+    },
+    "experiments": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/EvidenceId" },
+      "additionalProperties": { "$ref": "#/$defs/Experiment" }
+    },
+    "dataset_preparation": { "$ref": "#/$defs/DatasetPreparation" },
+    "files": { "type": "array", "items": { "$ref": "#/$defs/InstalledFile" } }
+  },
+  "$defs": {
+    "Text": { "type": "string", "pattern": "\\S" },
+    "UniqueTextList": {
+      "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/Text" }
+    },
+    "Rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "Count": { "type": "integer", "minimum": 0 },
+    "Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
+    "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
+    "EvidenceId": { "type": "string", "minLength": 1, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+    "ExportedObject": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/Text" },
+      "additionalProperties": { "$ref": "#/$defs/ExportedValue" }
+    },
+    "ExportedValue": {
+      "anyOf": [
+        { "type": ["string", "number", "boolean", "null"] },
+        { "type": "array", "items": { "$ref": "#/$defs/ExportedValue" } },
+        { "$ref": "#/$defs/ExportedObject" }
+      ]
+    },
+    "BundleRelativePath": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\\\:\\u0000]+$" },
+    "ComponentReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": { "path": { "$ref": "#/$defs/BundleRelativePath" }, "sha256": { "$ref": "#/$defs/Sha256" } }
+    },
+    "Class": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "class_id", "display_label", "source_labels"],
+      "properties": {
+        "index": { "$ref": "#/$defs/Count" },
+        "class_id": { "$ref": "#/$defs/Text" },
+        "display_label": { "$ref": "#/$defs/Text" },
+        "source_labels": { "$ref": "#/$defs/UniqueTextList" }
+      }
+    },
+    "Model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_version", "source"],
+      "properties": { "model_version": { "$ref": "#/$defs/Text" }, "source": { "const": "trained" } }
+    },
+    "Provenance": {
+      "type": "object",
+      "required": ["dataset_revision", "split_id", "sample_count", "model_version"],
+      "properties": {
+        "dataset_revision": { "$ref": "#/$defs/Text" },
+        "split_id": { "$ref": "#/$defs/Text" },
+        "sample_count": { "type": "integer", "minimum": 1 },
+        "model_version": { "$ref": "#/$defs/Text" }
+      }
+    },
+    "Conditions": {
+      "type": "object",
+      "required": ["hardware", "software_versions"],
+      "properties": {
+        "hardware": { "$ref": "#/$defs/Text" },
+        "software_versions": {
+          "type": "object", "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/Text" },
+          "additionalProperties": { "$ref": "#/$defs/Text" }
+        }
+      }
+    },
+    "TimingConditions": {
+      "$ref": "#/$defs/Conditions",
+      "required": ["timing_protocol"],
+      "properties": { "timing_protocol": { "$ref": "#/$defs/Text" } }
+    },
+    "ValidationResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dataset_revision", "sample_count", "measurement_conditions"],
+      "properties": {
+        "dataset_revision": { "$ref": "#/$defs/Text" },
+        "split_id": { "$ref": "#/$defs/Text" },
+        "sample_count": { "type": "integer", "minimum": 1 },
+        "model_version": { "$ref": "#/$defs/Text" },
+        "protocol": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["class_ids", "averaging", "undefined_class"],
+          "properties": {
+            "class_ids": { "$ref": "#/$defs/UniqueTextList" },
+            "averaging": { "$ref": "#/$defs/Text" },
+            "undefined_class": { "$ref": "#/$defs/Text" }
+          }
+        },
+        "measurement_conditions": {
+          "$ref": "#/$defs/TimingConditions",
+          "required": ["timing_sample_count"],
+          "properties": { "timing_sample_count": { "$ref": "#/$defs/Count" } },
+          "unevaluatedProperties": false
+        },
+        "macro_f1": { "$ref": "#/$defs/Rate" },
+        "false_positive_rate": { "$ref": "#/$defs/Rate" },
+        "attack_recall": { "$ref": "#/$defs/Rate" },
+        "inference_latency_ms": { "type": ["number", "null"], "minimum": 0 },
+        "metric_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": ["macro_f1", "false_positive_rate", "attack_recall", "inference_latency_ms"] },
+          "additionalProperties": { "enum": ["UNDEFINED_METRIC", "NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES", "NO_TIMING_SAMPLES"] }
+        }
+      }
+    },
+    "HeldOutMetricReasons": {
+      "type": "object",
+      "properties": {
+        "attack_false_positive_rate": { "enum": ["UNDEFINED_METRIC", "NO_NORMAL_SAMPLES"] },
+        "attack_false_negative_rate": { "enum": ["UNDEFINED_METRIC", "NO_ATTACK_SAMPLES"] }
+      },
+      "propertyNames": { "enum": [
+        "accuracy", "precision", "recall", "f1", "macro_f1", "weighted_f1",
+        "attack_false_positive_rate", "attack_false_negative_rate"
+      ] },
+      "additionalProperties": { "const": "UNDEFINED_METRIC" }
+    },
+    "HeldOutResult": {
+      "$ref": "#/$defs/Provenance",
+      "required": ["protocol", "metrics"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "protocol": { "$ref": "#/$defs/HeldOutProtocol" },
+        "metrics": {
+          "type": "object",
+          "required": ["accuracy", "precision", "recall", "f1", "macro_f1", "weighted_f1",
+                       "attack_false_positive_rate", "attack_false_negative_rate"],
+          "maxProperties": 8,
+          "additionalProperties": { "$ref": "#/$defs/Rate" }
+        },
+        "metric_reasons": { "$ref": "#/$defs/HeldOutMetricReasons" },
+        "per_class": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/PerClass" } },
+        "confusion_matrix": { "$ref": "#/$defs/ConfusionMatrix" }
+      }
+    },
+    "HeldOutProtocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "class_ids", "averaging", "undefined_class"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Text" },
+        "class_ids": { "$ref": "#/$defs/UniqueTextList" },
+        "averaging": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["precision", "recall", "f1", "macro_f1", "weighted_f1"],
+          "properties": {
+            "precision": { "$ref": "#/$defs/Average" },
+            "recall": { "$ref": "#/$defs/Average" },
+            "f1": { "$ref": "#/$defs/Average" },
+            "macro_f1": { "const": "macro" },
+            "weighted_f1": { "const": "weighted" }
+          }
+        },
+        "undefined_class": { "enum": ["zero", "exclude", "undefined"] }
+      }
+    },
+    "Average": { "enum": ["macro", "weighted", "micro"] },
+    "PerClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class_id", "support", "metrics"],
+      "properties": {
+        "class_id": { "$ref": "#/$defs/Text" },
+        "support": { "$ref": "#/$defs/Count" },
+        "metrics": {
+          "type": "object",
+          "required": ["precision", "recall", "f1"],
+          "maxProperties": 3,
+          "additionalProperties": { "$ref": "#/$defs/Rate" }
+        },
+        "metric_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": ["precision", "recall", "f1"] },
+          "additionalProperties": { "const": "UNDEFINED_METRIC" }
+        }
+      }
+    },
+    "ConfusionMatrix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class_ids", "counts", "row_shares"],
+      "properties": {
+        "class_ids": { "$ref": "#/$defs/UniqueTextList", "minItems": 2 },
+        "counts": {
+          "type": "array", "minItems": 2,
+          "items": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/Count" } }
+        },
+        "row_shares": {
+          "type": "array", "minItems": 2,
+          "items": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/Rate" } }
+        }
+      }
+    },
+    "Cohort": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["split", "split_id", "sample_count"],
+      "properties": {
+        "split": { "enum": ["train", "validation", "test", "external"] },
+        "split_id": { "$ref": "#/$defs/Text" },
+        "sample_count": { "$ref": "#/$defs/Count" },
+        "dataset_revision": { "anyOf": [{ "$ref": "#/$defs/Text" }, { "type": "null" }] }
+      }
+    },
+    "ExportReason": { "enum": [
+      "UNDEFINED_METRIC", "NO_TIMING_SAMPLES", "NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES", "ZERO_REFERENCE_SUPPORT"
+    ] },
+    "Observation": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": { "type": ["number", "null"], "minimum": 0 },
+        "reason": { "$ref": "#/$defs/ExportReason" }
+      }
+    },
+    "ComputationalMetric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit"],
+      "anyOf": [{ "required": ["value"] }, { "required": ["aggregates"] }],
+      "properties": {
+        "unit": { "$ref": "#/$defs/Text" },
+        "value": { "type": ["number", "null"], "minimum": 0 },
+        "reason": { "$ref": "#/$defs/ExportReason" },
+        "cohort": { "$ref": "#/$defs/Cohort" },
+        "scope": { "anyOf": [{ "$ref": "#/$defs/Text" }, { "type": "null" }] },
+        "aggregates": {
+          "type": "object", "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/Text" },
+          "additionalProperties": { "$ref": "#/$defs/Observation", "unevaluatedProperties": false }
+        }
+      }
+    },
+    "TimingMetric": {
+      "$ref": "#/$defs/ComputationalMetric",
+      "required": ["cohort"],
+      "properties": { "cohort": { "type": "object" } }
+    },
+    "ComputationalRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dataset_revision", "model_version", "measurement_conditions", "metrics"],
+      "properties": {
+        "dataset_revision": { "$ref": "#/$defs/Text" },
+        "model_version": { "$ref": "#/$defs/Text" },
+        "measurement_conditions": { "$ref": "#/$defs/TimingConditions", "unevaluatedProperties": false },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "training_wall_time": { "$ref": "#/$defs/TimingMetric" },
+            "peak_training_ram": { "$ref": "#/$defs/TimingMetric" },
+            "inference_latency": {
+              "$ref": "#/$defs/TimingMetric", "required": ["scope"], "properties": { "scope": { "$ref": "#/$defs/Text" } }
+            },
+            "throughput": { "$ref": "#/$defs/TimingMetric" },
+            "serialized_model_size": { "$ref": "#/$defs/ComputationalMetric" }
+          }
+        }
+      }
+    },
+    "ExperimentResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value"],
+      "properties": {
+        "value": { "$ref": "#/$defs/ExportedValue" },
+        "reason": { "$ref": "#/$defs/ExportReason" },
+        "unit": { "anyOf": [{ "$ref": "#/$defs/Text" }, { "type": "null" }] },
+        "cohort": { "$ref": "#/$defs/Cohort" }
+      }
+    },
+    "Experiment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "model_version", "dataset_revision", "configuration", "seed", "changed_variable",
+                   "cohort", "protocol", "measurement_conditions", "results"],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "$ref": "#/$defs/Text" },
+        "dataset_revision": { "$ref": "#/$defs/Text" },
+        "configuration": { "$ref": "#/$defs/ExportedObject" },
+        "seed": { "$ref": "#/$defs/Count" },
+        "changed_variable": { "$ref": "#/$defs/Text" },
+        "cohort": { "$ref": "#/$defs/Cohort", "type": "object" },
+        "protocol": { "$ref": "#/$defs/Text" },
+        "measurement_conditions": { "$ref": "#/$defs/Conditions", "unevaluatedProperties": false },
+        "results": {
+          "type": "object", "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/Text" },
+          "additionalProperties": { "$ref": "#/$defs/ExperimentResult" }
+        },
+        "evidence_file_ids": { "type": "array", "items": { "$ref": "#/$defs/EvidenceId" } }
+      }
+    },
+    "DatasetSplit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["split_id", "size", "label_support"],
+      "properties": {
+        "split_id": { "$ref": "#/$defs/Text" },
+        "size": { "$ref": "#/$defs/Count" },
+        "label_support": {
+          "type": "object", "propertyNames": { "$ref": "#/$defs/Text" },
+          "additionalProperties": { "$ref": "#/$defs/Count" }
+        }
+      }
+    },
+    "DatasetPreparation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dataset_revision", "label_schema_version", "class_ids", "splits", "preprocessing"],
+      "properties": {
+        "dataset_revision": { "$ref": "#/$defs/Text" },
+        "label_schema_version": { "type": "integer", "minimum": 1 },
+        "class_ids": { "$ref": "#/$defs/UniqueTextList" },
+        "splits": {
+          "type": "object",
+          "required": ["train", "validation", "test"],
+          "propertyNames": { "enum": ["train", "validation", "test"] },
+          "additionalProperties": { "$ref": "#/$defs/DatasetSplit" }
+        },
+        "preprocessing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["feature_schema_version", "feature_names", "fit_split_id", "preprocessor_sha256"],
+          "properties": {
+            "feature_schema_version": { "type": "integer", "minimum": 1 },
+            "feature_names": { "$ref": "#/$defs/UniqueTextList" },
+            "fit_split_id": { "$ref": "#/$defs/Text" },
+            "preprocessor_sha256": { "$ref": "#/$defs/Sha256" }
+          }
+        },
+        "label_verification": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] },
+        "cleaning": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] },
+        "duplicate_grouping": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] },
+        "training_subset": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] }
+      }
+    },
+    "InstalledFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_id", "relative_path", "title"],
+      "properties": {
+        "file_id": { "$ref": "#/$defs/EvidenceId" },
+        "relative_path": { "$ref": "#/$defs/BundleRelativePath" },
+        "title": { "$ref": "#/$defs/Text" }
+      }
+    }
+  }
+}
