@@ -22,6 +22,18 @@ def binary_validation_metrics(targets: NDArray[np.int64], predictions: NDArray[n
 
     pairs = 2 * targets.astype(np.int64, copy=False) + predictions.astype(np.int64, copy=False)
     tn, fp, fn, tp = map(int, np.bincount(pairs, minlength=4))
+    ratios = {
+        "accuracy": _ratio(tn + tp, tn + fp + fn + tp),
+        "malicious_precision": _ratio(tp, tp + fp),
+        "malicious_recall": _ratio(tp, tp + fn),
+        "malicious_f1": _ratio(2 * tp, 2 * tp + fp + fn),
+    }
+    reasons = {
+        "accuracy": "No validation rows.",
+        "malicious_precision": "No predicted malicious rows.",
+        "malicious_recall": "No reference malicious rows.",
+        "malicious_f1": "No reference or predicted malicious rows.",
+    }
     return {
         "support": {"normal": tn + fp, "malicious": fn + tp},
         "confusion_matrix": {
@@ -32,9 +44,7 @@ def binary_validation_metrics(targets: NDArray[np.int64], predictions: NDArray[n
         },
         "confusion_counts": {"tn": tn, "fp": fp, "fn": fn, "tp": tp},
         "positive_class": "malicious",
-        "accuracy": _ratio(tn + tp, tn + fp + fn + tp),
-        "malicious_precision": _ratio(tp, tp + fp),
-        "malicious_recall": _ratio(tp, tp + fn),
-        "malicious_f1": _ratio(2 * tp, 2 * tp + fp + fn),
+        **ratios,
         "undefined_ratio": "null when the denominator is zero",
+        "undefined_metrics": {name: reasons[name] for name, value in ratios.items() if value is None},
     }

@@ -157,6 +157,11 @@ class BinaryMilestoneTests(unittest.TestCase):
         self.assertEqual(report["accuracy"], 1.0)
         for ratio in ("malicious_precision", "malicious_recall", "malicious_f1"):
             self.assertIsNone(report[ratio])
+        self.assertEqual(report["undefined_metrics"], {
+            "malicious_precision": "No predicted malicious rows.",
+            "malicious_recall": "No reference malicious rows.",
+            "malicious_f1": "No reference or predicted malicious rows.",
+        })
 
     def test_command_fits_and_reports_frozen_validation(self):
         stdout, _ = self.invoke("binary-milestone", *self.inputs, "--logistic-regression", "--output-dir", self.output)
@@ -193,15 +198,67 @@ class BinaryMilestoneTests(unittest.TestCase):
             self.assertEqual(report["inputs"], inputs)
             self.assertEqual(report["validation_metrics"]["confusion_counts"], {"tn": 0, "fp": 2, "fn": 0, "tp": 3})
 
+    def test_command_qualifies_three_models_on_one_verified_fixture(self):
+        args = ("binary-milestone", *self.inputs, "--all-models", "--output-dir")
+        stdout, _ = self.invoke(*args, self.output)
+        path = self.output / "binary_milestone_evidence.json"
+        self.assertEqual(list(self.output.iterdir()), [path])
+        payload = path.read_bytes()
+        report = json.loads(payload)
+        self.assertEqual(report["binary_milestone_version"], 1)
+        pilot = json.loads((self.pilot / "pilot_manifest.json").read_bytes())
+        split = json.loads((self.split / "split_manifest.json").read_bytes())
+        inputs = report["inputs"]
+        self.assertEqual(inputs["pilot"]["artifact_id"], pilot["artifact_id"])
+        self.assertEqual(inputs["shared"], pilot["shared"])
+        self.assertEqual(inputs["validation"]["split_id"], split["partitions"]["validation"]["split_id"])
+        self.assertNotIn(split["partitions"]["test"]["split_id"], payload.decode())
+        self.assertEqual(inputs["target_by_class_id"], {"normal": 0, "alpha": 1, "zebra": 1})
+        check = report["gradient_check"]
+        self.assertTrue(check["passed"])
+        self.assertEqual(check["components_checked"], 4)
+        self.assertLess(check["maximum_absolute_error"], 1e-5)
+
+        self.assertEqual(set(report["models"]), {"logistic_regression", "decision_tree", "ann"})
+        for model in report["models"].values():
+            self.assertEqual(model["settings"]["seed"], 116)
+            self.assertTrue(model["decision_rule"])
+            self.assertEqual(model["train_support"], {"normal": 2, "malicious": 3})
+            metrics = model["validation_metrics"]
+            tn, fp, fn, tp = (metrics["confusion_counts"][key] for key in ("tn", "fp", "fn", "tp"))
+            self.assertEqual((tn + fp, fn + tp), (2, 3))
+            self.assertEqual(metrics["confusion_matrix"]["counts"], [[tn, fp], [fn, tp]])
+            self.assertEqual(metrics["accuracy"], (tn + tp) / 5)
+            self.assertEqual(metrics["malicious_recall"], tp / 3)
+            self.assertEqual(metrics["malicious_f1"], 2 * tp / (2 * tp + fp + fn))
+            if tp + fp:
+                self.assertEqual(metrics["malicious_precision"], tp / (tp + fp))
+            else:
+                self.assertIsNone(metrics["malicious_precision"])
+                self.assertTrue(metrics["undefined_metrics"]["malicious_precision"])
+        self.assertNotIn("PRISM_BINARY_CANARY", stdout + payload.decode())
+        self.assertNotRegex(payload.decode(), r'"(?:request_text|predictions|features|targets)"\s*:')
+
+        replay = self.root / "replay"
+        self.invoke(*args, replay)
+        self.assertEqual((replay / path.name).read_bytes(), payload)
+        self.assert_rejected("output_dir_exists", self.output, "--all-models")
+        self.assertEqual(path.read_bytes(), payload)
+
     def test_failed_gradient_check_or_fit_never_publishes_reports(self):
         at_threshold = BinaryLogisticGradientCheck(1e-6, 1e-5, 1e-5, 4)
         with patch("prism_ml.binary_milestone.check_binary_logistic_gradient", return_value=at_threshold):
             self.assert_rejected("gradient_check_failed", self.output, "--logistic-regression")
             self.assert_rejected("gradient_check_failed", self.output, "--logistic-regression", "--decision-tree")
+            self.assert_rejected("[binary_milestone] gradient_check_failed", self.output, "--all-models")
         self.assertFalse(self.output.exists())
 
         with patch("prism_ml.binary_milestone.fit_binary_logistic", side_effect=FloatingPointError):
             self.assert_rejected("logistic_fit_failed", self.output, "--logistic-regression")
+        self.assertFalse(self.output.exists())
+
+        with patch("prism_ml.binary_ann.fit", side_effect=FloatingPointError("PRISM_BINARY_CANARY")):
+            self.assert_rejected("[binary_ann] fit_failed", self.output, "--all-models")
         self.assertFalse(self.output.exists())
 
     def assert_rejected(self, reason, output, *options):
@@ -220,7 +277,7 @@ class BinaryMilestoneTests(unittest.TestCase):
         validation_group = next(line.split(",")[0] for line in membership if line.endswith(",validation"))
         (self.pilot / "candidate_groups.csv").write_bytes(f"group_id,rows\n{validation_group},5\n".encode())
         failed = self.root / "failed"
-        self.assert_rejected("[pilot] COMPONENT_DIGEST_MISMATCH", failed)
+        self.assert_rejected("[pilot] COMPONENT_DIGEST_MISMATCH", failed, "--all-models")
         self.assertFalse(failed.exists())
         self.assertEqual(completed.read_bytes(), before)
 
