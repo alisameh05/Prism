@@ -1,22 +1,33 @@
 """Exercise candidate measurements and saved evidence through the ML CLI."""
 
+import argparse
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass
+import csv
+from dataclasses import dataclass, replace
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import platform
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from prism_ml.__main__ import main
 from prism_ml.baseline_jobs import BASELINES, FitInput, MeasurementRuntime
 from prism_ml.baseline_trainers import fit_ann, fit_decision_tree, fit_logistic_regression
-from prism_ml.data_prep.wamm import SourceSpec, compute_archive_hashes
+from prism_ml.data_prep.wamm import SourceSpec, WAMM_LABEL_MAPPING, compute_archive_hashes
 from tests.test_prepare import _build_sqlite_xz
+
+
+REAL_ADAPTERS = {
+    "logistic_regression": fit_logistic_regression,
+    "decision_tree": fit_decision_tree,
+    "ann": fit_ann,
+}
 
 
 @dataclass
@@ -62,6 +73,7 @@ class FixtureFit:
     artifact_id: str
     row_ids: tuple[str, ...]
     feature_names: tuple[str, ...]
+    class_order: tuple[str, ...]
     feature_values: tuple[float, ...]
 
     def __call__(self, inputs, baseline):
@@ -70,8 +82,8 @@ class FixtureFit:
         assert inputs.artifact_id == self.artifact_id
         assert inputs.row_ids == self.row_ids
         assert inputs.feature_names == self.feature_names
-        assert inputs.class_order == ("normal", "fixture")
-        np.testing.assert_array_equal(inputs.label_indices, [0, 0, 0, 0, 1, 1, 1, 1])
+        assert inputs.class_order == self.class_order
+        np.testing.assert_array_equal(inputs.label_indices, np.repeat(np.arange(len(self.class_order)), 6))
         np.testing.assert_allclose(inputs.features[:, inputs.feature_names.index("request_length")], self.feature_values)
         assert not inputs.features.flags.writeable
         assert not inputs.label_indices.flags.writeable
@@ -80,9 +92,13 @@ class FixtureFit:
         assert [fit["status"] for fit in report["fits"]] == (
             ["passed"] * index + ["running"] + ["pending"] * (len(order) - index - 1)
         )
+        REAL_ADAPTERS[baseline.model_id](inputs, baseline)
+        # An exclusive receipt catches duplicate successful calls. Compare the full matrix across workers.
+        with (self.output / f"{baseline.model_id}.sha256").open("x", encoding="ascii") as receipt:
+            receipt.write(hashlib.sha256(inputs.features.tobytes()).hexdigest())
 
 
-class BaselineMeasurementTests(unittest.TestCase):
+class MeasurementCLITestCase(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -93,24 +109,18 @@ class BaselineMeasurementTests(unittest.TestCase):
         self.output = self.root / "measurements"
         self.inputs = ("--handoff-dir", self.handoff, "--split-dir", self.split)
         self.measure_args = ("measure-baselines", *self.inputs, "--candidate-dir", self.candidate, "--output-dir", self.output)
-        mapping = {"Normal": ("normal", "Normal"), "Fixture": ("fixture", "Fixture")}
-        self.training_requests = ("GET /a HTTP/1.1", "GET /bbbb HTTP/1.1")
-        groups = [
-            (request, label, 4) for request, label in zip(self.training_requests, mapping)
-        ] + [
-            (f"GET /held/{label}/{side}/longer HTTP/1.1", label, 1)
-            for label in mapping for side in ("a", "b")
-        ]
-        rows = [(request, label) for request, label, count in groups for _ in range(count)]
+
+    def prepare_fixture(self, rows, mapping, target_rows):
         archive = _build_sqlite_xz(self.root / "inert.db.xz", [("combined_data", "col1", "col2", rows)])
         self.source = SourceSpec("inert", compute_archive_hashes(archive).git_blob_sha1, mapping)
         self.invoke("prepare", "--archive", archive, "--output-dir", self.handoff)
         self.invoke("split", "--handoff-dir", self.handoff, "--output-dir", self.split)
-        self.invoke("pilot", *self.inputs, "--target-rows", 8, "--output-dir", self.candidate)
+        self.invoke("pilot", *self.inputs, "--target-rows", target_rows, "--output-dir", self.candidate)
         self.pilot = json.loads((self.candidate / "pilot_manifest.json").read_bytes())
 
     def invoke(self, *args, expected=0, **kwargs):
         stdout, stderr = io.StringIO(), io.StringIO()
+        result: int | str | None
         with redirect_stdout(stdout), redirect_stderr(stderr):
             try:
                 result = main(tuple(map(str, args)), source=self.source, **kwargs)
@@ -123,62 +133,20 @@ class BaselineMeasurementTests(unittest.TestCase):
     def report(self):
         return json.loads((self.output / "measurement.json").read_bytes())
 
-    def test_cli_measures_three_sequential_fits_on_one_verified_representation(self):
-        rows = [json.loads(line) for line in (self.handoff / "grouped_rows.jsonl").read_bytes().splitlines()]
-        features = json.loads((self.candidate / "preprocessor.json").read_bytes())["feature_names"]
-        fit = FixtureFit(
-            self.output, self.pilot["candidate_id"], self.pilot["artifact_id"],
-            tuple(row["row_id"] for row in rows if row["request_text"] in self.training_requests),
-            tuple(features), (-1.0,) * 4 + (1.0,) * 4,
-        )
-        self.invoke(*self.measure_args, measurement_runtime=MeasurementRuntime(fit, FixtureClock(), fixture_peak))
 
-        report = self.report()
-        self.assertTrue(report["within_budget"], report)
-        self.assertEqual(report["status"], "complete")
-        self.assertEqual(report["method"]["mode"], "controlled_fixture")
-        self.assertEqual(report["method"]["wall_time_unit"], "seconds")
-        self.assertEqual(report["method"]["peak_ram_unit"], "bytes")
-        self.assertEqual(report["candidate"]["rows"], 8)
-        self.assertEqual(report["candidate"]["class_rows"], {"normal": 4, "fixture": 4})
-        self.assertEqual(report["candidate"]["split_ids"], self.pilot["split_ids"])
-        self.assertEqual(report["candidate"]["shared"], self.pilot["shared"])
-        self.assertEqual([item["model_id"] for item in report["fits"]], ["logistic_regression", "decision_tree", "ann"])
-        self.assertEqual(report["fits"][1]["settings"]["criterion"], "entropy")
-        self.assertEqual([item["fit_wall_seconds"] for item in report["fits"]], [2.75] * 3)
-        self.assertEqual([item["preprocess_wall_seconds"] for item in report["fits"]], [1.25] * 3)
-        self.assertEqual([item["peak_ram_bytes"] for item in report["fits"]], [100_000_000, 200_000_000, 300_000_000])
-        self.assertEqual(len({item["worker_pid"] for item in report["fits"]}), 3)
-        self.assertNotIn("/held/", json.dumps(report))
-        self.assertNotIn(fit.row_ids[0], json.dumps(report))
-
-    def test_cli_runs_all_real_baselines_in_workers(self):
-        before = {path: path.read_bytes() for directory in (self.split, self.candidate) for path in directory.iterdir()}
-        self.invoke(*self.measure_args)
-        report = self.report()
-        logistic, tree, ann = report["fits"]
-        self.assertEqual(report["method"]["mode"], "os_process_peak")
-        self.assertEqual(report["candidate"]["split_ids"], self.pilot["split_ids"])
-        for measured, model_id in ((logistic, "logistic_regression"), (tree, "decision_tree"), (ann, "ann")):
-            self.assertEqual(measured["model_id"], model_id)
-            self.assertEqual(measured["status"], "passed", measured)
-            self.assertNotEqual(measured["worker_pid"], os.getpid())
-            self.assertGreater(measured["fit_wall_seconds"], 0)
-            self.assertGreater(measured["peak_ram_bytes"], 0)
-            self.assertEqual(measured["seed"], 116)
-            self.assertEqual(measured["imbalance_treatment"], "unweighted")
-        self.assertEqual(len({item["worker_pid"] for item in report["fits"]}), 3)
-        self.assertEqual(logistic["settings"], {
-            "optimizer": "gradient_descent", "epochs": 100, "learning_rate": 0.1, "l2": 0.01,
-        })
-        self.assertEqual(tree["settings"], {
-            "criterion": "entropy", "max_depth": 8, "min_samples_split": 10, "min_samples_leaf": 5,
-        })
-        self.assertEqual(ann["settings"], {
-            "hidden_units": 32, "hidden_activation": "relu", "optimizer": "adam",
-            "epochs": 30, "batch_size": 256, "learning_rate": 0.001, "l2": 0.0,
-        })
-        self.assertEqual({path: path.read_bytes() for path in before}, before)
+class BaselineMeasurementTests(MeasurementCLITestCase):
+    def setUp(self):
+        super().setUp()
+        mapping = {"Normal": ("normal", "Normal"), "Fixture": ("fixture", "Fixture")}
+        training_requests = ("GET /a HTTP/1.1", "GET /bbbb HTTP/1.1")
+        groups = [
+            (request, label, 4) for request, label in zip(training_requests, mapping)
+        ] + [
+            (f"GET /held/{label}/{side}/longer HTTP/1.1", label, 1)
+            for label in mapping for side in ("a", "b")
+        ]
+        rows = [(request, label) for request, label, count in groups for _ in range(count)]
+        self.prepare_fixture(rows, mapping, 8)
 
     def test_real_adapters_propagate_an_invalid_training_label(self):
         features = np.array([[1.0]])
@@ -186,10 +154,10 @@ class BaselineMeasurementTests(unittest.TestCase):
         features.setflags(write=False)
         labels.setflags(write=False)
         inputs = FitInput("fixture", "fixture", ("row",), ("feature",), ("normal", "fixture"), features, labels)
-        for trainer, baseline in zip((fit_logistic_regression, fit_decision_tree, fit_ann), BASELINES, strict=True):
+        for baseline in BASELINES:
             with self.subTest(model=baseline.model_id):
                 with self.assertRaisesRegex(ValueError, "outside the ordered label map"):
-                    trainer(inputs, baseline)
+                    REAL_ADAPTERS[baseline.model_id](inputs, baseline)
 
     def test_cli_records_inclusive_limits_and_missing_measurements(self):
         runtime = MeasurementRuntime(complete_fit, FixtureClock((10.0, 11.25, 20.0, 1820.0)), limits_and_missing_peak)
@@ -282,3 +250,154 @@ class BaselineMeasurementTests(unittest.TestCase):
         self.assertEqual(first["preprocess_wall_seconds"], 1.25)
         self.assertIsNone(first["fit_wall_seconds"])
         self.assertTrue(all(item["status"] == "pending" for item in remaining))
+
+
+class RealBaselineMeasurementTests(MeasurementCLITestCase):
+    evidence_dir: Path | None = None
+
+    def setUp(self):
+        super().setUp()
+        # Three disjoint whole groups per class let the split reserve both cohorts.
+        # Six rows per group also give the default tree room to make a split.
+        rows = [
+            (f"GET /m45-fixture/{group}/{'x' * (class_index + 1)} HTTP/1.1", label)
+            for class_index, label in enumerate(WAMM_LABEL_MAPPING)
+            for group in ("amber", "cedar", "maple")
+            for _ in range(6)
+        ]
+        self.prepare_fixture(rows, WAMM_LABEL_MAPPING, 54)
+        self.input_files = {
+            path: path.read_bytes()
+            for directory in (self.handoff, self.split, self.candidate)
+            for path in directory.iterdir()
+        }
+
+    def training_groups(self):
+        membership = self.input_files[self.split / "group_membership.csv"].decode().splitlines()
+        return {row["group_id"] for row in csv.DictReader(membership) if row["partition"] == "train"}
+
+    def assert_real_run(self, report, output):
+        self.assertEqual(report["method"]["mode"], "os_process_peak")
+        self.assertEqual(report["method"]["clock"], "perf_counter")
+        self.assertEqual(report["method"]["wall_time_unit"], "seconds")
+        self.assertEqual(report["method"]["peak_ram_unit"], "bytes")
+        self.assertEqual(report["method"]["scope"], "one_fresh_process_including_transform_and_native_threads")
+        self.assertEqual(report["method"]["trainer_module"], "prism_ml.baseline_trainers")
+        if platform.system() == "Windows":
+            self.assertEqual(report["method"]["peak_ram"], "GetProcessMemoryInfo.PeakWorkingSetSize")
+        else:
+            self.assertTrue(report["method"]["peak_ram"].startswith("getrusage(RUSAGE_SELF).ru_maxrss"))
+
+        self.assertEqual(report["candidate"], self.pilot)
+        self.assertEqual(report["candidate"]["fitted_subset_id"], report["candidate"]["candidate_id"])
+        split = json.loads(self.input_files[self.split / "split_manifest.json"])
+        split_ids = {name: item["split_id"] for name, item in split["partitions"].items()}
+        self.assertEqual(report["candidate"]["split_ids"], split_ids)
+        self.assertEqual(report["candidate"]["split_run_id"], split["run_id"])
+        self.assertEqual(len(set(split_ids.values())), 3)
+        self.assertEqual([fit["model_id"] for fit in report["fits"]], ["logistic_regression", "decision_tree", "ann"])
+        self.assertEqual(len({fit["worker_pid"] for fit in report["fits"]}), 3)
+        for fit in report["fits"]:
+            with self.subTest(model=fit["model_id"]):
+                self.assertGreater(fit["worker_pid"], 0)
+                self.assertNotEqual(fit["worker_pid"], os.getpid())
+                self.assertEqual(fit["seed"], 116)
+                self.assertEqual(fit["imbalance_treatment"], "unweighted")
+                self.assertGreater(fit["preprocess_wall_seconds"], 0)
+                self.assertGreater(fit["fit_wall_seconds"], 0)
+                self.assertIs(type(fit["peak_ram_bytes"]), int)
+                self.assertGreater(fit["peak_ram_bytes"], 0)
+        self.assertEqual({path: path.read_bytes() for path in self.input_files}, self.input_files)
+        self.assertNotIn("/m45-fixture/", output + json.dumps(report))
+
+    def save_fixture_report(self, name):
+        if self.evidence_dir is not None:
+            (self.evidence_dir / name).write_bytes((self.output / "measurement.json").read_bytes())
+
+    def test_cli_measures_all_three_real_trainers(self):
+        output = self.invoke(*self.measure_args)
+        report = self.report()
+        self.assertEqual(report["status"], "complete")
+        self.assertTrue(report["within_budget"])
+        self.assert_real_run(report, output)
+
+        candidate = report["candidate"]
+        class_order = [class_id for class_id, _ in WAMM_LABEL_MAPPING.values()]
+        self.assertEqual(candidate["class_order"], class_order)
+        self.assertEqual(candidate["class_rows"], dict.fromkeys(class_order, 6))
+        self.assertEqual(candidate["rows"], 54)
+        self.assertEqual(candidate["feature_dimension"], 36)
+        membership = csv.DictReader(self.input_files[self.candidate / "candidate_groups.csv"].decode().splitlines())
+        self.assertEqual({row["group_id"] for row in membership}, self.training_groups())
+
+        logistic, tree, ann = report["fits"]
+        self.assertEqual([fit["status"] for fit in report["fits"]], ["passed"] * 3)
+        self.assertEqual(logistic["settings"], {
+            "optimizer": "gradient_descent", "epochs": 100, "learning_rate": 0.1, "l2": 0.01,
+        })
+        self.assertEqual(tree["settings"], {
+            "criterion": "entropy", "max_depth": 8, "min_samples_split": 10, "min_samples_leaf": 5,
+        })
+        self.assertEqual(ann["settings"], {
+            "hidden_units": 32, "hidden_activation": "relu", "optimizer": "adam",
+            "epochs": 30, "batch_size": 256, "learning_rate": 0.001, "l2": 0.0,
+        })
+        self.invoke("verify-split", *self.inputs)
+        self.save_fixture_report("complete.json")
+
+    def test_cli_measures_one_sequential_fit_per_model_on_the_shared_input(self):
+        groups = self.training_groups()
+        rows = map(json.loads, self.input_files[self.handoff / "grouped_rows.jsonl"].splitlines())
+        preprocessor = json.loads(self.input_files[self.candidate / "preprocessor.json"])
+        # The nine equally frequent request lengths differ by one character.
+        standardized_lengths = np.arange(-4, 5) / np.sqrt(60 / 9)
+        fit = FixtureFit(
+            self.output, self.pilot["candidate_id"], self.pilot["artifact_id"],
+            tuple(row["row_id"] for row in rows if row["group_id"] in groups),
+            tuple(preprocessor["feature_names"]), tuple(class_id for class_id, _ in WAMM_LABEL_MAPPING.values()),
+            tuple(np.repeat(standardized_lengths, 6)),
+        )
+        self.invoke(*self.measure_args, measurement_runtime=MeasurementRuntime(fit, FixtureClock(), fixture_peak))
+
+        report = self.report()
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["method"]["mode"], "controlled_fixture")
+        self.assertEqual(report["candidate"], self.pilot)
+        self.assertEqual([item["fit_wall_seconds"] for item in report["fits"]], [2.75] * 3)
+        self.assertEqual([item["preprocess_wall_seconds"] for item in report["fits"]], [1.25] * 3)
+        self.assertEqual([item["peak_ram_bytes"] for item in report["fits"]], [100_000_000, 200_000_000, 300_000_000])
+        hashes = [(self.output / f"{baseline.model_id}.sha256").read_text(encoding="ascii") for baseline in BASELINES]
+        self.assertEqual(len(set(hashes)), 1)
+        self.assertNotIn(fit.row_ids[0], json.dumps(report))
+
+    def test_cli_preserves_a_real_trainer_failure(self):
+        logistic, tree, ann = BASELINES
+        invalid_tree = replace(tree, settings={**tree.settings, "max_depth": -1})
+        # Pass the invalid recipe to the real spawned adapter and keep the OS measurements enabled.
+        with patch("prism_ml.measure_baselines.BASELINES", (logistic, invalid_tree, ann)):
+            output = self.invoke(*self.measure_args, expected=1)
+
+        report = self.report()
+        self.assertEqual(report["status"], "ineligible")
+        self.assertFalse(report["within_budget"])
+        self.assertEqual(report["reason"], "one_or_more_fits_ineligible")
+        self.assertEqual([fit["status"] for fit in report["fits"]], ["passed", "failed", "passed"])
+        failure = report["fits"][1]
+        self.assertEqual(failure["settings"]["max_depth"], -1)
+        self.assertEqual((failure["stage"], failure["reason"]), ("fit", "fit_failed"))
+        self.assertIn("[fit] decision_tree: fit_failed", output)
+        self.assert_real_run(report, output)
+        self.invoke("verify-split", *self.inputs)
+        self.save_fixture_report("ineligible.json")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Replay M4.5 and retain the two real measurement reports.")
+    parser.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for aggregate fixture reports.")
+    args = parser.parse_args()
+    try:
+        args.output_dir.mkdir(parents=True)
+    except FileExistsError:
+        parser.error("--output-dir must be a fresh directory")
+    RealBaselineMeasurementTests.evidence_dir = args.output_dir
+    unittest.main(argv=[parser.prog], defaultTest="RealBaselineMeasurementTests", verbosity=2)
