@@ -12,7 +12,8 @@ import numpy as np
 
 from core.features import FEATURE_NAMES
 from prism_ml.__main__ import main
-from prism_ml.binary_milestone import load_binary_inputs
+from prism_ml.binary_metrics import binary_validation_metrics
+from prism_ml.binary_milestone import load_binary_inputs, run_binary_decision_tree
 from prism_ml.data_prep.wamm import SourceSpec, compute_archive_hashes
 from tests.test_prepare import _build_sqlite_xz
 
@@ -43,11 +44,11 @@ class BinaryMilestoneTests(unittest.TestCase):
         self.invoke("split", "--handoff-dir", self.handoff, "--output-dir", self.split)
         self.invoke("pilot", *split_inputs, "--output-dir", self.pilot, "--target-rows", 5)
 
-    def invoke(self, *args, expected=0):
+    def invoke(self, *args, expected=0, source=None):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             try:
-                code = main(tuple(map(str, args)), source=self.source)
+                code = main(tuple(map(str, args)), source=source or self.source)
             except SystemExit as exc:
                 code = exc.code
         self.assertEqual(code, expected, err.getvalue())
@@ -90,6 +91,70 @@ class BinaryMilestoneTests(unittest.TestCase):
         np.testing.assert_array_equal(inputs.train.features[:, length_feature], np.zeros(5))
         np.testing.assert_array_equal(inputs.validation.features[:, length_feature],
                                       np.full(5, lengths["validation"] - lengths["train"]))
+
+    def test_command_fits_binary_targets_and_scores_verified_validation(self):
+        self.invoke("binary-milestone", *self.inputs, "--decision-tree", "--output-dir", self.output)
+        report = json.loads((self.output / "binary_decision_tree.json").read_bytes())
+        inputs = json.loads((self.output / "binary_inputs.json").read_bytes())
+
+        self.assertEqual(report["inputs"], inputs)
+        self.assertEqual(inputs["pilot"]["class_rows"], {"normal": 2, "malicious": 3})
+        self.assertEqual(report["settings"], {
+            "criterion": "entropy", "imbalance_treatment": "unweighted", "max_depth": 8,
+            "min_samples_split": 10, "min_samples_leaf": 5, "seed": 116,
+        })
+        self.assertEqual(report["tree"], {"depth": 0, "node_count": 1})
+        # The two attack classes win only after combining them into one target.
+        # All five validation rows reach the same leaf, against labels 0, 1, 0, 1, 1.
+        scores = report["validation_metrics"]
+        self.assertEqual(scores["support"], {"normal": 2, "malicious": 3})
+        self.assertEqual(scores["confusion_counts"], {"tn": 0, "fp": 2, "fn": 0, "tp": 3})
+        self.assertEqual(scores["accuracy"], 3 / 5)
+        self.assertEqual(scores["malicious_precision"], 3 / 5)
+        self.assertEqual(scores["malicious_recall"], 1)
+        self.assertEqual(scores["malicious_f1"], 6 / 8)
+        self.assertNotIn("PRISM_BINARY_CANARY", json.dumps(report))
+
+    def test_relabeling_only_verified_validation_preserves_fixed_probe_decisions(self):
+        membership = (self.split / "group_membership.csv").read_text().splitlines()[1:]
+        validation_group = next(line.split(",")[0] for line in membership if line.endswith(",validation"))
+        rows = [json.loads(line) for line in (self.handoff / "grouped_rows.jsonl").read_text().splitlines()]
+        validation_request = next(row["request_text"] for row in rows if row["group_id"] == validation_group)
+        relabeled_rows = [
+            (request, label)
+            for request in self.requests
+            for label in ("Normal", "Zebra", "Normal", "Alpha", "Normal" if request == validation_request else "Zebra")
+        ]
+        archive = _build_sqlite_xz(self.root / "relabeled.db.xz", [("combined_data", "col1", "col2", relabeled_rows)])
+        source = SourceSpec("relabeled-binary", compute_archive_hashes(archive).git_blob_sha1, self.source.label_mapping)
+        handoff, split, pilot = (self.root / f"relabeled-{name}" for name in ("handoff", "split", "pilot"))
+        self.invoke("prepare", "--archive", archive, "--output-dir", handoff, source=source)
+        self.invoke("split", "--handoff-dir", handoff, "--output-dir", split, source=source)
+        self.invoke("pilot", "--handoff-dir", handoff, "--split-dir", split, "--output-dir", pilot,
+                    "--target-rows", 5, source=source)
+
+        original = load_binary_inputs(self.handoff, self.split, self.pilot, source=self.source)
+        relabeled = load_binary_inputs(handoff, split, pilot, source=source)
+        np.testing.assert_array_equal(original.train.features, relabeled.train.features)
+        np.testing.assert_array_equal(original.train.targets, relabeled.train.targets)
+        np.testing.assert_array_equal(original.validation.features, relabeled.validation.features)
+        np.testing.assert_array_equal(relabeled.validation.targets, [0, 1, 0, 1, 0])
+
+        tree, report = run_binary_decision_tree(original)
+        changed_tree, changed_report = run_binary_decision_tree(relabeled)
+        probe = np.concatenate((original.train.features[:1], original.validation.features[:1]))
+        np.testing.assert_array_equal(tree.predict_proba(probe).argmax(axis=1), [1, 1])
+        np.testing.assert_array_equal(changed_tree.predict_proba(probe), tree.predict_proba(probe))
+        self.assertEqual(report["validation_metrics"]["confusion_counts"], {"tn": 0, "fp": 2, "fn": 0, "tp": 3})
+        self.assertEqual(changed_report["validation_metrics"]["confusion_counts"], {"tn": 0, "fp": 3, "fn": 0, "tp": 2})
+
+    def test_binary_metrics_keep_zero_denominators_null_in_json(self):
+        normal = np.array([0, 0, 0], dtype=np.int64)
+        report = json.loads(json.dumps(binary_validation_metrics(normal, normal), allow_nan=False))
+        self.assertEqual(report["confusion_counts"], {"tn": 3, "fp": 0, "fn": 0, "tp": 0})
+        self.assertEqual(report["accuracy"], 1.0)
+        for ratio in ("malicious_precision", "malicious_recall", "malicious_f1"):
+            self.assertIsNone(report[ratio])
 
     def assert_rejected(self, reason, output):
         stdout, stderr = self.invoke("binary-milestone", *self.inputs, "--output-dir", output, expected=1)

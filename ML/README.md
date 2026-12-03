@@ -240,3 +240,15 @@ From `ML/`, use the [qualified M2 pilot](../docs/PHASE_M2_QUALIFICATION.md#verif
 The command verifies the handoff, split, whole-group pilot, ordered labels, and fitted preprocessor. It maps each row's `normal` label to 0 and every other verified class to 1, including rows with conflicting labels inside a group. The saved pilot preprocessor transforms both cohorts. The held-out test partition is checked as part of split verification and supplies no features or targets.
 
 The command prints the pilot candidate ID and validation split ID with both class counts and publishes aggregate `binary_inputs.json` to a fresh directory. A rejected run prints a stage and reason and preserves earlier reports. This step prepares inputs for later binary model fits. Work the counts by hand in the [M3 input notebook](notebooks/m3/01_binary_milestone_inputs.ipynb).
+
+## Train and evaluate the binary Decision Tree
+
+From `ML/`, add `--decision-tree` to the binary milestone command and use a fresh output directory.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml binary-milestone --handoff-dir .\data\processed\m1-run-01 --split-dir .\runs\m2-split-01 --pilot-dir .\runs\m2-pilot-01 --output-dir .\runs\m3-tree-01 --decision-tree
+```
+
+The shared entropy trainer fits the pilot's binary targets with maximum depth 8, minimum split size 10, and minimum leaf size 5. It scores the frozen validation cohort and publishes `binary_decision_tree.json` alongside `binary_inputs.json`. The tree report records input identities, class support, split and leaf decision rules, fitted depth, node count, confusion counts, accuracy, and malicious precision, recall, and F1. Undefined ratios appear as JSON `null` when their denominator is zero.
+
+Work through an inert example in the [binary Decision Tree notebook](notebooks/m3/03_binary_decision_tree.ipynb). To inspect a completed pilot run in the same notebook, set `PRISM_M3_TREE_REPORT` to the absolute path of its aggregate tree report before starting JupyterLab.
