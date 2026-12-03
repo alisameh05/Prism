@@ -12,12 +12,15 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Mapping, NamedTuple, Self
 
 from pydantic import (
-    AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ModelWrapValidatorHandler,
+    BeforeValidator, Field, ModelWrapValidatorHandler,
     NonNegativeInt, PositiveInt, PrivateAttr, ValidationError, ValidationInfo,
     ValidatorFunctionWrapHandler, field_serializer, field_validator, model_validator,
 )
 
-from backend.config import nonblank_utf8_byte_length
+from backend.services.benchmark_records import (
+    EvidenceRecord as _Identity, IdentityText, RecordContext, TextList, read_computational,
+    read_dataset_preparation, read_experiments,
+)
 from backend.services.readiness import ComponentReadiness, ReadinessReason
 from core.bundle_loader import read_verified_component
 from core.contracts import (
@@ -86,19 +89,6 @@ ATTACK_RATE_REASONS = {
     )
 }
 ROW_SHARE_TOLERANCE = 1e-9
-
-
-def _identity_text(value: str) -> str:
-    nonblank_utf8_byte_length(value)
-    return value
-
-
-IdentityText = Annotated[str, AfterValidator(_identity_text)]
-TextList = Annotated[tuple[IdentityText, ...], Field(strict=False, min_length=1)]
-
-
-class _Identity(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 def _read_optional_value(value: object, validate: ValidatorFunctionWrapHandler) -> object:
@@ -472,6 +462,9 @@ class BenchmarkEvidence(_Identity):
     models: Mapping[str, BenchmarkModel]
     validation: Mapping[str, ValidationMeasurement] = Field(default_factory=dict, exclude=True)
     held_out: Mapping[str, HeldOutMeasurement] = Field(default_factory=dict, exclude=True)
+    computational: object = Field(default=None, exclude=True)
+    experiments: object = Field(default=None, exclude=True)
+    dataset_preparation: object = Field(default=None, exclude=True)
 
     @field_validator("models")
     @classmethod
@@ -542,6 +535,9 @@ class BenchmarkSnapshot:
     models: tuple[BenchmarkModelStatus, ...]
     installed_validation_split_id: str | None
     installed_test_split_id: str | None
+    computational: dict[str, object]
+    experiments: dict[str, object]
+    dataset_preparation: dict[str, object]
 
     @property
     def class_ids(self) -> tuple[str, ...]:
@@ -577,6 +573,9 @@ class BenchmarkSnapshot:
             },
             "current_recommendation_available": reason is None,
             "held_out_comparison": self._held_out_comparison().to_dict(),
+            "computational": self.computational,
+            "experiments": self.experiments,
+            "dataset_preparation": self.dataset_preparation,
         }
 
     def current_held_out_summary(self, model_id: str) -> dict[str, object] | None:
@@ -743,9 +742,22 @@ def load_benchmark_snapshot(
     split_ids = tuple(manifest.split_ids.values())
     validation_split_id = manifest.split_ids["validation"]
     test_split_id = manifest.split_ids["test"]
+    record_context = RecordContext(
+        manifest=manifest,
+        shared_identity_matches=shared_identity_matches,
+        current_model_revisions={
+            model.model_id: model.evidence.model_version
+            for model in models if model.evidence_is_current and model.evidence is not None
+        },
+        class_ids=tuple(entry.class_id for entry in evidence.classes),
+        feature_names=evidence.feature_names,
+    )
     return BenchmarkSnapshot(
         evidence=evidence,
         models=tuple(models),
         installed_validation_split_id=validation_split_id if split_ids.count(validation_split_id) == 1 else None,
         installed_test_split_id=test_split_id if split_ids.count(test_split_id) == 1 else None,
+        computational=read_computational(evidence.computational, record_context),
+        experiments=read_experiments(evidence.experiments, record_context),
+        dataset_preparation=read_dataset_preparation(evidence.dataset_preparation, record_context),
     )

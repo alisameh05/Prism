@@ -157,7 +157,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Saved alert detail | `#/$defs/SavedAlertDetail` |
 | Threat summary response | `#/$defs/ThreatSummary` |
 | Overview response | `#/$defs/OverviewResponse` |
-| Benchmark, validation recommendation, and held-out response | `#/$defs/BenchmarkResponse` |
+| Benchmark identity, recommendation, held-out and exported evidence response | `#/$defs/BenchmarkResponse` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -946,7 +946,8 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "required": [
         "benchmark_schema_version", "bundle_id", "dataset_revision", "feature_schema_version", "feature_names",
         "label_schema_version", "classes", "evaluation_split", "split_id", "models", "evidence_is_current",
-        "measurements", "recommendation", "current_recommendation_available", "held_out_comparison"
+        "measurements", "recommendation", "current_recommendation_available", "held_out_comparison",
+        "computational", "experiments", "dataset_preparation"
       ],
       "properties": {
         "benchmark_schema_version": { "type": "integer", "const": 1 },
@@ -967,6 +968,14 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           "additionalProperties": { "$ref": "#/$defs/BenchmarkModelStatus" }
         },
         "evidence_is_current": { "type": "boolean" },
+        "computational": {
+          "type": "object",
+          "required": ["logistic_regression", "decision_tree", "ann"],
+          "propertyNames": { "$ref": "#/$defs/ModelId" },
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkComputationalRecord" }
+        },
+        "experiments": { "$ref": "#/$defs/BenchmarkExperiments" },
+        "dataset_preparation": { "$ref": "#/$defs/BenchmarkDatasetPreparation" },
         "measurements": {
           "anyOf": [
             {
@@ -1036,6 +1045,237 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
             "properties": { "recommended_model_ids": { "maxItems": 0 }, "reason": { "type": "object" } }
           }
         }
+      }
+    },
+    "BenchmarkExportedRecord": {
+      "type": "object",
+      "required": ["status", "reason", "record"],
+      "properties": {
+        "status": { "enum": ["current", "historical", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+        "record": { "type": ["object", "null"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "current" } } },
+          "then": { "properties": { "reason": { "type": "null" }, "record": { "type": "object" } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "historical" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "const": "EVIDENCE_PROVENANCE_MISMATCH" } } },
+            "record": { "type": "object" }
+          } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "enum": ["EVIDENCE_RECORD_MISSING", "EVIDENCE_RECORD_INVALID"] } } },
+            "record": { "type": "null" }
+          } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "BenchmarkExportedCohort": {
+      "type": "object",
+      "required": ["split", "split_id", "sample_count"],
+      "properties": {
+        "split": { "enum": ["train", "validation", "test", "external"] },
+        "split_id": { "type": "string", "minLength": 1 },
+        "sample_count": { "type": "integer", "minimum": 0 },
+        "dataset_revision": { "type": ["string", "null"], "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "BenchmarkExportedObservation": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": { "type": ["number", "null"], "minimum": 0 },
+        "reason": { "$ref": "#/$defs/ReadinessReason" }
+      },
+      "if": { "properties": { "value": { "type": "null" } } },
+      "then": { "required": ["reason"] },
+      "else": { "not": { "required": ["reason"] } }
+    },
+    "BenchmarkComputationalMetric": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "$ref": "#/$defs/BenchmarkExportedObservation",
+          "required": ["unit"],
+          "properties": {
+            "unit": { "type": "string", "minLength": 1 },
+            "cohort": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedCohort" }, { "type": "null" }] },
+            "scope": { "type": ["string", "null"], "minLength": 1 },
+            "aggregates": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkExportedObservation", "unevaluatedProperties": false }
+            },
+            "aggregates_reason": { "$ref": "#/$defs/ReadinessReason" }
+          },
+          "unevaluatedProperties": false
+        } }
+      }
+    },
+    "BenchmarkComputationalRecord": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": ["dataset_revision", "model_version", "measurement_conditions", "metrics"],
+          "properties": {
+            "dataset_revision": { "type": "string", "minLength": 1 },
+            "model_version": { "type": "string", "minLength": 1 },
+            "measurement_conditions": {
+              "type": "object",
+              "required": ["hardware", "software_versions", "timing_protocol"],
+              "properties": {
+                "hardware": { "type": "string", "minLength": 1 },
+                "software_versions": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } },
+                "timing_protocol": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            },
+            "metrics": {
+              "type": "object",
+              "required": ["training_wall_time", "peak_training_ram", "inference_latency", "throughput", "serialized_model_size"],
+              "propertyNames": { "enum": ["training_wall_time", "peak_training_ram", "inference_latency", "throughput", "serialized_model_size"] },
+              "properties": {
+                "inference_latency": {
+                  "properties": { "record": { "if": { "type": "object" }, "then": {
+                    "required": ["scope"], "properties": { "scope": { "type": "string", "minLength": 1 } }
+                  } } }
+                }
+              },
+              "patternProperties": {
+                ".+": { "$ref": "#/$defs/BenchmarkComputationalMetric" },
+                "^(training_wall_time|peak_training_ram|inference_latency|throughput)$": {
+                  "properties": { "record": { "if": { "type": "object" }, "then": {
+                    "required": ["cohort"], "properties": { "cohort": { "type": "object" } }
+                  } } }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkExperimentResult": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": ["value"],
+          "properties": {
+            "value": {},
+            "unit": { "type": ["string", "null"], "minLength": 1 },
+            "cohort": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedCohort" }, { "type": "null" }] },
+            "reason": { "$ref": "#/$defs/ReadinessReason" }
+          },
+          "if": { "properties": { "value": { "type": "null" } } },
+          "then": { "required": ["reason"] },
+          "else": { "not": { "required": ["reason"] } },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkExperimentRecord": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": [
+            "model_id", "model_version", "dataset_revision", "configuration", "seed", "changed_variable",
+            "cohort", "protocol", "measurement_conditions", "results"
+          ],
+          "properties": {
+            "model_id": { "$ref": "#/$defs/ModelId" },
+            "model_version": { "type": "string", "minLength": 1 },
+            "dataset_revision": { "type": "string", "minLength": 1 },
+            "configuration": { "type": "object" },
+            "seed": { "type": "integer", "minimum": 0 },
+            "changed_variable": { "type": "string", "minLength": 1 },
+            "cohort": { "$ref": "#/$defs/BenchmarkExportedCohort" },
+            "protocol": { "type": "string", "minLength": 1 },
+            "measurement_conditions": {
+              "type": "object",
+              "required": ["hardware", "software_versions"],
+              "properties": {
+                "hardware": { "type": "string", "minLength": 1 },
+                "software_versions": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }
+              },
+              "additionalProperties": false
+            },
+            "results": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentResult" } },
+            "results_reason": { "$ref": "#/$defs/ReadinessReason" },
+            "evidence_file_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } },
+            "evidence_file_ids_reason": { "$ref": "#/$defs/ReadinessReason" }
+          },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkExperiments": {
+      "type": "object",
+      "required": ["status", "reason", "records"],
+      "properties": {
+        "status": { "enum": ["current", "historical", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+        "records": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentRecord" }
+        }
+      },
+      "if": { "properties": { "status": { "const": "current" } } },
+      "then": { "properties": { "reason": { "type": "null" }, "records": { "minProperties": 1 } } },
+      "else": { "properties": { "reason": { "type": "object" } } },
+      "additionalProperties": false
+    },
+    "BenchmarkDatasetSplit": {
+      "type": "object",
+      "required": ["split_id", "size", "label_support"],
+      "properties": {
+        "split_id": { "type": "string", "minLength": 1 },
+        "size": { "type": "integer", "minimum": 0 },
+        "label_support": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      },
+      "additionalProperties": false
+    },
+    "BenchmarkDatasetPreparation": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": ["dataset_revision", "label_schema_version", "class_ids", "splits", "preprocessing"],
+          "properties": {
+            "dataset_revision": { "type": "string", "minLength": 1 },
+            "label_schema_version": { "type": "integer", "minimum": 1 },
+            "class_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "splits": {
+              "type": "object",
+              "required": ["train", "validation", "test"],
+              "propertyNames": { "enum": ["train", "validation", "test"] },
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkDatasetSplit" }
+            },
+            "preprocessing": {
+              "type": "object",
+              "required": ["feature_schema_version", "feature_names", "fit_split_id", "preprocessor_sha256"],
+              "properties": {
+                "feature_schema_version": { "type": "integer", "minimum": 1 },
+                "feature_names": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                "fit_split_id": { "type": "string", "minLength": 1 },
+                "preprocessor_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              },
+              "additionalProperties": false
+            },
+            "label_verification": { "type": ["object", "null"] },
+            "cleaning": { "type": ["object", "null"] },
+            "duplicate_grouping": { "type": ["object", "null"] },
+            "training_subset": { "type": ["object", "null"] },
+            "context_reasons": { "type": "object", "additionalProperties": { "$ref": "#/$defs/ReadinessReason" } }
+          },
+          "additionalProperties": false
+        } }
       }
     },
     "BenchmarkHeldOutStatus": {
@@ -2444,7 +2684,7 @@ Section failures return `200` with all readable sections. Repeated, unsupported 
 
 #### Read benchmark identity
 
-`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields, validation recommendation, and held-out comparison and model detail. The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart. See [D7 readiness](#d7-benchmark-evidence-readiness-b26).
+`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields, validation recommendation, held-out results, and computational, experiment, and dataset preparation evidence. The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart. See [D7 readiness](#d7-benchmark-evidence-readiness-b26).
 
 The `models` object always includes `logistic_regression`, `decision_tree`, and `ann`. Each entry includes the evidence `model_version` and `source`, plus `installed_revision`, `evidence_revision`, and `evidence_is_current`. A missing revision appears as `null`. When a supported model's evidence entry is absent, `model_version` and `source` are also `null`. An installed mock revision is visible but fails the trained revision check. A shared mismatch in bundle ID, dataset revision, feature or label schema version, ordered features or class definitions, or the frozen test split ID makes every model flag false. A revision mismatch affects only that model. The top-level `evidence_is_current` is true when all three model flags are true.
 
@@ -2475,6 +2715,22 @@ All score fields and confusion row shares are fractions in `[0, 1]`. An actual z
 Multiclass precision, recall, and F1 use the averaging named for each metric in `protocol.averaging`. Macro F1 weights included classes equally. Weighted F1 weights included classes by reference support. Micro averaging pools class counts before calculating the metric. `protocol.undefined_class` records whether undefined class scores contribute zero, are excluded, or leave the aggregate undefined. Attack false-positive rate divides legitimate reference requests predicted malicious by all legitimate reference requests. Attack false-negative rate divides malicious reference requests predicted legitimate by all malicious reference requests. When aligned class support establishes a zero denominator, the reader returns null for an exported rate with `NO_NORMAL_SAMPLES` or `NO_ATTACK_SAMPLES`, respectively.
 
 `per_class` lists precision, recall, F1, and reference support in the verified class order. In `confusion_matrix`, actual classes are rows and predicted classes are columns. Both axes use `class_ids`, in the same verified order. `row_shares` expresses each cell as a share of its actual class's support. Positive-support shares must match their count divided by row support within an absolute tolerance of `1e-9`. A zero-support row has only null shares and one `ZERO_REFERENCE_SUPPORT` reason keyed by class ID in `row_share_reasons`. Each detail block is checked for class alignment and dimensions. The matrix row totals must agree with the per-class support and both must account for the reported reference sample count. Absent, misaligned, or malformed detail blocks appear as null, with a reason in `detail_reasons`. Readable blocks with incomplete metrics or conflicting support retain their values and carry a detail reason.
+
+#### Read exported computational, experiment, and dataset preparation records
+
+The optional `computational`, `experiments`, and `dataset_preparation` members of `benchmark.json` are read independently of validation and held-out results. The API returns these sections for every verified benchmark, including identity-only artifacts. A record uses `{status, reason, record}`. `current` has a null reason. `historical` preserves the record and its original provenance with `EVIDENCE_PROVENANCE_MISMATCH`. `unavailable` carries a null record and `EVIDENCE_RECORD_MISSING` or `EVIDENCE_RECORD_INVALID`. The backend checks and snapshots the export at startup. It serves the exported measurements during reads.
+
+**Computational.** In the artifact, map supported model IDs to objects with `dataset_revision`, `model_version`, `measurement_conditions`, and `metrics`. Conditions contain `hardware`, `software_versions`, and `timing_protocol`. Supply whichever named metrics apply: `training_wall_time`, `peak_training_ram`, `inference_latency`, `throughput`, and `serialized_model_size`. Each metric has `value` and its exported `unit`. Include `cohort` for time, RAM, latency, and throughput measurements. For inference latency, include a nonblank `scope`, such as `preprocessing and prediction` or `prediction only`. An optional `aggregates` map gives named values in the same unit, scope, and cohort. The response includes all three model IDs and adds a status to each model and to each metric of a readable model record.
+
+**Experiments.** In the artifact, map experiment IDs to records with `model_id`, `model_version`, `dataset_revision`, `configuration`, `seed`, `changed_variable`, `cohort`, `protocol`, `measurement_conditions` (`hardware` and `software_versions`), and `results`. Optional `evidence_file_ids` are opaque IDs from the export. The read retains them for linking to indexed evidence. Each result has a `value` and may supply a `unit` or its own `cohort`. Use named results for training and validation curves, optimizer or regularization comparisons, tree depth and complexity, and generalization measurements. Values support scalar measurements, arrays of points, and structured comparisons. The response places individually tagged experiments under `experiments.records` and tags each result. The collection status is `current` if any experiment is current and `historical` if all readable experiments are historical.
+
+**Dataset preparation.** Export `dataset_revision`, `label_schema_version`, ordered `class_ids`, `splits`, and `preprocessing`. Each `train`, `validation`, and `test` split supplies a distinct `split_id`, `size`, and `label_support` whose class counts add up to `size`. Preprocessing includes `feature_schema_version`, ordered `feature_names`, `fit_split_id`, and `preprocessor_sha256` for the shared fitted component. Supply `label_verification`, `cleaning`, `duplicate_grouping`, and `training_subset` as objects where available. Use `training_subset` to retain the measured candidates, resource conditions, selection rationale, and chosen subset. These objects carry exporter context as supplied.
+
+A cohort supplies `split`, `split_id`, and `sample_count`. Its optional `dataset_revision` identifies a different dataset when needed. `train`, `validation`, and `test` match their uniquely identified installed splits. `external` identifies a cohort outside the installed split map and retains its provenance as historical. Model evidence must match the installed benchmark identity, trained revision, and record dataset before it is current. A result with its own cohort is checked against that cohort. Dataset preparation also checks the installed label and feature order, split IDs, training fit split, and fitted preprocessor digest.
+
+A computational model record is current when it has at least one current metric. A current experiment requires a matching experiment cohort and at least one current result. Each child reports its own state. A computational metric remains readable when its primary value or at least one aggregate is readable. Individual missing or invalid observations appear as null with a reason. Invalid optional dataset context appears as null with a reason in `context_reasons`. When names or file IDs are invalid, valid entries remain available and the record carries `aggregates_reason`, `results_reason`, or `evidence_file_ids_reason` as applicable.
+
+Export a measured zero as `0`. Use `value: null` and a `reason` code for an undefined measurement or named result. The API expands recognized codes such as `NO_TIMING_SAMPLES` to a safe `{code, message}` and uses `UNDEFINED_METRIC` otherwise. Non-finite values are invalid. Status and reason wrappers in the response are added by the backend.
 
 #### Measurement and file contracts
 
@@ -2551,7 +2807,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | B6 backend complete with [schemas and checked examples](#b6-wire-schemas-and-examples) for all seven saved-record and aggregate operations. History search uses a JSON body. Alert endpoint filters use an opaque representative ID or `unknown`. [Time bounds and validation](#b6-validation-and-safe-errors) apply across the scoped reads. |
 | D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. B6 publishes pinned [Request History](#search-request-history) and [saved alert](#list-saved-alerts) pages, default 25 and cap 100, and [run-bound Live Stream catch-up](#read-live-stream), default 50 and cap 100. I2 verifies browser paging, refresh and display pause. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 backend publishes [Threat Analysis](#read-threat-summary) and [Overview](#read-overview) with pinned drill-downs, independent section availability, UTC bins, fresh read timestamps and the five-alert limit. [Manual example delivery](#d6-manual-example-delivery) remains a separate open decision. |
-| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. B7 publishes [benchmark identity and revision status](#read-benchmark-identity), [validation measurements and recommendation](#read-validation-measurements-and-the-recommendation), and [held-out measurements](#read-held-out-measurements). Experiments, evidence index, downloads, and display integration remain before B7 integration and exporter handoff. |
+| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. B7 publishes [benchmark identity and revision status](#read-benchmark-identity), [validation measurements and recommendation](#read-validation-measurements-and-the-recommendation), [held-out measurements](#read-held-out-measurements), and [computational, experiment, and dataset preparation records](#read-exported-computational-experiment-and-dataset-preparation-records). Evidence index, downloads, and display integration remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
 | D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). B6 publishes [media type, guard precedence, safe error mapping and partial reads](#b6-validation-and-safe-errors). Dashboard transport failure behavior and the breaking-change/deprecation policy remain open. |
@@ -2581,6 +2837,8 @@ The optional `held_out` object maps each supported model ID directly to a held-o
 | `confusion_matrix` | An object with `class_ids`, `counts`, and `row_shares`. Export full-precision fractions and explicit nulls for zero-support shares. |
 
 The optional summary `metric_reasons` artifact object maps metric names to code strings. Use `NO_NORMAL_SAMPLES` for an undefined attack false-positive rate and `NO_ATTACK_SAMPLES` for an undefined attack false-negative rate. The reader emits the response reason fields and evaluates held-out availability independently of the validation recommendation.
+
+See [exported computational, experiment, and dataset preparation records](#read-exported-computational-experiment-and-dataset-preparation-records) for the optional `computational`, `experiments`, and `dataset_preparation` fields.
 
 ## Integration acceptance
 
