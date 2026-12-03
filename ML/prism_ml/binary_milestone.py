@@ -10,16 +10,23 @@ from numpy.typing import NDArray
 
 from core.contracts import ArtifactValidationError
 from core.features import Preprocessor
+
 from .binary_metrics import BINARY_CLASS_ORDER as BINARY_CLASS_ORDER
 from .binary_metrics import binary_validation_metrics
 from .data_prep.handoff import GroupedRows
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .frozen_split import _json_bytes, verify_split
+from .trainers.train_binary_lr import (
+    BinaryLogisticSettings,
+    check_binary_logistic_gradient,
+    fit_binary_logistic,
+)
 from .trainers.train_tree import DecisionTreeFit, DecisionTreeSettings, fit as fit_tree
 from .training_pilot import resolve_split_candidate
 
 BINARY_INPUTS_REPORT = "binary_inputs.json"
+BINARY_LOGISTIC_REPORT = "binary_logistic_regression.json"
 BINARY_DECISION_TREE_REPORT = "binary_decision_tree.json"
 BINARY_DECISION_TREE_SETTINGS = DecisionTreeSettings(max_depth=8, min_samples_split=10, min_samples_leaf=5, seed=116)
 _STAGE = "binary_milestone"
@@ -109,6 +116,54 @@ def load_binary_inputs(
     return BinaryInputs(train, valid, evidence)
 
 
+def run_binary_logistic_regression(
+    inputs: BinaryInputs, settings: BinaryLogisticSettings = BinaryLogisticSettings(),
+) -> dict[str, Any]:
+    """Check the objective, fit on the pilot and score the frozen validation cohort."""
+    try:
+        gradient_check = check_binary_logistic_gradient()
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(
+            _STAGE, "gradient_check_failed", "Could not check binary Logistic Regression gradients.",
+        ) from None
+    if not gradient_check.passed:
+        raise PreparationError(_STAGE, "gradient_check_failed", "Central-difference error must be below 1e-5.")
+
+    try:
+        fit = fit_binary_logistic(inputs.train.features, inputs.train.targets, settings)
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(
+            _STAGE, "logistic_fit_failed", "Could not fit binary Logistic Regression on the pilot.",
+        ) from None
+    try:
+        predictions = fit.predict(inputs.validation.features)
+        metrics = binary_validation_metrics(inputs.validation.targets, predictions)
+    except (ValueError, FloatingPointError, OverflowError):
+        raise PreparationError(
+            _STAGE, "logistic_validation_failed", "Could not score binary Logistic Regression on validation.",
+        ) from None
+
+    validation = inputs.evidence["validation"]
+    if metrics["support"] != validation["class_rows"] or sum(metrics["confusion_counts"].values()) != validation["rows"]:
+        raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+
+    return {
+        "binary_logistic_regression_version": 1,
+        "model_id": "logistic_regression",
+        "inputs": inputs.evidence,
+        "decision_rule": "Predict malicious when sigmoid(logit) >= 0.5.",
+        "settings": {
+            **asdict(settings),
+            "optimizer": "full_batch_gradient_descent",
+            "initialization": "PCG64 normal weights and zero bias",
+            "objective": "Mean binary cross-entropy + L2 * squared weight norm / (2 * train rows).",
+        },
+        "loss_history": fit.loss_history,
+        "gradient_check": {**asdict(gradient_check), "passed": gradient_check.passed},
+        "validation_metrics": metrics,
+    }
+
+
 def fit_binary_decision_tree(
     train: BinaryCohort, settings: DecisionTreeSettings = BINARY_DECISION_TREE_SETTINGS,
 ) -> DecisionTreeFit:
@@ -149,7 +204,7 @@ def run_binary_decision_tree(
 
 def publish_binary_inputs(
     handoff_dir: Path, split_dir: Path, pilot_dir: Path, output_dir: Path, *,
-    source: SourceSpec = WAMM_SOURCE, decision_tree: bool = False,
+    source: SourceSpec = WAMM_SOURCE, logistic_regression: bool = False, decision_tree: bool = False,
 ) -> dict[str, Any]:
     """Publish aggregate evidence after verification and any requested fit succeeds."""
     output_dir = output_dir.absolute()
@@ -157,6 +212,8 @@ def publish_binary_inputs(
         raise PreparationError(_STAGE, "output_dir_exists", "Supply a fresh output directory.")
     inputs = load_binary_inputs(handoff_dir, split_dir, pilot_dir, source=source)
     reports = {BINARY_INPUTS_REPORT: inputs.evidence}
+    if logistic_regression:
+        reports[BINARY_LOGISTIC_REPORT] = run_binary_logistic_regression(inputs)
     if decision_tree:
         _, reports[BINARY_DECISION_TREE_REPORT] = run_binary_decision_tree(inputs)
     try:

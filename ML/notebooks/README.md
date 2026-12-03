@@ -25,13 +25,17 @@ To view an existing grouped WAMM run, set `PRISM_M1_REPORT_DIR` before starting 
 
 Keep the archive, database, and JSONL files local. Use the aggregate views for provenance, cleaning, and grouping feasibility. After M2 freezes membership, use training data for feature and preprocessing decisions, validation data for model selection, and the held-out test data for final evaluation. Clear all outputs and execution counts before committing notebook source.
 
+## M3 binary ANN lesson
+
+The [binary ANN notebook](m3/04_binary_ann.ipynb) traces a ReLU forward pass and checks a gradient-descent update against the trainer. Run it with the built-in fixture or provide the M1 handoff, M2 frozen split, and qualified M2 pilot directories to report aggregate results for frozen validation.
+
 ## Phase notebook status
 
 | Phase | Companion |
 | --- | --- |
 | M1 | Three available lessons listed above |
 | M2 | Pending — splits, pilot budget and shared preprocessing |
-| M3 | [Binary milestone inputs](m3/01_binary_milestone_inputs.ipynb) and [binary Decision Tree](m3/03_binary_decision_tree.ipynb) |
+| M3 | [Binary milestone inputs](m3/01_binary_milestone_inputs.ipynb), [Binary Logistic Regression](m3/02_binary_logistic_regression.ipynb), [Binary Decision Tree](m3/03_binary_decision_tree.ipynb), and [Binary ANN](m3/04_binary_ann.ipynb) |
 | M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent and Adam](m4/03_multiclass_ann.ipynb) |
 | M5 | Pending — optimizer, regularization and tree-depth experiments |
 | M6 | Pending — validation selection and held-out benchmarking |
