@@ -4,11 +4,11 @@ The CLI owns offline preparation, tests, local artifacts, and the M2 completion 
 
 ## Set up and run M1
 
-From the repository root, create or reuse the project environment and install the shared package. An existing environment created by uv can use `uv pip install -e .`.
+From the repository root, create or reuse the project environment and install the shared package with its test dependencies. An existing environment created by uv can use `uv pip install -e '.[test]'`.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m pip install -e '.[test]'
 Set-Location .\ML
 ..\.venv\Scripts\python.exe -m unittest discover -s tests
 ..\.venv\Scripts\python.exe -m prism_ml prepare --archive .\Dataset\DS_Augmented_v2.db.xz --output-dir .\data\processed\m1-run-01
@@ -277,3 +277,27 @@ $env:OPENBLAS_NUM_THREADS = '1'
 The command verifies the qualified WAMM pilot and its fitted transform, runs the Logistic Regression gradient check, and fits Logistic Regression, Decision Tree and ANN on the same binary targets. It scores the common frozen validation cohort. The fresh directory contains `binary_milestone_evidence.json` only after all checks, fits and confusion counts reconcile. The report carries aggregate counts, ratios, loss histories, settings and input identities. Undefined ratios have a JSON `null` value and an explanation. Use a new destination to replay a completed run.
 
 See the [WAMM qualification and replay record](../docs/PHASE_M3_QUALIFICATION.md) and the [three-model notebook](notebooks/m3/05_three_model_milestone.ipynb).
+
+## Compare ANN optimizers
+
+Use the verified M2 budget and frozen split from the [WAMM qualification](../docs/PHASE_M2_QUALIFICATION.md#reproduce-and-resume). The `test` and `notebooks` extras include Matplotlib for the plot. Run from `ML/` with fresh output directories.
+
+```powershell
+$prismPython = '..\.venv\Scripts\python.exe'
+$env:OPENBLAS_NUM_THREADS = '1'
+$prismInputs = 'runs/m5-inputs'
+$prismReceipt = & $prismPython -m prism_ml prepare-experiment-inputs --handoff-dir data/processed/m1-88-a --split-dir runs/m2-115-split-a --pilot-dir runs/m2-115-pilot-final --budget-dir runs/m2-118-qualified-01 --output-dir $prismInputs
+if ($LASTEXITCODE) { throw 'Experiment input verification failed.' }
+$prismInputsId = ($prismReceipt -split ' ')[-1]
+& $prismPython -m prism_ml experiment ann-optimizers --inputs-dir $prismInputs --inputs-id $prismInputsId --loss-target 1.0 --output-dir runs/m5-optimizer-01
+```
+
+Preparation reuses the selected-subset verifier to verify the whole training groups, training-fitted preprocessor, ordered labels, and frozen validation identity. The full M1 handoff is needed for this verification. Preparation writes only training and validation features and reference labels, bound by SHA-256 to the manifest ID printed by the command. Keep that ID from the verified run. Each subsequent fit needs only the snapshot and ID. Keep the arrays local under `ML/runs/`.
+
+Both variants use the recorded M2 ANN baseline controls by default. These are 32 ReLU units, seed 116, mini-batches of up to 256 rows, 30 epochs, learning rate 0.001, and L2 of zero. The same seed determines the starting weights and batch permutations. Adam uses β₁=0.9, β₂=0.999 and ε=10⁻⁸ with bias correction. Set `--loss-target` before fitting. The convergence measure is the first one-based epoch at or below that validation loss, with an explicit unreached result after the full epoch budget.
+
+`experiment.json` records the command, settings, code hashes, cohort identities, class supports, resource readings, and numeric points behind `loss.svg`. Each plot point is an entry in the corresponding variant's `epochs` array. Both curves use mean cohort cross-entropy plus the same weight-only L2 penalty scaled by training rows. Final validation macro F1 averages the per-class F1 values in the recorded class order, using zero when actual and predicted support are both zero. The confusion matrix uses actual rows and predicted columns.
+
+Replay the recorded command in the same environment with a new `--output-dir`. Compare losses and F1 with absolute tolerance `1e-12` and relative tolerance `1e-10`. Compare epoch numbers, convergence and confusion counts exactly. Timing and process memory can vary. The 1,800-second and 4 GiB limits are assessed from measurements after each fit. Incomplete comparisons exit nonzero. Each variant journal preserves its completed epoch losses, and the report identifies failed, interrupted or over-budget variants.
+
+Run the deterministic CLI acceptance fixture from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_experiments`. It exercises replay without the original rows, identity rejection, validation metric reconciliation and preservation of evidence when one fit fails.

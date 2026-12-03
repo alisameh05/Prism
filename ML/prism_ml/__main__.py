@@ -17,9 +17,12 @@ from .binary_milestone import (
 )
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
+from .experiment_inputs import prepare_experiment_inputs
+from .experiments import DEFAULT_ANN_SETTINGS, REPORT, run_ann_optimizer_study
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
 from .split_allocation import DEFAULT_SEED
+from .trainers.train_ann import ANNSettings
 from .training_budget import qualify_training_budget, verify_selected_subset
 from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
 
@@ -57,21 +60,39 @@ def build_parser() -> argparse.ArgumentParser:
     budget = subparsers.add_parser("training-budget", help="Measure staged candidates and publish the largest passing subset.")
     verify_selected = subparsers.add_parser("verify-selected-subset", help="Verify the qualified training subset and its artifacts.")
     binary = subparsers.add_parser("binary-milestone", help="Verify binary cohorts and optionally qualify all three classifiers.")
-    for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary):
+    experiment_inputs = subparsers.add_parser(
+        "prepare-experiment-inputs", help="Verify and export the selected training and frozen validation arrays.",
+    )
+    experiment = subparsers.add_parser("experiment", help="Replay a controlled offline training comparison.")
+    studies = experiment.add_subparsers(dest="study", required=True)
+    optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
+    optimizers.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
+    optimizers.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
+    optimizers.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for experiment evidence.")
+    optimizers.add_argument("--epochs", type=int, default=DEFAULT_ANN_SETTINGS.epochs)
+    optimizers.add_argument("--hidden-width", type=int, default=DEFAULT_ANN_SETTINGS.hidden_width)
+    optimizers.add_argument("--batch-size", type=int, default=DEFAULT_ANN_SETTINGS.batch_size)
+    optimizers.add_argument("--learning-rate", type=float, default=DEFAULT_ANN_SETTINGS.learning_rate)
+    optimizers.add_argument("--l2", type=float, default=DEFAULT_ANN_SETTINGS.l2)
+    optimizers.add_argument("--seed", type=int, default=DEFAULT_ANN_SETTINGS.seed)
+    optimizers.add_argument("--loss-target", type=float, default=1.0, help="Predeclared validation-loss target (default 1.0).")
+    for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary, experiment_inputs):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
     split.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"Unsigned allocation seed (default {DEFAULT_SEED}).")
-    for command in (verify, pilot, verify_export, measure, budget, verify_selected, binary):
+    for command in (verify, pilot, verify_export, measure, budget, verify_selected, binary, experiment_inputs):
         command.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen split.")
     pilot.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the pilot.")
     pilot.add_argument("--target-rows", type=int, default=DEFAULT_TARGET_ROWS,
                        help=f"Approximate candidate size in rows (default {DEFAULT_TARGET_ROWS}).")
-    for command in (verify_export, budget, verify_selected, binary):
+    for command in (verify_export, budget, verify_selected, binary, experiment_inputs):
         command.add_argument("--pilot-dir", type=Path, required=True, help="Directory containing the published pilot.")
     measure.add_argument("--candidate-dir", type=Path, required=True, help="Directory published by the pilot command.")
     measure.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate measurements.")
     budget.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for qualification evidence.")
     verify_selected.add_argument("--budget-dir", type=Path, required=True, help="Directory published by training-budget.")
+    experiment_inputs.add_argument("--budget-dir", type=Path, required=True, help="Directory published by training-budget.")
+    experiment_inputs.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for the verified cohort arrays.")
     binary.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate binary evidence.")
     binary.add_argument("--all-models", action="store_true",
                         help="Fit and evaluate binary Logistic Regression, Decision Tree and ANN in one report.")
@@ -86,7 +107,8 @@ def main(
 ) -> int:
     """Run the prism_ml CLI and return a process exit code."""
     parser = build_parser()
-    args = parser.parse_args(argv)
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(arguments)
 
     if args.command == "prepare":
         try:
@@ -160,6 +182,27 @@ def main(
             selection = selected_candidate.candidate.pilot.manifest
             print(f"Qualified training subset verified. Candidate ID={selection['candidate_id']}, rows={selection['rows']}.")
             return 0
+        elif args.command == "prepare-experiment-inputs":
+            identity = prepare_experiment_inputs(
+                args.handoff_dir, args.split_dir, args.pilot_dir, args.budget_dir, args.output_dir,
+                source=source, allow_controlled_fixture=source != WAMM_SOURCE and measurement_runtime is not None,
+            )
+            print(f"Verified experiment inputs ID: {identity}")
+            return 0
+        elif args.command == "experiment":
+            try:
+                settings = ANNSettings(
+                    hidden_width=args.hidden_width, epochs=args.epochs, batch_size=args.batch_size,
+                    learning_rate=args.learning_rate, l2=args.l2, seed=args.seed,
+                )
+            except ValueError as exc:
+                raise PreparationError("experiment", "invalid_settings", str(exc)) from None
+            report = run_ann_optimizer_study(
+                args.inputs_dir, args.inputs_id, args.output_dir, settings, args.loss_target,
+                ["python", "-m", "prism_ml", *arguments],
+            )
+            print(f"ANN optimizer comparison {report['status']}. Evidence: {REPORT}")
+            return 0 if report["status"] == "complete" else 1
         else:
             if args.command == "pilot":
                 export = publish_pilot(args.split_dir, args.handoff_dir, args.output_dir, target_rows=args.target_rows, source=source)

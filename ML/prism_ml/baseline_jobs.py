@@ -95,7 +95,8 @@ class _ProcessMemoryCounters(ctypes.Structure):
     ]
 
 
-def _peak_ram_bytes(_baseline: Baseline) -> int | None:
+def process_peak_ram_bytes() -> int | None:
+    """Return the OS-reported peak for the current process."""
     system = platform.system()
     if system == "Windows":
         memory = _ProcessMemoryCounters()
@@ -146,7 +147,6 @@ def _run_fit(
     sender: Connection, candidate: ResolvedCandidate, baseline: Baseline, runtime: MeasurementRuntime | None,
 ) -> None:
     clock = runtime.clock if runtime else time.perf_counter
-    peak_reading = runtime.peak_ram_bytes if runtime else _peak_ram_bytes
     measurement = JobMeasurement("running", "candidate", worker_pid=os.getpid())
     fit_seconds: float | None = None
     fit_started: float | None = None
@@ -190,7 +190,7 @@ def _run_fit(
         measurement = replace(measurement, status=status, reason=reason)
 
     try:
-        peak = peak_reading(baseline)
+        peak = runtime.peak_ram_bytes(baseline) if runtime else process_peak_ram_bytes()
     except Exception:
         peak = None
     measured = replace(

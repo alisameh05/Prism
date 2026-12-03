@@ -1,0 +1,184 @@
+"""Observe the M5 optimizer study through the offline CLI and its evidence."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from fractions import Fraction
+from io import StringIO
+import json
+import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from prism_ml.__main__ import main
+from prism_ml.baseline_jobs import MeasurementRuntime
+from prism_ml.data_prep.wamm import SourceSpec, compute_archive_hashes
+from tests.test_prepare import _build_sqlite_xz
+from tests.test_training_budget import FixtureJobs
+
+
+class ANNOptimizerStudyTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = root = Path(scratch.name)
+        self.bundle = root / "experiment-inputs"
+        mapping = {"Normal": ("normal", "Normal"), "Fixture": ("fixture", "Fixture")}
+        rows = [
+            (f"GET /{name}/{'x' * width} HTTP/1.1", label)
+            for label, lengths in (("Normal", range(2, 14, 2)), ("Fixture", range(20, 32, 2)))
+            for name, width in enumerate(lengths)
+            for _ in range(2)
+        ]
+        archive = _build_sqlite_xz(root / "inert.db.xz", [("combined_data", "col1", "col2", rows)])
+        self.source = SourceSpec("inert", compute_archive_hashes(archive).git_blob_sha1, mapping)
+        handoff, split, pilot, budget = (root / name for name in ("handoff", "split", "pilot", "budget"))
+        self.handoff = handoff
+        self.invoke("prepare", "--archive", archive, "--output-dir", handoff)
+        self.invoke("split", "--handoff-dir", handoff, "--output-dir", split)
+        paths = ("--handoff-dir", handoff, "--split-dir", split)
+        self.invoke("pilot", *paths, "--target-rows", 8, "--output-dir", pilot)
+        fixture = FixtureJobs({})
+        runtime = MeasurementRuntime(fixture.fit, fixture.clock, fixture.memory)
+        self.invoke("training-budget", *paths, "--pilot-dir", pilot, "--output-dir", budget, runtime=runtime)
+        self.prepare_args = (*paths, "--pilot-dir", pilot, "--budget-dir", budget)
+        self.runtime = runtime
+
+    def invoke(self, *args, expected=0, runtime=None):
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                code = main(tuple(map(str, args)), source=self.source, measurement_runtime=runtime)
+            except SystemExit as exc:
+                code = exc.code
+        self.assertEqual(code, expected, stderr.getvalue())
+        return stdout.getvalue() + stderr.getvalue()
+
+    def snapshot(self):
+        output = self.invoke(
+            "prepare-experiment-inputs", *self.prepare_args, "--output-dir", self.bundle, runtime=self.runtime,
+        )
+        return output.strip().split()[-1]
+
+    def run_study(self, output, identity, *settings, expected=0):
+        return self.invoke(
+            "experiment", "ann-optimizers", "--inputs-dir", self.bundle, "--inputs-id", identity,
+            "--output-dir", output, *settings, expected=expected,
+        )
+
+    def test_cli_compares_two_optimizers_with_only_train_and_validation_inputs(self):
+        identity = self.snapshot()
+        (self.handoff / "grouped_rows.jsonl").unlink()
+        (self.handoff / "cleaned_rows.jsonl").unlink()
+        output = self.root / "comparison"
+        self.run_study(output, identity, "--epochs", 3, "--batch-size", 4)
+        report = json.loads((output / "experiment.json").read_bytes())
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["inputs_id"], identity)
+        self.assertEqual(report["changed_variable"], "optimizer")
+        self.assertEqual(report["inputs"]["class_order"], ["normal", "fixture"])
+        self.assertEqual(set(report["inputs"]["cohorts"]), {"train", "validation"})
+        self.assertEqual(set(report["variants"]), {"gradient_descent", "adam"})
+        for variant in report["variants"].values():
+            self.assertEqual([point["epoch"] for point in variant["epochs"]], [1, 2, 3])
+            self.assertEqual(variant["status"], "complete")
+        self.assertTrue((output / report["plot"]).is_file())
+
+    def test_replayed_observations_agree_and_metrics_reconcile_independently(self):
+        identity = self.snapshot()
+        output = self.root / "first"
+        self.run_study(output, identity, "--epochs", 5, "--batch-size", 4, "--loss-target", 0.69)
+        first = json.loads((output / "experiment.json").read_bytes())
+        replay = self.root / "replay"
+        command = first["command"][3:]
+        command[command.index("--output-dir") + 1] = str(replay)
+        self.invoke(*command)
+        second = json.loads((replay / "experiment.json").read_bytes())
+        for key in ("inputs_id", "inputs", "changed_variable", "fixed_settings", "protocol", "code"):
+            self.assertEqual(first[key], second[key], key)
+        self.assertEqual(first["fixed_settings"]["batch_size"], 4)
+        self.assertEqual(first["fixed_settings"]["learning_rate"], 0.001)
+        self.assertEqual(
+            first["variants"]["adam"]["optimizer_settings"],
+            {"beta1": 0.9, "beta2": 0.999, "epsilon": 1e-8, "bias_correction": True},
+        )
+        recorded = first["inputs"]["cohorts"]["validation"]["class_rows"]
+        statuses = set()
+        for optimizer, variant in first["variants"].items():
+            rerun = second["variants"][optimizer]
+            matrix = variant["validation"]["confusion_matrix"]
+            self.assertEqual(matrix, rerun["validation"]["confusion_matrix"])
+            actual = [sum(row) for row in matrix]
+            self.assertEqual(actual, [recorded[label] for label in first["inputs"]["class_order"]])
+            # For the two-class fixture, both off-diagonal cells count as
+            # errors for either class. Work the F1 values with exact fractions.
+            normal, fixture = matrix[0][0], matrix[1][1]
+            errors = matrix[1][0] + matrix[0][1]
+            expected_f1 = (Fraction(2 * normal, 2 * normal + errors) + Fraction(2 * fixture, 2 * fixture + errors)) / 2
+            self.assertAlmostEqual(variant["validation"]["macro_f1"], float(expected_f1), places=12)
+            self.assertAlmostEqual(rerun["validation"]["macro_f1"], float(expected_f1), places=12)
+            self.assertEqual(rerun["convergence"], variant["convergence"])
+            epochs = variant["epochs"]
+            qualifying_epochs = {point["epoch"] for point in epochs if point["validation_loss"] <= 0.69}
+            expected_epoch = min(qualifying_epochs, default=None)
+            expected_status = "unreached" if expected_epoch is None else "reached"
+            self.assertEqual(variant["convergence"], {"first_epoch": expected_epoch, "status": expected_status})
+            statuses.add(expected_status)
+            for left, right in zip(epochs, rerun["epochs"], strict=True):
+                self.assertEqual(left["epoch"], right["epoch"])
+                for loss in ("training_loss", "validation_loss"):
+                    self.assertTrue(math.isclose(left[loss], right[loss], rel_tol=1e-10, abs_tol=1e-12))
+        self.assertEqual(statuses, {"reached", "unreached"})
+
+        plot = (output / first["plot"]).read_text(encoding="utf-8")
+        for label in ("Gradient descent · training", "Adam · validation", "Mean cross-entropy", "Validation target"):
+            self.assertIn(label, plot)
+
+    def test_cli_refuses_changed_input_identities_before_fitting(self):
+        identity = self.snapshot()
+        output = self.root / "rejected"
+        self.assertIn("identity_mismatch", self.run_study(output, "0" * 64, expected=1))
+        validation = self.bundle / "validation.npz"
+        validation.write_bytes(validation.read_bytes() + b"changed")
+        self.assertIn("cohort_mismatch", self.run_study(output, identity, expected=1))
+        self.assertFalse(output.exists())
+        for path, reason in (
+            (self.root / "budget/selected/candidate_groups.csv", "COMPONENT_DIGEST_MISMATCH"),
+            (self.root / "budget/selected/preprocessor.json", "COMPONENT_DIGEST_MISMATCH"),
+            (self.root / "budget/selected/labels.json", "COMPONENT_DIGEST_MISMATCH"),
+            (self.root / "split/split_manifest.json", "split_manifest_mismatch"),
+        ):
+            with self.subTest(path=path.name):
+                original = path.read_bytes()
+                changed = original + b"\n"
+                if path.name == "split_manifest.json":
+                    manifest = json.loads(original)
+                    manifest["partitions"]["validation"]["split_id"] = "0" * 64
+                    changed = json.dumps(manifest).encode()
+                path.write_bytes(changed)
+                try:
+                    error = self.invoke(
+                        "prepare-experiment-inputs", *self.prepare_args, "--output-dir", output,
+                        expected=1, runtime=self.runtime,
+                    )
+                    self.assertIn(reason, error)
+                    self.assertFalse(output.exists())
+                finally:
+                    path.write_bytes(original)
+
+    def test_cli_keeps_completed_variant_when_the_other_fit_overflows(self):
+        identity = self.snapshot()
+        output = self.root / "incomplete"
+        self.assertIn("incomplete", self.run_study(
+            output, identity, "--learning-rate", "1e80", "--batch-size", 4, "--epochs", 4, expected=1,
+        ))
+        report = json.loads((output / "experiment.json").read_bytes())
+        self.assertEqual(report["status"], "incomplete")
+        gradient_descent, adam = (report["variants"][name] for name in ("gradient_descent", "adam"))
+        self.assertEqual(gradient_descent["status"], "failed")
+        self.assertEqual(gradient_descent["reason"], "fit_or_scoring_failed")
+        self.assertEqual(adam["status"], "complete")
+        self.assertEqual(len(adam["epochs"]), 4)
+        self.assertIsNotNone(adam["validation"]["macro_f1"])
+        saved = json.loads((output / adam["checkpoint"]).read_bytes())
+        self.assertEqual(saved["epochs"], adam["epochs"])
+        self.assertTrue((output / report["plot"]).exists())

@@ -1,5 +1,6 @@
 """Fit a multiclass ReLU network with NumPy and manual backpropagation."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -12,6 +13,14 @@ from core.models.ann import ANNForwardPass, ANNParams, forward_pass, predict_pro
 
 FloatArray = NDArray[np.float64]
 TrainingData = tuple[FloatArray, NDArray[np.int64]]
+ADAM_BETA1, ADAM_BETA2, ADAM_EPSILON = 0.9, 0.999, 1e-8
+
+
+def optimizer_settings(optimizer: str) -> dict[str, float | bool]:
+    """Describe the optimizer-specific settings used by the trainer."""
+    if optimizer == "adam":
+        return {"beta1": ADAM_BETA1, "beta2": ADAM_BETA2, "epsilon": ADAM_EPSILON, "bias_correction": True}
+    return {}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -82,7 +91,7 @@ class _Adam:
         self.step = 0
 
     def update(self, params: ANNParams, gradients: ANNParams, rate: float) -> ANNParams:
-        beta1, beta2, epsilon = 0.9, 0.999, 1e-8
+        beta1, beta2, epsilon = ADAM_BETA1, ADAM_BETA2, ADAM_EPSILON
         self.step += 1
         first_correction = 1 - beta1**self.step
         second_correction = 1 - beta2**self.step
@@ -180,6 +189,7 @@ def fit(
     settings: ANNSettings,
     *,
     validation: TrainingData | None = None,
+    on_epoch: Callable[[int, float, float | None], None] | None = None,
 ) -> ANNFit:
     """Fit with seeded initialization and record losses after each epoch.
 
@@ -214,7 +224,7 @@ def fit(
     training_loss: list[float] = []
     validation_loss: list[float] = []
     with np.errstate(over="raise", invalid="raise", under="ignore"):
-        for _ in range(settings.epochs):
+        for epoch in range(1, settings.epochs + 1):
             order = rng.permutation(row_count) if batch_size < row_count else None
             for start in range(0, row_count, batch_size):
                 batch = training
@@ -235,6 +245,8 @@ def fit(
             training_loss.append(_objective(training, params, l2_per_training_row)[0])
             if validation is not None:
                 validation_loss.append(_objective(validation, params, l2_per_training_row)[0])
+            if on_epoch is not None:
+                on_epoch(epoch, training_loss[-1], validation_loss[-1] if validation is not None else None)
 
     for array in _parameter_arrays(params).values():
         array.setflags(write=False)

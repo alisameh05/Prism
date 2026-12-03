@@ -37,6 +37,7 @@ class VerifiedSelectedSubset:
 
     candidate: ResolvedCandidate
     handoff: dict[str, Any]
+    split: VerifiedSplit
 
 
 def _attempt(stage: str, target: int) -> dict[str, Any]:
@@ -292,6 +293,6 @@ def verify_selected_subset(
         ):
             raise ValueError
         selected.read_rows()
-        return VerifiedSelectedSubset(selected, handoff)
+        return VerifiedSelectedSubset(selected, handoff, split)
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         raise PreparationError("budget", "invalid_selected_subset", "The selected subset and budget evidence do not match.") from None
