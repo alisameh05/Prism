@@ -19,7 +19,8 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
 | `GET /api/v1/overview` | Optional time bounds, provider, run ID, snapshot cutoff and selected benchmark model. | `200`, [Overview with per-section availability](#read-overview). | Up to five recent alerts. |
-| `GET /api/v1/benchmark` | No application input. | `200`, [verified benchmark identity, validation recommendation, and held-out measurements](#read-benchmark-identity). | One startup snapshot. |
+| `GET /api/v1/benchmark` | No application input. | `200`, [verified benchmark evidence](#read-benchmark-identity) and [indexed evidence files](#download-indexed-evidence-files). | One benchmark response. |
+| `GET /api/v1/evidence/files/{file_id}` | Opaque file ID. | `200`, [indexed attachment bytes](#download-indexed-evidence-files). | One file. |
 | `POST /api/v1/requests/query` | JSON body with optional search, filters, sort, page and cutoff. | `200`, [Request History page](#search-request-history). | Default 25, cap 100. |
 | `GET /api/v1/traffic/live` | Optional simulation ID for bootstrap. Catch-up requires a run ID and commit cursor. | `200`, [Live Stream batch or waiting count](#read-live-stream). | Default 50, cap 100. |
 | `GET /api/v1/alerts` | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | `200`, [saved alert page](#list-saved-alerts). | Default 25, cap 100. |
@@ -947,7 +948,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         "benchmark_schema_version", "bundle_id", "dataset_revision", "feature_schema_version", "feature_names",
         "label_schema_version", "classes", "evaluation_split", "split_id", "models", "evidence_is_current",
         "measurements", "recommendation", "current_recommendation_available", "held_out_comparison",
-        "computational", "experiments", "dataset_preparation"
+        "computational", "experiments", "dataset_preparation", "files"
       ],
       "properties": {
         "benchmark_schema_version": { "type": "integer", "const": 1 },
@@ -976,6 +977,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
         },
         "experiments": { "$ref": "#/$defs/BenchmarkExperiments" },
         "dataset_preparation": { "$ref": "#/$defs/BenchmarkDatasetPreparation" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/BenchmarkEvidenceFile" } },
         "measurements": {
           "anyOf": [
             {
@@ -1046,6 +1048,20 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           }
         }
       }
+    },
+    "BenchmarkEvidenceFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_id", "title", "availability", "url"],
+      "properties": {
+        "file_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "title": { "type": "string", "minLength": 1 },
+        "availability": { "enum": ["available", "unavailable"] },
+        "url": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "availability": { "const": "available" } } },
+      "then": { "properties": { "url": { "type": "string", "pattern": "^/api/v1/evidence/files/[A-Za-z0-9_-]{1,128}$" } } },
+      "else": { "properties": { "url": { "type": "null" } } }
     },
     "BenchmarkExportedRecord": {
       "type": "object",
@@ -1775,6 +1791,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `400` | `INVALID_JSON` | The request body cannot be decoded as JSON. |
 | `403` | `ORIGIN_FORBIDDEN` | A mutation supplies an Origin other than the configured dashboard origin. |
 | `404` | `RECORD_NOT_FOUND` | The requested API resource or saved record is not found. |
+| `404` | `EVIDENCE_FILE_UNAVAILABLE` | The requested indexed evidence file cannot be downloaded. |
 | `405` | `METHOD_NOT_ALLOWED` | The route does not accept the supplied HTTP method. |
 | `413` | `REQUEST_TOO_LARGE` | Decoded manual request text exceeds 65,536 UTF-8 bytes. |
 | `413` | `PAYLOAD_TOO_LARGE` | A CSV upload exceeds the content, multipart body, or data record limit. |
@@ -1829,7 +1846,7 @@ The table lists published backend capabilities and the wire details still owned 
 | Read Overview activity | Time, provider, run and cutoff scope, plus optional benchmark model. | Scoped saved activity and recent alerts, component readiness and benchmark availability. | [`GET /api/v1/overview`](#read-overview). |
 | Read Threat Analysis | Optional saved alert filters and snapshot cutoff. | Scoped totals, bins, distributions and alert drill-down filters. | [`GET /api/v1/threats/summary`](#read-threat-summary). |
 | Read benchmark | Installed benchmark evidence. | Verified provenance, revision status, validation recommendation, and held-out comparison and model detail. | [`GET /api/v1/benchmark`](#read-benchmark-identity). |
-| Read experiments or an evidence file | Installed evidence and any selected model or indexed entry. | Experiment metadata and indexed local files. | Open D7. |
+| Read experiments or an evidence file | Installed evidence and any selected model or indexed entry. | Experiment metadata and indexed local files. | [Benchmark exports](#read-exported-computational-experiment-and-dataset-preparation-records) and [indexed files](#download-indexed-evidence-files). |
 
 ### Tracked submissions and save receipts
 
@@ -2684,7 +2701,7 @@ Section failures return `200` with all readable sections. Repeated, unsupported 
 
 #### Read benchmark identity
 
-`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields, validation recommendation, held-out results, and computational, experiment, and dataset preparation evidence. The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart. See [D7 readiness](#d7-benchmark-evidence-readiness-b26).
+`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields, validation recommendation, held-out results, computational, experiment, and dataset preparation evidence, and the public file index. The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced benchmark artifact and compares the evidence with the installed model registry at startup. Replacing the benchmark artifact or bundle takes effect after a backend restart. See [D7 readiness](#d7-benchmark-evidence-readiness-b26).
 
 The `models` object always includes `logistic_regression`, `decision_tree`, and `ann`. Each entry includes the evidence `model_version` and `source`, plus `installed_revision`, `evidence_revision`, and `evidence_is_current`. A missing revision appears as `null`. When a supported model's evidence entry is absent, `model_version` and `source` are also `null`. An installed mock revision is visible but fails the trained revision check. A shared mismatch in bundle ID, dataset revision, feature or label schema version, ordered features or class definitions, or the frozen test split ID makes every model flag false. A revision mismatch affects only that model. The top-level `evidence_is_current` is true when all three model flags are true.
 
@@ -2731,6 +2748,16 @@ A cohort supplies `split`, `split_id`, and `sample_count`. Its optional `dataset
 A computational model record is current when it has at least one current metric. A current experiment requires a matching experiment cohort and at least one current result. Each child reports its own state. A computational metric remains readable when its primary value or at least one aggregate is readable. Individual missing or invalid observations appear as null with a reason. Invalid optional dataset context appears as null with a reason in `context_reasons`. When names or file IDs are invalid, valid entries remain available and the record carries `aggregates_reason`, `results_reason`, or `evidence_file_ids_reason` as applicable.
 
 Export a measured zero as `0`. Use `value: null` and a `reason` code for an undefined measurement or named result. The API expands recognized codes such as `NO_TIMING_SAMPLES` to a safe `{code, message}` and uses `UNDEFINED_METRIC` otherwise. Non-finite values are invalid. Status and reason wrappers in the response are added by the backend.
+
+#### Download indexed evidence files
+
+Export an optional `files` array in the manifest-referenced benchmark artifact. Each entry supplies `file_id`, `relative_path`, and a nonblank `title`. IDs are case-sensitive and contain 1–128 ASCII letters, digits, underscores, or hyphens. Use a bundle-style relative path with forward slashes under the bundle's `evidence` directory. List only the attachments intended for download, such as runnable notebooks or scripts, run instructions, and exported results.
+
+`GET /api/v1/benchmark` includes `files` in source order. Each listed file has `file_id`, `title`, `availability`, and `url`. Available entries have a relative `/api/v1/evidence/files/{file_id}` URL. Unavailable entries have a null URL. Omitted or malformed file arrays yield an empty list. Entries with an invalid ID or title and all occurrences of duplicate IDs are omitted. A malformed or unreadable path affects only its entry. The public response excludes private paths. The same index contract applies to verified historical evidence.
+
+`GET /api/v1/evidence/files/{file_id}` looks up a unique ID in the index verified at startup. Both routes check file availability against the filesystem when requested. The resolved `evidence` directory must be inside the bundle, and each file must be readable, regular, and strictly below that directory after resolving links. An unknown or ambiguous ID, invalid entry, unverified index, missing or unreadable file, directory, or resolved target outside the root returns `404 EVIDENCE_FILE_UNAVAILABLE` in the v1 error envelope.
+
+A successful download returns `200` with the file's bytes, `Content-Disposition: attachment` with a sanitized basename, and `X-Content-Type-Options: nosniff`. The fixed media-type list covers notebooks and JSON as `application/json`, CSV as `text/csv`, TSV as `text/tab-separated-values`, Markdown, text, and Python, shell and PowerShell scripts as `text/plain`, PDFs as `application/pdf`, and PNGs as `image/png`. Other extensions use `application/octet-stream`. Both routes use the shared loopback Host guard and `Cache-Control: no-store`.
 
 #### Measurement and file contracts
 
@@ -2807,7 +2834,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | B6 backend complete with [schemas and checked examples](#b6-wire-schemas-and-examples) for all seven saved-record and aggregate operations. History search uses a JSON body. Alert endpoint filters use an opaque representative ID or `unknown`. [Time bounds and validation](#b6-validation-and-safe-errors) apply across the scoped reads. |
 | D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. B6 publishes pinned [Request History](#search-request-history) and [saved alert](#list-saved-alerts) pages, default 25 and cap 100, and [run-bound Live Stream catch-up](#read-live-stream), default 50 and cap 100. I2 verifies browser paging, refresh and display pause. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 backend publishes [Threat Analysis](#read-threat-summary) and [Overview](#read-overview) with pinned drill-downs, independent section availability, UTC bins, fresh read timestamps and the five-alert limit. [Manual example delivery](#d6-manual-example-delivery) remains a separate open decision. |
-| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. B7 publishes [benchmark identity and revision status](#read-benchmark-identity), [validation measurements and recommendation](#read-validation-measurements-and-the-recommendation), [held-out measurements](#read-held-out-measurements), and [computational, experiment, and dataset preparation records](#read-exported-computational-experiment-and-dataset-preparation-records). Evidence index, downloads, and display integration remain before B7 integration and exporter handoff. |
+| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. B7 publishes [benchmark identity and revision status](#read-benchmark-identity), [validation measurements and recommendation](#read-validation-measurements-and-the-recommendation), [held-out measurements](#read-held-out-measurements), [computational, experiment, and dataset preparation records](#read-exported-computational-experiment-and-dataset-preparation-records), and [indexed evidence downloads](#download-indexed-evidence-files). Display integration remains before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
 | D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). B6 publishes [media type, guard precedence, safe error mapping and partial reads](#b6-validation-and-safe-errors). Dashboard transport failure behavior and the breaking-change/deprecation policy remain open. |
