@@ -12,6 +12,7 @@ from .binary_milestone import (
     BINARY_DECISION_TREE_REPORT,
     BINARY_INPUTS_REPORT,
     BINARY_LOGISTIC_REPORT,
+    BINARY_MILESTONE_REPORT,
     publish_binary_inputs,
 )
 from .data_prep.prepare import prepare
@@ -55,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     measure = subparsers.add_parser("measure-baselines", help="Measure three baseline fits on one verified training candidate.")
     budget = subparsers.add_parser("training-budget", help="Measure staged candidates and publish the largest passing subset.")
     verify_selected = subparsers.add_parser("verify-selected-subset", help="Verify the qualified training subset and its artifacts.")
-    binary = subparsers.add_parser("binary-milestone", help="Verify the pilot and derive binary train and validation targets.")
+    binary = subparsers.add_parser("binary-milestone", help="Verify binary cohorts and optionally qualify all three classifiers.")
     for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
@@ -71,7 +72,9 @@ def build_parser() -> argparse.ArgumentParser:
     measure.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate measurements.")
     budget.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for qualification evidence.")
     verify_selected.add_argument("--budget-dir", type=Path, required=True, help="Directory published by training-budget.")
-    binary.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate binary input evidence.")
+    binary.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for aggregate binary evidence.")
+    binary.add_argument("--all-models", action="store_true",
+                        help="Fit and evaluate binary Logistic Regression, Decision Tree and ANN in one report.")
     binary.add_argument("--logistic-regression", action="store_true", help="Fit and evaluate binary Logistic Regression.")
     binary.add_argument("--decision-tree", action="store_true", help="Also fit and evaluate the binary Decision Tree.")
     return parser
@@ -108,6 +111,7 @@ def main(
             report = publish_binary_inputs(
                 args.handoff_dir, args.split_dir, args.pilot_dir, args.output_dir,
                 source=source, logistic_regression=args.logistic_regression, decision_tree=args.decision_tree,
+                all_models=args.all_models,
             )
             for label, cohort, identity in (
                 ("Pilot", report["pilot"], "candidate_id"),
@@ -115,6 +119,9 @@ def main(
             ):
                 counts = cohort["class_rows"]
                 print(f"{label} {cohort[identity]}: normal={counts['normal']}, malicious={counts['malicious']}")
+            if args.all_models:
+                print(f"All three binary models qualified. Evidence: {BINARY_MILESTONE_REPORT}")
+                return 0
             print(f"Binary inputs verified. Evidence: {BINARY_INPUTS_REPORT}")
             if args.logistic_regression:
                 print(f"Binary Logistic Regression fit and scored. Evidence: {BINARY_LOGISTIC_REPORT}")

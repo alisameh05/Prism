@@ -1,14 +1,18 @@
 """Fit and evaluate the binary ReLU ANN on prepared M3 cohorts."""
 
+from __future__ import annotations
+
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import NDArray
 
-from .binary_milestone import BINARY_CLASS_ORDER, BinaryInputs
+from .binary_metrics import BINARY_CLASS_ORDER, binary_validation_metrics
 from .data_prep.wamm import PreparationError
 from .trainers.train_ann import ANNFit, ANNSettings, fit
+
+if TYPE_CHECKING:
+    from .binary_milestone import BinaryInputs
 
 BINARY_ANN_SETTINGS = ANNSettings(
     hidden_width=32, epochs=30, learning_rate=0.001, l2=0.0, seed=116,
@@ -20,6 +24,7 @@ BINARY_ANN_SETTINGS = ANNSettings(
 class BinaryANNResult:
     model: ANNFit
     evidence: dict[str, Any]
+    validation_metrics: dict[str, Any]
 
 
 def evaluate_binary_ann(
@@ -37,12 +42,12 @@ def evaluate_binary_ann(
         ) from None
 
     try:
-        if validation.features.ndim != 2:
-            raise ValueError("Validation requires a feature matrix.")
+        if validation.features.ndim != 2 or not validation.targets.size:
+            raise ValueError("Validation requires a feature matrix and targets.")
         with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
             scores = model.predict_proba(validation.features)
             predictions = scores.argmax(axis=1)
-        metrics = _validation_metrics(validation.targets, predictions)
+        metrics = binary_validation_metrics(validation.targets, predictions)
     except (ValueError, FloatingPointError, OverflowError):
         raise PreparationError(
             "binary_ann", "evaluation_failed", "Could not score finite ANN predictions against binary validation targets.",
@@ -59,34 +64,12 @@ def evaluate_binary_ann(
         "regularization": "L2 on hidden and output weights, scaled by 1 / (2 * train rows) in the loss.",
         "training_loss": list(model.training_loss),
         "train_support": train.class_rows(),
-        **metrics,
+        "confusion": metrics["confusion_counts"],
+        "validation_support": metrics["support"],
+        "accuracy": metrics["accuracy"],
+        "malicious_precision": metrics["malicious_precision"],
+        "malicious_recall": metrics["malicious_recall"],
+        "malicious_f1": metrics["malicious_f1"],
+        "undefined_metrics": metrics["undefined_metrics"],
     }
-    return BinaryANNResult(model, evidence)
-
-
-def _validation_metrics(targets: NDArray[np.int64], predictions: NDArray[np.int64]) -> dict[str, Any]:
-    if (
-        targets.shape != predictions.shape or not targets.size
-        or not np.issubdtype(targets.dtype, np.integer)
-        or np.any((targets != 0) & (targets != 1))
-    ):
-        raise ValueError("Validation requires one binary reference label per prediction.")
-
-    # Actual-major order maps the four (target, prediction) pairs to TN, FP, FN, TP.
-    cells = 2 * targets.astype(np.int64, copy=False) + predictions
-    tn, fp, fn, tp = map(int, np.bincount(cells, minlength=4))
-    metrics = {
-        "confusion": {"tn": tn, "fp": fp, "fn": fn, "tp": tp},
-        "validation_support": {"normal": tn + fp, "malicious": fn + tp},
-        "accuracy": (tn + tp) / len(targets),
-        "malicious_precision": tp / (tp + fp) if tp + fp else None,
-        "malicious_recall": tp / (tp + fn) if tp + fn else None,
-        "malicious_f1": 2 * tp / (2 * tp + fp + fn) if tp + fp + fn else None,
-    }
-    reasons = {
-        "malicious_precision": "No predicted malicious rows.",
-        "malicious_recall": "No reference malicious rows.",
-        "malicious_f1": "No reference or predicted malicious rows.",
-    }
-    metrics["undefined_metrics"] = {name: reason for name, reason in reasons.items() if metrics[name] is None}
-    return metrics
+    return BinaryANNResult(model, evidence, metrics)

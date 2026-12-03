@@ -1,6 +1,7 @@
 """Prepare verified cohorts and evaluate models for the binary learning milestone."""
 
 from dataclasses import asdict, dataclass
+import json
 from pathlib import Path
 import tempfile
 from typing import Any
@@ -11,12 +12,13 @@ from numpy.typing import NDArray
 from core.contracts import ArtifactValidationError
 from core.features import Preprocessor
 
+from .binary_ann import evaluate_binary_ann
 from .binary_metrics import BINARY_CLASS_ORDER as BINARY_CLASS_ORDER
 from .binary_metrics import binary_validation_metrics
 from .data_prep.handoff import GroupedRows
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
-from .frozen_split import _json_bytes, verify_split
+from .frozen_split import verify_split
 from .trainers.train_binary_lr import (
     BinaryLogisticSettings,
     check_binary_logistic_gradient,
@@ -28,6 +30,7 @@ from .training_pilot import resolve_split_candidate
 BINARY_INPUTS_REPORT = "binary_inputs.json"
 BINARY_LOGISTIC_REPORT = "binary_logistic_regression.json"
 BINARY_DECISION_TREE_REPORT = "binary_decision_tree.json"
+BINARY_MILESTONE_REPORT = "binary_milestone_evidence.json"
 BINARY_DECISION_TREE_SETTINGS = DecisionTreeSettings(max_depth=8, min_samples_split=10, min_samples_leaf=5, seed=116)
 _STAGE = "binary_milestone"
 # M2 qualification records this candidate ID. It binds the pilot groups and the entire frozen split.
@@ -92,6 +95,7 @@ def load_binary_inputs(
         "binary_inputs_version": 1,
         "source_identity": split.handoff.source_identity,
         "split_run_id": split.manifest["run_id"],
+        "split_seed": split.manifest["seed"],
         "class_order": list(BINARY_CLASS_ORDER),
         "source_class_order": source_order,
         "target_by_class_id": target_by_class,
@@ -179,7 +183,7 @@ def run_binary_decision_tree(
         tree = fit_binary_decision_tree(inputs.train, settings)
         predictions = tree.predict_proba(inputs.validation.features).argmax(axis=1)
         metrics = binary_validation_metrics(inputs.validation.targets, predictions)
-    except (ArtifactValidationError, FloatingPointError, ValueError):
+    except (ArtifactValidationError, FloatingPointError, OverflowError, ValueError):
         raise PreparationError(_STAGE, "decision_tree_failed", "Could not fit or score the binary Decision Tree.") from None
     if metrics["support"] != inputs.evidence["validation"]["class_rows"]:
         raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
@@ -202,28 +206,81 @@ def run_binary_decision_tree(
     }
 
 
+def run_binary_milestone(inputs: BinaryInputs) -> dict[str, Any]:
+    """Fit all three classifiers and reconcile their scores against the same verified cohort."""
+    logistic = run_binary_logistic_regression(inputs)
+    _, tree = run_binary_decision_tree(inputs)
+    ann = evaluate_binary_ann(inputs)
+    models = {
+        "logistic_regression": {
+            "settings": logistic["settings"],
+            "decision_rule": logistic["decision_rule"],
+            "training_loss": logistic["loss_history"],
+            "validation_metrics": logistic["validation_metrics"],
+        },
+        "decision_tree": {
+            "settings": tree["settings"],
+            "decision_rule": tree["decision_rule"],
+            "tree": tree["tree"],
+            "validation_metrics": tree["validation_metrics"],
+        },
+        "ann": {
+            "settings": {**ann.evidence["settings"], "regularization": ann.evidence["regularization"]},
+            "decision_rule": ann.evidence["decision_rule"],
+            "training_loss": ann.evidence["training_loss"],
+            "validation_metrics": ann.validation_metrics,
+        },
+    }
+    validation = inputs.evidence["validation"]
+    for model in models.values():
+        metrics = model["validation_metrics"]
+        counts = metrics["confusion_counts"]
+        actual_support = {"normal": counts["tn"] + counts["fp"], "malicious": counts["fn"] + counts["tp"]}
+        if actual_support != validation["class_rows"] or sum(counts.values()) != validation["rows"]:
+            raise PreparationError(_STAGE, "validation_counts_mismatch", "Binary validation counts did not reconcile.")
+
+    return {
+        "binary_milestone_version": 1,
+        "inputs": inputs.evidence,
+        "gradient_check": logistic["gradient_check"],
+        "models": models,
+        "multiclass_transition": {
+            "logistic_regression": "Replace the single sigmoid logit with one logit per class and use softmax.",
+            "decision_tree": "Count each original class at a leaf and use all classes when calculating entropy.",
+            "ann": "Use one output score per original class and train against the ordered multiclass targets.",
+        },
+    }
+
+
 def publish_binary_inputs(
     handoff_dir: Path, split_dir: Path, pilot_dir: Path, output_dir: Path, *,
     source: SourceSpec = WAMM_SOURCE, logistic_regression: bool = False, decision_tree: bool = False,
+    all_models: bool = False,
 ) -> dict[str, Any]:
     """Publish aggregate evidence after verification and any requested fit succeeds."""
     output_dir = output_dir.absolute()
     if output_dir.exists() or output_dir.is_symlink():
         raise PreparationError(_STAGE, "output_dir_exists", "Supply a fresh output directory.")
     inputs = load_binary_inputs(handoff_dir, split_dir, pilot_dir, source=source)
-    reports = {BINARY_INPUTS_REPORT: inputs.evidence}
-    if logistic_regression:
-        reports[BINARY_LOGISTIC_REPORT] = run_binary_logistic_regression(inputs)
-    if decision_tree:
-        _, reports[BINARY_DECISION_TREE_REPORT] = run_binary_decision_tree(inputs)
+    if all_models:
+        reports = {BINARY_MILESTONE_REPORT: run_binary_milestone(inputs)}
+    else:
+        reports = {BINARY_INPUTS_REPORT: inputs.evidence}
+        if logistic_regression:
+            reports[BINARY_LOGISTIC_REPORT] = run_binary_logistic_regression(inputs)
+        if decision_tree:
+            _, reports[BINARY_DECISION_TREE_REPORT] = run_binary_decision_tree(inputs)
     try:
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".staging-binary-", dir=output_dir.parent) as scratch:
             staged = Path(scratch) / "publish"
             staged.mkdir()
             for filename, report in reports.items():
-                (staged / filename).write_bytes(_json_bytes(report) + b"\n")
+                payload = json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                (staged / filename).write_bytes(payload.encode("ascii") + b"\n")
             _publish(staged, output_dir, stage=_STAGE)
+    except (TypeError, ValueError):
+        raise PreparationError(_STAGE, "invalid_evidence", "Expected finite, JSON-compatible binary evidence.") from None
     except OSError:
         raise PreparationError(_STAGE, "filesystem_error", "Could not write the binary milestone evidence.") from None
     return inputs.evidence

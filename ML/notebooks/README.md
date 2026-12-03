@@ -29,13 +29,15 @@ Keep the archive, database, and JSONL files local. Use the aggregate views for p
 
 The [binary ANN notebook](m3/04_binary_ann.ipynb) traces a ReLU forward pass and checks a gradient-descent update against the trainer. Run it with the built-in fixture or provide the M1 handoff, M2 frozen split, and qualified M2 pilot directories to report aggregate results for frozen validation.
 
+The [three-model milestone notebook](m3/05_three_model_milestone.ipynb) works fixture predictions and compares false alarms and missed malicious requests on frozen WAMM validation. It reads the checked-in aggregate report by default. Set `PRISM_M3_MILESTONE_REPORT` to an absolute report path to inspect a replay. [Replay the WAMM run](../../docs/PHASE_M3_QUALIFICATION.md)
+
 ## Phase notebook status
 
 | Phase | Companion |
 | --- | --- |
 | M1 | Three available lessons listed above |
 | M2 | Pending — splits, pilot budget and shared preprocessing |
-| M3 | [Binary milestone inputs](m3/01_binary_milestone_inputs.ipynb), [Binary Logistic Regression](m3/02_binary_logistic_regression.ipynb), [Binary Decision Tree](m3/03_binary_decision_tree.ipynb), and [Binary ANN](m3/04_binary_ann.ipynb) |
+| M3 | [Binary milestone inputs](m3/01_binary_milestone_inputs.ipynb), [Binary Logistic Regression](m3/02_binary_logistic_regression.ipynb), [Binary Decision Tree](m3/03_binary_decision_tree.ipynb), [Binary ANN](m3/04_binary_ann.ipynb), and [WAMM qualification](m3/05_three_model_milestone.ipynb) |
 | M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent and Adam](m4/03_multiclass_ann.ipynb) |
 | M5 | Pending — optimizer, regularization and tree-depth experiments |
 | M6 | Pending — validation selection and held-out benchmarking |

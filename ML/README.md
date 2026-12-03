@@ -264,3 +264,16 @@ From `ML/`, add `--decision-tree` to the binary milestone command and use a fres
 The shared entropy trainer fits the pilot's binary targets with maximum depth 8, minimum split size 10, and minimum leaf size 5. It scores the frozen validation cohort and publishes `binary_decision_tree.json` alongside `binary_inputs.json`. The tree report records input identities, class support, split and leaf decision rules, fitted depth, node count, confusion counts, accuracy, and malicious precision, recall, and F1. Undefined ratios appear as JSON `null` when their denominator is zero.
 
 Work through an inert example in the [binary Decision Tree notebook](notebooks/m3/03_binary_decision_tree.ipynb). To inspect a completed pilot run in the same notebook, set `PRISM_M3_TREE_REPORT` to the absolute path of its aggregate tree report before starting JupyterLab.
+
+## Qualify all three binary classifiers
+
+Run from `ML/` with a fresh output directory.
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = '1'
+..\.venv\Scripts\python.exe -m prism_ml binary-milestone --all-models --handoff-dir data/processed/m1-88-a --split-dir runs/m2-115-split-a --pilot-dir runs/m2-115-pilot-final --output-dir runs/m3-milestone-replay
+```
+
+The command verifies the qualified WAMM pilot and its fitted transform, runs the Logistic Regression gradient check, and fits Logistic Regression, Decision Tree and ANN on the same binary targets. It scores the common frozen validation cohort. The fresh directory contains `binary_milestone_evidence.json` only after all checks, fits and confusion counts reconcile. The report carries aggregate counts, ratios, loss histories, settings and input identities. Undefined ratios have a JSON `null` value and an explanation. Use a new destination to replay a completed run.
+
+See the [WAMM qualification and replay record](../docs/PHASE_M3_QUALIFICATION.md) and the [three-model notebook](notebooks/m3/05_three_model_milestone.ipynb).
