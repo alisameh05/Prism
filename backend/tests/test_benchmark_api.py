@@ -358,6 +358,272 @@ class BenchmarkApiTests(unittest.TestCase):
             }},
         })
 
+    def computational_artifact(self):
+        artifact = self.held_out_artifact()
+        artifact["computational"] = {
+            "ann": {
+                "dataset_revision": artifact["dataset_revision"],
+                "model_version": artifact["models"]["ann"]["model_version"],
+                "measurement_conditions": {
+                    "hardware": "Fixture CPU, 16 GiB RAM",
+                    "software_versions": {"python": "3.13", "numpy": "2.4.4"},
+                    "timing_protocol": "Three warmed repetitions with one worker",
+                },
+                "metrics": {
+                    "training_wall_time": {
+                        "value": 123, "unit": "s",
+                        "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 100},
+                    },
+                    "peak_training_ram": {"value": 6144, "unit": "KiB"},
+                    "inference_latency": {
+                        "value": 37.125, "unit": "us", "scope": "Prediction only",
+                        "cohort": {"split": "test", "split_id": artifact["split_id"], "sample_count": 4},
+                        "aggregates": {"p95": {"value": 80.5}, "min": {"value": 0}},
+                    },
+                    "throughput": {"value": 480, "unit": "requests/s"},
+                    "serialized_model_size": {"value": 25, "unit": "bytes"},
+                },
+            },
+        }
+        return artifact
+
+    def test_computational_read_preserves_exported_values_and_measurement_context(self):
+        self.write_evidence(self.computational_artifact())
+        body = self.read_benchmark()
+        self.assertTrue(body["current_recommendation_available"])
+        self.assertEqual(body["held_out_comparison"]["status"], "current")
+        ann = body["computational"]["ann"]
+        self.assertEqual(ann["status"], "current")
+        self.assertIsNone(ann["reason"])
+        self.assertEqual(ann["record"]["measurement_conditions"], {
+            "hardware": "Fixture CPU, 16 GiB RAM",
+            "software_versions": {"python": "3.13", "numpy": "2.4.4"},
+            "timing_protocol": "Three warmed repetitions with one worker",
+        })
+        metrics = {key: entry["record"] for key, entry in ann["record"]["metrics"].items()}
+        self.assertEqual((metrics["training_wall_time"]["value"], metrics["training_wall_time"]["unit"]), (123, "s"))
+        self.assertEqual(metrics["training_wall_time"]["cohort"]["sample_count"], 100)
+        self.assertEqual((metrics["peak_training_ram"]["value"], metrics["peak_training_ram"]["unit"]), (6144, "KiB"))
+        self.assertEqual((metrics["throughput"]["value"], metrics["throughput"]["unit"]), (480, "requests/s"))
+        self.assertEqual((metrics["serialized_model_size"]["value"], metrics["serialized_model_size"]["unit"]), (25, "bytes"))
+        latency = metrics["inference_latency"]
+        self.assertEqual((latency["value"], latency["unit"], latency["scope"]), (37.125, "us", "Prediction only"))
+        self.assertEqual(latency["cohort"]["split_id"], "split-test-1")
+        self.assertEqual(latency["aggregates"], {"p95": {"value": 80.5}, "min": {"value": 0}})
+        self.assertEqual(body["computational"]["decision_tree"]["status"], "unavailable")
+
+    def experiment_artifact(self):
+        artifact = self.computational_artifact()
+        experiment = {
+            "model_id": "ann", "model_version": artifact["models"]["ann"]["model_version"],
+            "dataset_revision": artifact["dataset_revision"],
+            "configuration": {"optimizer": "Adam", "l2": 0.001, "hidden_layers": [16, 8]},
+            "seed": 733, "changed_variable": "optimizer",
+            "cohort": {"split": "validation", "split_id": "split-val-1", "sample_count": 32},
+            "protocol": "Fixed split and initialization for all configurations",
+            "measurement_conditions": {"hardware": "Fixture CPU", "software_versions": {"numpy": "2.4.4"}},
+            "results": {
+                "training_loss": {
+                    "value": [{"epoch": 1, "loss": 2.5}, {"epoch": 2, "loss": 0}],
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 100},
+                },
+                "validation_loss": {"value": [2.6, 0.9]},
+                "optimizer_comparison": {"value": {"gradient_descent": 1.1, "adam": 0.9}},
+                "generalization": {
+                    "value": 0.71, "unit": "fraction",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                },
+            },
+            "evidence_file_ids": ["optimizer-notebook", "loss-export"],
+        }
+        artifact["experiments"] = {
+            "ann-optimizers": experiment,
+            "ann-regularization": {
+                **experiment, "changed_variable": "l2",
+                "results": {"regularization_comparison": {"value": {"none": 0.91, "l2": 0.87}}},
+            },
+            "tree-depth": {
+                **experiment, "model_id": "decision_tree",
+                "model_version": artifact["models"]["decision_tree"]["model_version"],
+                "changed_variable": "max_depth", "configuration": {"max_depth": 4},
+                "results": {"depth_comparison": {"value": [{"max_depth": 4, "nodes": 9, "macro_f1": 0.8}]}},
+            },
+        }
+        return artifact
+
+    def test_experiments_preserve_configuration_curves_and_distinct_evaluation_cohorts(self):
+        self.write_evidence(self.experiment_artifact())
+        experiments = self.read_benchmark()["experiments"]
+        self.assertEqual(experiments["status"], "current")
+        record = experiments["records"]["ann-optimizers"]["record"]
+        self.assertEqual(record["model_id"], "ann")
+        self.assertEqual(record["model_version"], "ann-fixture-1")
+        self.assertEqual(record["configuration"], {"optimizer": "Adam", "l2": 0.001, "hidden_layers": [16, 8]})
+        self.assertEqual((record["seed"], record["changed_variable"]), (733, "optimizer"))
+        self.assertEqual(record["cohort"]["split_id"], "split-val-1")
+        self.assertEqual(record["protocol"], "Fixed split and initialization for all configurations")
+        self.assertEqual(record["measurement_conditions"]["software_versions"], {"numpy": "2.4.4"})
+        self.assertEqual(record["evidence_file_ids"], ["optimizer-notebook", "loss-export"])
+        results = {name: result["record"] for name, result in record["results"].items()}
+        self.assertEqual(results["training_loss"]["value"], [{"epoch": 1, "loss": 2.5}, {"epoch": 2, "loss": 0}])
+        self.assertEqual(results["training_loss"]["cohort"]["split_id"], "split-train-1")
+        self.assertEqual(results["validation_loss"]["value"], [2.6, 0.9])
+        self.assertEqual(results["optimizer_comparison"]["value"], {"gradient_descent": 1.1, "adam": 0.9})
+        self.assertEqual(results["generalization"], {
+            "value": 0.71, "unit": "fraction",
+            "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+        })
+        regularization = experiments["records"]["ann-regularization"]["record"]
+        self.assertEqual(regularization["results"]["regularization_comparison"]["record"]["value"], {"none": 0.91, "l2": 0.87})
+        tree = experiments["records"]["tree-depth"]["record"]
+        self.assertEqual(tree["results"]["depth_comparison"]["record"]["value"], [{"max_depth": 4, "nodes": 9, "macro_f1": 0.8}])
+
+    def full_export_artifact(self):
+        artifact = self.experiment_artifact()
+        manifest = json.loads(self.manifest.read_bytes())
+        class_ids = [entry["class_id"] for entry in artifact["classes"]]
+        artifact["dataset_preparation"] = {
+            "dataset_revision": artifact["dataset_revision"],
+            "label_schema_version": artifact["label_schema_version"],
+            "class_ids": class_ids,
+            "label_verification": {"method": "Matched source labels against the installed label map"},
+            "cleaning": {"rejected_empty_rows": 7, "retained_rows": 136},
+            "duplicate_grouping": {"method": "Exact normalized request groups", "groups": 121},
+            "splits": {
+                name: {"split_id": manifest["split_ids"][name], "size": 2 * count,
+                       "label_support": dict.fromkeys(class_ids, count)}
+                for name, count in (("train", 50), ("validation", 16), ("test", 2))
+            },
+            "training_subset": {
+                "selected_samples": 80, "reason": "Largest candidate that fit the training budget",
+                "measured_candidates": [{"samples": 80, "peak_ram_mib": 6}, {"samples": 100, "peak_ram_mib": 11}],
+            },
+            "preprocessing": {
+                "feature_schema_version": artifact["feature_schema_version"],
+                "feature_names": artifact["feature_names"],
+                "fit_split_id": manifest["split_ids"]["train"],
+                "preprocessor_sha256": manifest["shared"]["preprocessor"]["sha256"],
+            },
+        }
+        return artifact
+
+    def test_full_export_preserves_dataset_and_fitted_preprocessing_provenance(self):
+        artifact = self.full_export_artifact()
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assertTrue(body["evidence_is_current"])
+        self.assertEqual(body["computational"]["ann"]["status"], "current")
+        self.assertEqual(body["experiments"]["status"], "current")
+        dataset = body["dataset_preparation"]
+        self.assertEqual(dataset["status"], "current")
+        self.assertIsNone(dataset["reason"])
+        self.assertEqual(dataset["record"], artifact["dataset_preparation"])
+        self.assertEqual(dataset["record"]["splits"]["validation"]["size"], 32)
+        self.assertEqual(dataset["record"]["training_subset"]["measured_candidates"][1]["peak_ram_mib"], 11)
+
+    def test_historical_export_retains_recorded_provenance_and_independent_current_sections(self):
+        artifact = self.full_export_artifact()
+        artifact["computational"]["ann"]["model_version"] = "ann-older-revision"
+        experiment = artifact["experiments"]["ann-optimizers"]
+        experiment["cohort"] = {**experiment["cohort"], "split_id": "validation-older"}
+        experiment["results"]["generalization"]["cohort"].update(
+            split="external", split_id="pilot-a", dataset_revision="dataset-pilot",
+        )
+        artifact["dataset_preparation"]["dataset_revision"] = "dataset-older"
+        artifact["dataset_preparation"]["preprocessing"]["preprocessor_sha256"] = "0" * 64
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assertTrue(body["current_recommendation_available"])
+        self.assertEqual(body["held_out_comparison"]["status"], "current")
+        older_ann = body["computational"]["ann"]
+        older_experiment = body["experiments"]["records"]["ann-optimizers"]
+        generalization = older_experiment["record"]["results"]["generalization"]
+        older_dataset = body["dataset_preparation"]
+        for reading in (older_ann, older_experiment, generalization, older_dataset):
+            self.assertEqual(reading["status"], "historical")
+            self.assertEqual(reading["reason"]["code"], "EVIDENCE_PROVENANCE_MISMATCH")
+        self.assertEqual(older_ann["record"]["model_version"], "ann-older-revision")
+        self.assertEqual(older_experiment["record"]["cohort"]["split_id"], "validation-older")
+        self.assertEqual(generalization["record"]["cohort"]["dataset_revision"], "dataset-pilot")
+        self.assertEqual(older_dataset["record"]["dataset_revision"], "dataset-older")
+        self.assertEqual(older_dataset["record"]["preprocessing"]["preprocessor_sha256"], "0" * 64)
+        self.assertEqual(body["experiments"]["records"]["tree-depth"]["status"], "current")
+        self.assertEqual(older_experiment["record"]["results"]["training_loss"]["status"], "current")
+
+    def test_partial_export_preserves_valid_siblings_zero_and_undefined_measurements(self):
+        artifact = self.full_export_artifact()
+        del artifact["validation"]
+        del artifact["held_out"]
+        del artifact["dataset_preparation"]
+        metrics = artifact["computational"]["ann"]["metrics"]
+        del metrics["peak_training_ram"]
+        metrics["inference_latency"]["aggregates"].update(p99={"value": None, "reason": "NO_TIMING_SAMPLES"})
+        metrics["training_wall_time"]["value"] = 0
+        metrics["throughput"].update(value=None, reason="NO_TIMING_SAMPLES")
+        metrics["serialized_model_size"]["value"] = float("inf")
+        artifact["experiments"]["broken-record"] = {"seed": "not-a-seed"}
+        artifact["experiments"]["ann-optimizers"]["results"].update(
+            invalid_result={"value": [0, float("nan")]},
+            undefined_result={"value": None, "reason": "internal/fixture/error"},
+        )
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assertTrue(body["evidence_is_current"])
+        self.assertFalse(body["current_recommendation_available"])
+        self.assertEqual(body["held_out_comparison"]["status"], "unavailable")
+        metrics = body["computational"]["ann"]["record"]["metrics"]
+        zero = metrics["training_wall_time"]["record"]
+        self.assertEqual(zero["value"], 0)
+        self.assertNotIn("reason", zero)
+        undefined = metrics["throughput"]["record"]
+        self.assertIsNone(undefined["value"])
+        self.assertEqual(undefined["reason"]["code"], "NO_TIMING_SAMPLES")
+        p99 = metrics["inference_latency"]["record"]["aggregates"]["p99"]
+        self.assertIsNone(p99["value"])
+        self.assertEqual(p99["reason"]["code"], "NO_TIMING_SAMPLES")
+        experiments = body["experiments"]["records"]
+        results = experiments["ann-optimizers"]["record"]["results"]
+        self.assertEqual(results["generalization"]["record"]["value"], 0.71)
+        self.assertIsNone(results["undefined_result"]["record"]["value"])
+        self.assertEqual(results["undefined_result"]["record"]["reason"]["code"], "UNDEFINED_METRIC")
+        self.assertNotIn("internal/fixture/error", json.dumps(body))
+        for reading, code in (
+            (metrics["peak_training_ram"], "EVIDENCE_RECORD_MISSING"),
+            (metrics["serialized_model_size"], "EVIDENCE_RECORD_INVALID"),
+            (experiments["broken-record"], "EVIDENCE_RECORD_INVALID"),
+            (results["invalid_result"], "EVIDENCE_RECORD_INVALID"),
+            (body["dataset_preparation"], "EVIDENCE_RECORD_MISSING"),
+        ):
+            self.assertEqual(reading["status"], "unavailable")
+            self.assertEqual(reading["reason"]["code"], code)
+            self.assertIsNone(reading["record"])
+
+    def test_invalid_dataset_provenance_does_not_hide_other_exported_records(self):
+        artifact = self.full_export_artifact()
+        artifact["dataset_preparation"]["splits"]["train"]["size"] += 1
+        self.write_evidence(artifact)
+        body = self.read_benchmark()
+        self.assertEqual(body["dataset_preparation"]["reason"]["code"], "EVIDENCE_RECORD_INVALID")
+        self.assertEqual(body["experiments"]["status"], "current")
+        self.assertEqual(body["computational"]["ann"]["status"], "current")
+
+    def test_api_reads_verified_startup_snapshot_without_export_inputs_at_request_time(self):
+        self.write_evidence(self.full_export_artifact())
+        with make_client(self.bundle) as client:
+            for source in self.bundle.iterdir():
+                source.unlink()
+            response = client.get(BENCHMARK)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        published_api_validator("BenchmarkResponse").validate(body)
+        computational = body["computational"]["ann"]["record"]["metrics"]
+        self.assertEqual(computational["inference_latency"]["record"]["value"], 37.125)
+        self.assertEqual(computational["throughput"]["record"]["value"], 480)
+        optimizer = body["experiments"]["records"]["ann-optimizers"]["record"]
+        self.assertEqual(optimizer["results"]["optimizer_comparison"]["record"]["value"], {
+            "gradient_descent": 1.1, "adam": 0.9,
+        })
+
     def read_benchmark(self):
         with make_client(self.bundle) as client:
             response = client.get(BENCHMARK)
