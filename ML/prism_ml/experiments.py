@@ -1,5 +1,6 @@
 """Run and publish controlled comparisons through the offline ML CLI."""
 
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import asdict, replace
 import hashlib
@@ -15,20 +16,30 @@ from typing import Any, Sequence
 import numpy as np
 
 from core import metrics
-from core.models import ann as inference
+from core.models import ann as inference, logistic_regression
 
 from .baseline_jobs import BASELINES, process_peak_ram_bytes, resource_limit_exceeded
 from .data_prep.wamm import PreparationError
 from .experiment_inputs import COHORTS, ExperimentInputs, open_experiment_inputs
 from .measure_baselines import measurement_context, save_evidence
-from .trainers import train_ann
+from .trainers import train_ann, train_lr
 from .trainers.train_ann import ANNSettings
+from .trainers.train_lr import LogisticRegressionSettings
 
 REPORT = "experiment.json"
 PLOT = "loss.svg"
 OPTIMIZERS = ("gradient_descent", "adam")
 REPLAY_TOLERANCE = {"absolute": 1e-12, "relative": 1e-10}
+LOSS_CONVENTION = "Mean cohort cross-entropy plus L2 times squared weight norm divided by twice the training row count."
+SCORING_PROTOCOL = {
+    "macro_f1": "Mean per-class F1 in class_order. Use 0 when actual plus predicted support is 0.",
+    "prediction": "Argmax in class_order, with ties going to the first class.",
+    "confusion_matrix": "Actual rows and predicted columns, both in class_order.",
+    "replay_tolerance": REPLAY_TOLERANCE,
+}
+FitSettings = ANNSettings | LogisticRegressionSettings
 _ANN_BASELINE = next(baseline for baseline in BASELINES if baseline.model_id == "ann")
+_LR_BASELINE = next(baseline for baseline in BASELINES if baseline.model_id == "logistic_regression")
 DEFAULT_ANN_SETTINGS = ANNSettings(
     hidden_width=int(_ANN_BASELINE.settings["hidden_units"]),
     epochs=int(_ANN_BASELINE.settings["epochs"]),
@@ -37,9 +48,15 @@ DEFAULT_ANN_SETTINGS = ANNSettings(
     l2=float(_ANN_BASELINE.settings["l2"]),
     seed=_ANN_BASELINE.seed,
 )
+DEFAULT_LR_SETTINGS = LogisticRegressionSettings(
+    epochs=int(_LR_BASELINE.settings["epochs"]),
+    learning_rate=float(_LR_BASELINE.settings["learning_rate"]),
+    l2=float(_LR_BASELINE.settings["l2"]),
+    seed=_LR_BASELINE.seed,
+)
 
 
-def _code_identity() -> dict[str, Any]:
+def _code_identity(*sources: tuple[str, str]) -> dict[str, Any]:
     try:
         revision = subprocess.run(
             ("git", "rev-parse", "HEAD"), cwd=Path(__file__).parent, check=True, capture_output=True,
@@ -50,18 +67,19 @@ def _code_identity() -> dict[str, Any]:
     return {
         "git_revision": revision,
         "source_sha256": {
-            name: hashlib.sha256(path.read_bytes()).hexdigest()
+            name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
             for name, path in (
-                (__name__, Path(__file__)),
-                (train_ann.__name__, Path(train_ann.__file__)),
-                (inference.__name__, Path(inference.__file__)),
-                (metrics.__name__, Path(metrics.__file__)),
+                (__name__, __file__),
+                (train_ann.__name__, train_ann.__file__),
+                (inference.__name__, inference.__file__),
+                (metrics.__name__, metrics.__file__),
+                *sources,
             )
         },
     }
 
 
-def _fit_variant(inputs: ExperimentInputs, settings: ANNSettings, journal: Path) -> None:
+def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path) -> None:
     """Checkpoint both losses together for each completed epoch in an isolated fit."""
     points: list[dict[str, Any]] = []
     result: dict[str, Any] = {
@@ -82,7 +100,12 @@ def _fit_variant(inputs: ExperimentInputs, settings: ANNSettings, journal: Path)
         train, validation = (inputs.load_cohort(name) for name in COHORTS)
         order = tuple(inputs.manifest["class_order"])
         started = time.perf_counter()
-        fitted = train_ann.fit(*train, order, settings, validation=validation, on_epoch=record_epoch)
+        if isinstance(settings, ANNSettings):
+            fitted: train_ann.ANNFit | train_lr.LogisticRegressionFit = train_ann.fit(
+                *train, order, settings, validation=validation, on_epoch=record_epoch,
+            )
+        else:
+            fitted = train_lr.fit(*train, order, settings, validation=validation, on_epoch=record_epoch)
         fit_seconds = time.perf_counter() - started
         predictions = fitted.predict_proba(validation[0]).argmax(axis=1)
         class_count = len(order)
@@ -124,7 +147,7 @@ def _fit_variant(inputs: ExperimentInputs, settings: ANNSettings, journal: Path)
 
 
 def _run_variant(
-    inputs: ExperimentInputs, settings: ANNSettings, target: float, journal: Path,
+    inputs: ExperimentInputs, settings: FitSettings, journal: Path,
 ) -> tuple[dict[str, Any], bool]:
     worker = multiprocessing.get_context("spawn").Process(target=_fit_variant, args=(inputs, settings, journal))
     stop_reason = None
@@ -155,18 +178,23 @@ def _run_variant(
                 "reason": "worker_did_not_report",
             },
         )
-    epochs = result["epochs"]
+    return result, stop_reason == "interrupted" or result["status"] == "interrupted"
+
+
+def _convergence(epochs: list[dict[str, Any]], planned_epochs: int, target: float) -> dict[str, Any]:
     first = next((point["epoch"] for point in epochs if point["validation_loss"] <= target), None)
     status = "incomplete"
     if first is not None:
         status = "reached"
-    elif len(epochs) == settings.epochs:
+    elif len(epochs) == planned_epochs:
         status = "unreached"
-    result["convergence"] = {"first_epoch": first, "status": status}
-    return result, stop_reason == "interrupted" or result["status"] == "interrupted"
+    return {"first_epoch": first, "status": status}
 
 
-def _make_plot(output: Path, report: dict[str, Any]) -> None:
+def _plot_losses(
+    output: Path, series: Sequence[tuple[str, list[dict[str, Any]]]], *,
+    title: str, planned_epochs: int, target: float | None = None,
+) -> None:
     from matplotlib.backends.backend_svg import FigureCanvasSVG
     from matplotlib.figure import Figure
     from matplotlib.ticker import MaxNLocator
@@ -174,22 +202,18 @@ def _make_plot(output: Path, report: dict[str, Any]) -> None:
     figure = Figure(figsize=(10, 5), layout="constrained")
     FigureCanvasSVG(figure)
     axes = figure.subplots()
-    colors = {"gradient_descent": "#19558A", "adam": "#A43D18"}
-    for optimizer, variant in report["variants"].items():
-        epochs = variant["epochs"]
+    for (label, epochs), color in zip(series, ("#19558A", "#A43D18"), strict=True):
         if not epochs:
             continue
-        label = "Gradient descent" if optimizer == "gradient_descent" else "Adam"
         for cohort, style in (("training", "-"), ("validation", "--")):
             axes.plot(
                 [point["epoch"] for point in epochs], [point[f"{cohort}_loss"] for point in epochs],
-                label=f"{label} · {cohort}", color=colors[optimizer], linestyle=style, marker=".",
+                label=f"{label} · {cohort}", color=color, linestyle=style, marker=".",
             )
-    target = report["protocol"]["convergence"]["target"]
-    axes.axhline(target, label=f"Validation target ({target:g})", color="#555555", linestyle=":")
-    status = "" if report["status"] == "complete" else " (incomplete comparison)"
-    axes.set(title=f"ANN optimizer comparison{status}", xlabel="Epoch", ylabel="Mean cross-entropy + L2 penalty (nats)")
-    axes.set_xlim(0.75, report["fixed_settings"]["epochs"] + 0.25)
+    if target is not None:
+        axes.axhline(target, label=f"Validation target ({target:g})", color="#555555", linestyle=":")
+    axes.set(title=title, xlabel="Epoch", ylabel="Mean cross-entropy + L2 penalty (nats)")
+    axes.set_xlim(0.75, planned_epochs + 0.25)
     axes.xaxis.set_major_locator(MaxNLocator(integer=True))
     axes.grid(alpha=0.2)
     axes.legend(loc="upper left", bbox_to_anchor=(1.01, 1))
@@ -209,43 +233,25 @@ def run_ann_optimizer_study(
     if not math.isfinite(target) or target <= 0:
         raise PreparationError("experiment", "invalid_target", "Supply a finite positive validation-loss target.")
     inputs = open_experiment_inputs(inputs_dir, inputs_id)
-    for name in COHORTS:
-        inputs.load_cohort(name)
 
     fixed = asdict(settings)
     del fixed["optimizer"]
-    effective_batch_size = min(settings.batch_size or inputs.manifest["cohorts"]["train"]["rows"],
-                               inputs.manifest["cohorts"]["train"]["rows"])
-    conditions = measurement_context(None)
-    conditions["method"].update(
-        scope="fresh_process_per_variant_peak_includes_input_loading_and_scoring",
-        trainer_module=train_ann.__name__,
-        fit_time_includes="training, epoch loss evaluation and checkpoint writes",
-    )
+    train_rows = inputs.manifest["cohorts"]["train"]["rows"]
+    effective_batch_size = min(settings.batch_size or train_rows, train_rows)
     report: dict[str, Any] = {
-        "experiment_version": 1,
+        **_study_context(inputs, command),
         "study": "ann-optimizers",
         "model_id": "ann",
-        "status": "incomplete",
-        "reason": "study_in_progress",
-        "command": list(command),
-        "working_directory": str(Path.cwd()),
-        "inputs_id": inputs.identity,
-        "inputs": inputs.manifest,
         "code": _code_identity(),
         "changed_variable": "optimizer",
         "fixed_settings": {**fixed, "effective_batch_size": effective_batch_size, "hidden_activation": "relu"},
         "protocol": {
             "initialization": "Same NumPy PCG64 seed, normal weights with He hidden and fan-in output scaling, zero biases.",
             "batch_order": "Same source order for full batches, same seeded permutation each epoch for mini-batches.",
-            "loss": "Mean cohort cross-entropy plus L2 times squared weight norm divided by twice the training row count.",
+            "loss": LOSS_CONVENTION,
             "convergence": {"target": target, "rule": "First completed epoch with validation loss <= target."},
-            "macro_f1": "Mean per-class F1 in class_order. Use 0 when actual plus predicted support is 0.",
-            "prediction": "Argmax in class_order, with ties going to the first class.",
-            "confusion_matrix": "Actual rows and predicted columns, both in class_order.",
-            "replay_tolerance": REPLAY_TOLERANCE,
+            **SCORING_PROTOCOL,
         },
-        "measurement": conditions,
         "variants": {
             optimizer: {
                 "status": "pending",
@@ -257,12 +263,144 @@ def run_ann_optimizer_study(
         },
         "plot": None,
     }
+    report["measurement"]["method"]["trainer_module"] = train_ann.__name__
+    variants = {optimizer: replace(settings, optimizer=optimizer) for optimizer in OPTIMIZERS}
+    return _publish_study(inputs, output, report, variants, _plot_optimizers, convergence_target=target)
+
+
+def run_l2_study(
+    inputs_dir: Path, inputs_id: str, output: Path, positive_l2: float, lr_epochs: int, ann_epochs: int,
+    command: Sequence[str],
+) -> dict[str, Any]:
+    """Compare zero and one declared positive weight penalty within each model."""
+    if not math.isfinite(positive_l2) or positive_l2 <= 0:
+        raise PreparationError("experiment", "invalid_l2", "Supply a finite positive L2 coefficient.")
+    try:
+        lr_settings = replace(DEFAULT_LR_SETTINGS, epochs=lr_epochs, l2=0.0)
+        ann_settings = replace(
+            DEFAULT_ANN_SETTINGS, epochs=ann_epochs, l2=0.0, optimizer=str(_ANN_BASELINE.settings["optimizer"]),
+        )
+    except ValueError as exc:
+        raise PreparationError("experiment", "invalid_settings", str(exc)) from None
+
+    inputs = open_experiment_inputs(inputs_dir, inputs_id)
+    report: dict[str, Any] = {
+        **_study_context(inputs, command),
+        "study": "l2-regularization",
+        "code": _code_identity(
+            (train_lr.__name__, train_lr.__file__), (logistic_regression.__name__, logistic_regression.__file__),
+        ),
+        "changed_variable": "l2",
+        "protocol": {
+            "l2_values": [0.0, positive_l2],
+            "controls": "Within each model, use the same inputs, optimizer, seed, starting parameters and batch order.",
+            "loss": LOSS_CONVENTION,
+            "penalty": "Weight matrices only. Both cohorts add the same penalty at a given epoch. Biases are excluded.",
+            "gap": "Validation loss minus training loss after the final completed epoch. The common penalty cancels.",
+            "delta": "Positive L2 minus zero L2 for each final metric within the same model.",
+            **SCORING_PROTOCOL,
+        },
+        "comparisons": {},
+        "variants": {},
+    }
+    variants: dict[str, FitSettings] = {}
+    train_rows = inputs.manifest["cohorts"]["train"]["rows"]
+    for model, title, settings, batch_size, optimizer_settings, trainer in (
+        ("logistic_regression", "Logistic Regression", lr_settings, train_rows, {}, train_lr),
+        ("ann", "ANN", ann_settings, min(ann_settings.batch_size or train_rows, train_rows),
+         train_ann.optimizer_settings(ann_settings.optimizer), train_ann),
+    ):
+        pair = {level: f"{model}-{level}" for level in ("zero", "positive")}
+        report["comparisons"][model] = {
+            "title": title, "variants": pair, "trainer_module": trainer.__name__, "plot": None, "final": None,
+        }
+        for level, coefficient in (("zero", 0.0), ("positive", positive_l2)):
+            name = pair[level]
+            variant = replace(settings, l2=coefficient)
+            variants[name] = variant
+            effective_settings = {**asdict(variant), "effective_batch_size": batch_size}
+            if isinstance(variant, ANNSettings):
+                effective_settings["hidden_activation"] = "relu"
+            report["variants"][name] = {
+                "status": "pending", "settings": effective_settings, "optimizer_settings": optimizer_settings,
+                "checkpoint": f"{name}.json", "epochs": [],
+            }
+    return _publish_study(inputs, output, report, variants, _publish_l2_results)
+
+
+def _study_context(inputs: ExperimentInputs, command: Sequence[str]) -> dict[str, Any]:
+    conditions = measurement_context(None)
+    conditions["method"].update(
+        scope="fresh_process_per_variant_peak_includes_input_loading_and_scoring",
+        fit_time_includes="training, epoch loss evaluation and checkpoint writes",
+    )
+    return {
+        "experiment_version": 1,
+        "status": "incomplete",
+        "reason": "study_in_progress",
+        "command": list(command),
+        "working_directory": str(Path.cwd()),
+        "inputs_id": inputs.identity,
+        "inputs": inputs.manifest,
+        "measurement": conditions,
+    }
+
+
+def _title(title: str, complete: bool) -> str:
+    return title if complete else f"{title} (incomplete comparison)"
+
+
+def _plot_optimizers(output: Path, report: dict[str, Any]) -> None:
+    _plot_losses(
+        output / PLOT,
+        [("Gradient descent", report["variants"]["gradient_descent"]["epochs"]),
+         ("Adam", report["variants"]["adam"]["epochs"])],
+        title=_title("ANN optimizer comparison", report["status"] == "complete"),
+        planned_epochs=report["fixed_settings"]["epochs"], target=report["protocol"]["convergence"]["target"],
+    )
+    report["plot"] = PLOT
+
+
+def _publish_l2_results(output: Path, report: dict[str, Any]) -> None:
+    for comparison in report["comparisons"].values():
+        zero, positive = (report["variants"][comparison["variants"][level]] for level in ("zero", "positive"))
+        if zero["status"] == positive["status"] == "complete":
+            final = {}
+            for level, variant in (("zero", zero), ("positive", positive)):
+                point = variant["epochs"][-1]
+                final[level] = {
+                    "loss_gap": point["validation_loss"] - point["training_loss"],
+                    "validation_macro_f1": variant["validation"]["macro_f1"],
+                }
+            delta = {metric: final["positive"][metric] - value for metric, value in final["zero"].items()}
+            comparison["final"] = {"epoch": zero["epochs"][-1]["epoch"], **final, "positive_minus_zero": delta}
+
+    for model, comparison in report["comparisons"].items():
+        pair = [report["variants"][name] for name in comparison["variants"].values()]
+        if not any(variant["epochs"] for variant in pair):
+            continue
+        plot = f"{model}-loss.svg"
+        _plot_losses(
+            output / plot,
+            [(f"L2 = {variant['settings']['l2']}", variant["epochs"]) for variant in pair],
+            title=_title(f"{comparison['title']} L2 comparison", comparison["final"] is not None),
+            planned_epochs=pair[0]["settings"]["epochs"],
+        )
+        comparison["plot"] = plot
+
+
+def _publish_study(
+    inputs: ExperimentInputs, output: Path, report: dict[str, Any], settings: Mapping[str, FitSettings],
+    publish_results: Callable[[Path, dict[str, Any]], None], *, convergence_target: float | None = None,
+) -> dict[str, Any]:
+    for name in COHORTS:
+        inputs.load_cohort(name)
 
     try:
         from matplotlib import __version__ as matplotlib_version
     except ImportError:
         raise PreparationError("experiment", "plotter_unavailable", "Install Prism with the notebooks extra for plotting.") from None
-    conditions["environment"]["matplotlib"] = matplotlib_version
+    report["measurement"]["environment"]["matplotlib"] = matplotlib_version
     try:
         output.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
@@ -273,11 +411,13 @@ def run_ann_optimizer_study(
     try:
         save_evidence(output / REPORT, report)
         interrupted = False
-        for optimizer, variant in report["variants"].items():
+        for name, variant in report["variants"].items():
             variant["status"] = "running"
             save_evidence(output / REPORT, report)
             journal = output / variant["checkpoint"]
-            result, interrupted = _run_variant(inputs, replace(settings, optimizer=optimizer), target, journal)
+            result, interrupted = _run_variant(inputs, settings[name], journal)
+            if convergence_target is not None:
+                result["convergence"] = _convergence(result["epochs"], settings[name].epochs, convergence_target)
             variant.update(result)
             save_evidence(journal, {key: value for key, value in variant.items() if key != "checkpoint"})
             save_evidence(output / REPORT, report)
@@ -291,8 +431,7 @@ def run_ann_optimizer_study(
         report["reason"] = "study_interrupted" if interrupted else None if complete else "variant_incomplete"
         if any(variant["epochs"] for variant in report["variants"].values()):
             try:
-                _make_plot(output / PLOT, report)
-                report["plot"] = PLOT
+                publish_results(output, report)
             except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
                 report.update(status="incomplete", reason="plot_failed")
         save_evidence(output / REPORT, report)

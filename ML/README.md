@@ -301,3 +301,28 @@ Both variants use the recorded M2 ANN baseline controls by default. These are 32
 Replay the recorded command from its `working_directory` in the same environment with a new `--output-dir`. Compare losses and F1 with absolute tolerance `1e-12` and relative tolerance `1e-10`. Compare epoch numbers, convergence and confusion counts exactly. Timing and process memory can vary. The 1,800-second and 4 GiB limits are assessed from measurements after each fit. Incomplete comparisons exit nonzero. Each variant journal preserves its completed epoch losses, and the report identifies failed, interrupted or over-budget variants.
 
 Run the deterministic CLI acceptance fixture from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_experiments`. It exercises replay without the original rows, identity rejection, validation metric reconciliation and preservation of evidence when one fit fails.
+
+## Compare weight-only L2 regularization
+
+Reuse the verified input snapshot and ID from the optimizer study setup. Declare the positive coefficient before fitting. This command compares L2 of zero and `1.0` for each model.
+
+```powershell
+& $prismPython -m prism_ml experiment l2-regularization --inputs-dir $prismInputs --inputs-id $prismInputsId --positive-l2 1.0 --output-dir runs/m5-l2-01
+```
+
+Both variants in each pair use the same initialization, seed, inputs and training order. Logistic Regression uses the M2 full-batch gradient descent settings, and the ANN uses the M2 Adam settings. The defaults are 100 and 30 epochs, respectively. `--lr-epochs` and `--ann-epochs` set the same epoch budget for both variants of the corresponding model.
+
+`experiment.json` contains the paired epoch histories, final validation macro F1, signed gaps and positive-minus-zero differences. Each comparison links to an SVG with its two training and two validation curves. Losses are measured after the updates for each epoch. Each cohort contributes its own mean cross-entropy, and both losses add the same `λ × sum(weights²) / (2 × training rows)`. Bias parameters are excluded. Subtracting the training loss from the validation loss at the same epoch cancels that penalty. Macro F1 uses the recorded class order and the zero-denominator convention described in the optimizer study. Replay `command` from the saved `working_directory` with a fresh `--output-dir` as above.
+
+### Measured fixture result
+
+The deterministic fixture has 16 training rows and four validation rows, balanced across two classes in both cohorts. The CLI test declares λ = `1.0` and uses `--lr-epochs 5 --ann-epochs 5`. At epoch 5 its exported `comparisons.*.final` values were:
+
+| Model | Gap at λ = 0 (nats) | Gap at λ = 1 (nats) | Gap change (nats) | Validation macro F1 at λ = 0 → 1 |
+| --- | ---: | ---: | ---: | ---: |
+| Logistic Regression | 0.129779451 | 0.129111764 | −0.000667687 | 1.00 → 1.00 |
+| ANN | −0.129876065 | −0.129959629 | −0.000083564 | 0.00 → 0.00 |
+
+For Logistic Regression, the last exported epoch gives `0.355879058031 − 0.226767293548 = 0.129111764483` for λ = 1 and `0.345778865183 − 0.215999413839 = 0.129779451344` for λ = 0. Their difference is `−0.000667686861` nats. The positive Logistic Regression gap narrowed slightly. The negative ANN gap widened slightly in magnitude. Macro F1 changed by zero for each model, so this fixture showed no improvement in validation classification from L2. Its four validation rows provide fixture evidence for the comparison. WAMM qualification is tracked separately in M5.6.
+
+From `ML/`, run `..\.venv\Scripts\python.exe -m unittest tests.test_experiments.ExperimentCLITests.test_l2_cli_runs_and_replays_a_controlled_pair_for_each_model` to reproduce the fixture. The test recomputes the gaps and macro F1 from the exports and replays the recorded command with a fresh destination.
