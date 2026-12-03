@@ -208,10 +208,11 @@ def build_registry(settings: Settings) -> ModelRegistry:
             handle=outcome.handle if outcome.status == "ready" else None,
         )
 
+    installed_manifest = loaded.manifest if loaded.label_map is not None else None
     sample_pack_state = validate_sample_pack(
         settings.samples_dir,
-        dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
-        split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
+        dataset_revision=installed_manifest.dataset_revision if installed_manifest is not None else None,
+        split_ids=installed_manifest.split_ids if installed_manifest is not None else None,
         label_map=loaded.label_map,
     ).readiness
     benchmark = load_benchmark_snapshot(
@@ -225,9 +226,9 @@ def build_registry(settings: Settings) -> ModelRegistry:
     return ModelRegistry(
         db_path=settings.db_path,
         samples_dir=settings.samples_dir,
-        bundle_id=loaded.manifest.bundle_id if loaded.manifest is not None else None,
-        dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
-        split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
+        bundle_id=installed_manifest.bundle_id if installed_manifest is not None else None,
+        dataset_revision=installed_manifest.dataset_revision if installed_manifest is not None else None,
+        split_ids=installed_manifest.split_ids if installed_manifest is not None else None,
         installed_label_map=loaded.label_map,
         models=entries,
         sample_pack_state=sample_pack_state,

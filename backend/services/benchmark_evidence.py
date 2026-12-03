@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Literal, Mapping, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PositiveInt, ValidationError, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, ConfigDict, Field, PositiveInt, ValidationError, field_validator, model_validator,
+)
 
 from backend.config import nonblank_utf8_byte_length
 from backend.services.readiness import ComponentReadiness, ReadinessReason
@@ -55,12 +58,6 @@ class BenchmarkModel(_Identity):
     source: Literal["trained"]
 
 
-class BenchmarkModels(_Identity):
-    logistic_regression: BenchmarkModel | None = None
-    decision_tree: BenchmarkModel | None = None
-    ann: BenchmarkModel | None = None
-
-
 class BenchmarkEvidence(_Identity):
     benchmark_schema_version: Annotated[int, Field(ge=1, le=1)]
     bundle_id: IdentityText
@@ -71,7 +68,14 @@ class BenchmarkEvidence(_Identity):
     classes: Annotated[tuple[BenchmarkClass, ...], Field(min_length=2)]
     evaluation_split: Literal["test"]
     split_id: IdentityText
-    models: BenchmarkModels
+    models: Mapping[str, BenchmarkModel]
+
+    @field_validator("models")
+    @classmethod
+    def validate_models(cls, models: Mapping[str, BenchmarkModel]) -> Mapping[str, BenchmarkModel]:
+        if not set(MODEL_IDS).issuperset(models):
+            raise ValueError("Benchmark model IDs must be supported by Bundle v1.")
+        return MappingProxyType(dict(models))
 
     @model_validator(mode="after")
     def validate_class_and_feature_definitions(self) -> Self:
@@ -170,7 +174,7 @@ def load_benchmark_snapshot(
     models: list[BenchmarkModelStatus] = []
     for model_id in MODEL_IDS:
         installed = installed_models[model_id]
-        evidence_model = getattr(evidence.models, model_id)
+        evidence_model = evidence.models.get(model_id)
         models.append(BenchmarkModelStatus(
             model_id=model_id,
             installed_revision=installed.model_version,

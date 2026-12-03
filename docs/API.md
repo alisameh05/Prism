@@ -157,6 +157,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Saved alert detail | `#/$defs/SavedAlertDetail` |
 | Threat summary response | `#/$defs/ThreatSummary` |
 | Overview response | `#/$defs/OverviewResponse` |
+| Benchmark identity response | `#/$defs/BenchmarkResponse` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -938,6 +939,61 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
       "if": { "properties": { "request_availability": { "const": "available" } } },
       "then": { "properties": { "request": { "type": "object" } } },
       "else": { "properties": { "request": { "type": "null" } } }
+    },
+    "BenchmarkResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "benchmark_schema_version", "bundle_id", "dataset_revision", "feature_schema_version", "feature_names",
+        "label_schema_version", "classes", "evaluation_split", "split_id", "models", "evidence_is_current",
+        "measurements", "recommendation", "current_recommendation_available"
+      ],
+      "properties": {
+        "benchmark_schema_version": { "type": "integer", "const": 1 },
+        "bundle_id": { "type": "string", "minLength": 1 },
+        "dataset_revision": { "type": "string", "minLength": 1 },
+        "feature_schema_version": { "type": "integer", "minimum": 1 },
+        "feature_names": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "label_schema_version": { "type": "integer", "minimum": 1 },
+        "classes": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/BenchmarkClass" } },
+        "evaluation_split": { "const": "test" },
+        "split_id": { "type": "string", "minLength": 1 },
+        "models": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/ModelId" },
+          "required": ["logistic_regression", "decision_tree", "ann"],
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkModelStatus" }
+        },
+        "evidence_is_current": { "type": "boolean" },
+        "measurements": { "type": "null" },
+        "recommendation": { "type": "null" },
+        "current_recommendation_available": { "const": false }
+      }
+    },
+    "BenchmarkClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "class_id", "display_label", "source_labels"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "class_id": { "type": "string", "minLength": 1 },
+        "display_label": { "type": "string", "minLength": 1 },
+        "source_labels": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "BenchmarkModelStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_version", "source", "installed_revision", "evidence_revision", "evidence_is_current"],
+      "properties": {
+        "model_version": { "type": ["string", "null"], "minLength": 1 },
+        "source": { "enum": ["trained", null] },
+        "installed_revision": { "type": ["string", "null"], "minLength": 1 },
+        "evidence_revision": { "type": ["string", "null"], "minLength": 1 },
+        "evidence_is_current": { "type": "boolean" }
+      }
     },
     "OverviewResponse": {
       "type": "object",
@@ -2118,9 +2174,9 @@ Section failures return `200` with all readable sections. Repeated, unsupported 
 
 #### Read benchmark identity
 
-`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields described under [D7 readiness](#d7-benchmark-evidence-readiness-b26). The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart.
+`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields described under [D7 readiness](#d7-benchmark-evidence-readiness-b26). The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart.
 
-The `models` object always includes `logistic_regression`, `decision_tree`, and `ann`. Each entry includes the evidence `model_version` and `source`, plus `installed_revision`, `evidence_revision`, and `evidence_is_current`. A missing revision appears as `null`. In a readable identity, a supported model's evidence entry can be absent. An installed mock revision is visible but fails the trained revision check. A shared mismatch in bundle ID, dataset revision, feature or label schema version, ordered features or class definitions, or the frozen test split ID makes every model flag false. A revision mismatch affects only that model. The top-level `evidence_is_current` is true when all three model flags are true.
+The `models` object always includes `logistic_regression`, `decision_tree`, and `ann`. Each entry includes the evidence `model_version` and `source`, plus `installed_revision`, `evidence_revision`, and `evidence_is_current`. A missing revision appears as `null`. When a supported model's evidence entry is absent, `model_version` and `source` are also `null`. An installed mock revision is visible but fails the trained revision check. A shared mismatch in bundle ID, dataset revision, feature or label schema version, ordered features or class definitions, or the frozen test split ID makes every model flag false. A revision mismatch affects only that model. The top-level `evidence_is_current` is true when all three model flags are true.
 
 Readable historical evidence returns `200` with its own provenance and mismatch flags. In B7.1, `measurements` and `recommendation` are `null` and `current_recommendation_available` is false. Missing, unreadable, digest-invalid, malformed, or unsupported artifacts return `503` with the v1 `EVIDENCE_UNAVAILABLE` error. Readiness uses the same safe code whenever evidence fails to verify or match. Responses use the shared loopback Host guard and `Cache-Control: no-store`.
 
@@ -2158,7 +2214,7 @@ Use the application error envelope for new application errors. [Errors and readi
 | Required distinction | Decision |
 | --- | --- |
 | Dashboard adapter behavior for an unreachable upstream | I2, D10 |
-| Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
+| Missing or unindexed evidence files and unavailable measurement sections | D7, D10 |
 
 ## Model bundle v1
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from backend.tests.api_contract import published_api_validator
 from backend.tests.test_bundle_and_readiness import (
     build_valid_bundle,
     default_ann_arrays,
@@ -35,6 +36,7 @@ class BenchmarkApiTests(unittest.TestCase):
         update_benchmark_digest(self.bundle)
 
     def assert_stale_models(self, body, *current_model_ids):
+        published_api_validator("BenchmarkResponse").validate(body)
         self.assertFalse(body["evidence_is_current"])
         self.assertFalse(body["current_recommendation_available"])
         self.assertEqual(
@@ -56,6 +58,7 @@ class BenchmarkApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
         body = response.json()
+        published_api_validator("BenchmarkResponse").validate(body)
         artifact = json.loads(self.evidence.read_bytes())
         self.assertEqual({key: body[key] for key in artifact if key != "models"}, {
             key: value for key, value in artifact.items() if key != "models"
@@ -150,6 +153,19 @@ class BenchmarkApiTests(unittest.TestCase):
         self.assertIsNone(body["models"]["ann"]["evidence_revision"])
         self.assert_stale_models(body, "logistic_regression", "decision_tree")
 
+    def test_verified_evidence_remains_readable_when_shared_artifacts_are_unavailable(self):
+        (self.bundle / "preprocessor.json").unlink()
+        with make_client(self.bundle) as client:
+            response = client.get(BENCHMARK)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assert_unavailable_readiness(client)
+            self.assertTrue(all(model["status"] == "unavailable" for model in client.get(MODELS).json()["models"]))
+        body = response.json()
+        self.assertEqual(body["bundle_id"], "bundle-fixture-1")
+        self.assertIsNone(body["models"]["ann"]["installed_revision"])
+        self.assertEqual(body["models"]["ann"]["evidence_revision"], "ann-fixture-1")
+        self.assert_stale_models(body)
+
     def test_unavailable_and_mock_models_cannot_satisfy_trained_evidence(self):
         artifact = json.loads(self.evidence.read_bytes())
         mock_revision = "mock-ann-v1"
@@ -182,6 +198,7 @@ class BenchmarkApiTests(unittest.TestCase):
             "missing field": json.dumps({key: value for key, value in artifact.items() if key != "models"}).encode(),
             "unsupported schema": json.dumps({**artifact, "benchmark_schema_version": 2}).encode(),
             "duplicate class": json.dumps({**artifact, "classes": duplicate_classes}).encode(),
+            "null model identity": json.dumps({**artifact, "models": {**artifact["models"], "ann": None}}).encode(),
             "unknown section": json.dumps({**artifact, "unknown": {}}).encode(),
             "wrong split kind": json.dumps({**artifact, "evaluation_split": "validation"}).encode(),
         }
@@ -209,6 +226,7 @@ class BenchmarkApiTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 503, response.text)
                     self.assertEqual(response.headers["cache-control"], "no-store")
                     reason = self.assert_unavailable_readiness(client)
+                    published_api_validator("ApiError").validate(response.json())
                     self.assertEqual(response.json(), {"error": reason})
                     self.assertEqual(reason["message"], "Benchmark evidence is not verified for the installed trained bundle.")
                     self.assertTrue(all(model["status"] == "ready" for model in client.get(MODELS).json()["models"]))
