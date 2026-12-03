@@ -1,6 +1,6 @@
 # Prism ML teaching notebooks
 
-Use the command in the [ML README](../README.md) to test and prepare data. The notebooks call the same functions on small inert fixtures and provide optional aggregate views of an existing M1 run.
+Every phase from M1 through M7 delivers tested Python modules and at least one runnable companion notebook. Use the command in the [ML README](../README.md) to test and prepare data. The notebooks call the same functions on small inert fixtures and provide optional aggregate views of an existing M1 run.
 
 ## Start JupyterLab
 
@@ -15,7 +15,7 @@ Set-Location .\ML
 
 For an existing uv environment with no pip module, use `uv pip install -e ".[notebooks]"` from the root. Choose the Python 3 kernel from that same environment. Each notebook can be opened on its own and run top to bottom with **Restart Kernel and Run All Cells**.
 
-## Lessons
+## M1 lessons
 
 1. [Dataset verification and cleaning](m1/01_dataset_verification_and_cleaning.ipynb) compares archive hashes, inspects a read-only fixture schema, round-trips the label map, and reconciles cleaning totals.
 2. [Exploratory data analysis](m1/02_exploratory_data_analysis.ipynb) compares the source and retained populations, then plots class shares, rejection reasons, lengths, and methods.
@@ -24,3 +24,17 @@ For an existing uv environment with no pip module, use `uv pip install -e ".[not
 To view an existing grouped WAMM run, set `PRISM_M1_REPORT_DIR` before starting JupyterLab or edit `real_report_dir` in the first code cell. Use an absolute path or a path relative to `ML/`, such as `data/processed/m1-run-01`. The cells always run the fixture exercises. The selected run supplies aggregate tables and plots, and the third notebook streams file digests to verify its handoff. Use a completed grouped run with the new length histograms.
 
 Keep the archive, database, and JSONL files local. Use the aggregate views for provenance, cleaning, and grouping feasibility. After M2 freezes membership, use training data for feature and preprocessing decisions, validation data for model selection, and the held-out test data for final evaluation. Clear all outputs and execution counts before committing notebook source.
+
+## Phase notebook status
+
+| Phase | Companion |
+| --- | --- |
+| M1 | Three available lessons listed above |
+| M2 | Pending — splits, pilot budget and shared preprocessing |
+| M3 | Pending — binary learning milestone |
+| M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb). Decision Tree and ANN pending |
+| M5 | Pending — optimizer, regularization and tree-depth experiments |
+| M6 | Pending — validation selection and held-out benchmarking |
+| M7 | Pending — bundle export, sample pack and parity fixtures |
+
+Run fixture examples without private datasets. When displaying real measurements, identify the local run and its recorded configuration.

@@ -1,6 +1,6 @@
 # Prism ML workspace
 
-The CLI owns offline preparation, tests, local artifacts, and the M2 completion signal. [Optional JupyterLab notebooks](notebooks/README.md) teach the workflow using the same functions on inert fixtures and visualize aggregate reports from local runs.
+The CLI owns offline preparation, tests, local artifacts, and the M2 completion signal. Every ML phase (M1–M7) pairs tested Python modules with at least one runnable companion notebook. The [JupyterLab notebooks](notebooks/README.md) teach the workflow using the same functions on inert fixtures and visualize aggregate reports from local runs.
 
 ## Set up and run M1
 
