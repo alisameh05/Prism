@@ -24,6 +24,14 @@ class ANNParams:
     output_bias: np.ndarray
 
 
+@dataclass(frozen=True)
+class ANNForwardPass:
+    hidden: np.ndarray
+    shifted_logits: np.ndarray
+    normalizer: np.ndarray
+    scores: np.ndarray
+
+
 def validate_ann_arrays(
     arrays: Mapping[str, np.ndarray],
     feature_count: int,
@@ -96,6 +104,16 @@ def validate_ann_arrays(
     )
 
 
+def forward_pass(features: np.ndarray, params: ANNParams) -> ANNForwardPass:
+    """Compute shared ReLU and softmax values from validated, nonempty features."""
+    hidden = np.maximum(0.0, features @ params.hidden_weights + params.hidden_bias)
+    logits = hidden @ params.output_weights + params.output_bias
+    shifted = logits - np.max(logits, axis=-1, keepdims=True)
+    exponentials = np.exp(shifted)
+    normalizer = np.sum(exponentials, axis=-1, keepdims=True)
+    return ANNForwardPass(hidden, shifted, normalizer, exponentials / normalizer)
+
+
 def predict_proba(features: np.ndarray, params: ANNParams) -> np.ndarray:
     """Compute ReLU + numerically stable softmax probabilities for 1D (F,) or 2D (M, F) inputs."""
 
@@ -116,11 +134,7 @@ def predict_proba(features: np.ndarray, params: ANNParams) -> np.ndarray:
     if x.ndim == 2 and x.shape[0] == 0:
         return np.empty((0, params.output_bias.shape[0]), dtype=np.float64)
 
-    hidden = np.maximum(0.0, x @ params.hidden_weights + params.hidden_bias)
-    logits = hidden @ params.output_weights + params.output_bias
-    shifted = logits - np.max(logits, axis=-1, keepdims=True)
-    exp_logits = np.exp(shifted)
-    probs = exp_logits / np.sum(exp_logits, axis=-1, keepdims=True)
+    probs = forward_pass(x, params).scores
     if not np.all(np.isfinite(probs)):
         raise ValueError("ANN probabilities are not finite.")
     return probs
