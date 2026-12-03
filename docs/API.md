@@ -19,7 +19,7 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
 | `GET /api/v1/overview` | Optional time bounds, provider, run ID, snapshot cutoff and selected benchmark model. | `200`, [Overview with per-section availability](#read-overview). | Up to five recent alerts. |
-| `GET /api/v1/benchmark` | No application input. | `200`, [verified benchmark identity and revision status](#read-benchmark-identity). | One startup snapshot. |
+| `GET /api/v1/benchmark` | No application input. | `200`, [verified benchmark identity, validation measurements, and recommendation](#read-benchmark-identity). | One startup snapshot. |
 | `POST /api/v1/requests/query` | JSON body with optional search, filters, sort, page and cutoff. | `200`, [Request History page](#search-request-history). | Default 25, cap 100. |
 | `GET /api/v1/traffic/live` | Optional simulation ID for bootstrap. Catch-up requires a run ID and commit cursor. | `200`, [Live Stream batch or waiting count](#read-live-stream). | Default 50, cap 100. |
 | `GET /api/v1/alerts` | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | `200`, [saved alert page](#list-saved-alerts). | Default 25, cap 100. |
@@ -157,7 +157,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Saved alert detail | `#/$defs/SavedAlertDetail` |
 | Threat summary response | `#/$defs/ThreatSummary` |
 | Overview response | `#/$defs/OverviewResponse` |
-| Benchmark identity response | `#/$defs/BenchmarkResponse` |
+| Benchmark and validation recommendation response | `#/$defs/BenchmarkResponse` |
 | Application error | `#/$defs/ApiError` |
 
 ```json
@@ -967,9 +967,111 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
           "additionalProperties": { "$ref": "#/$defs/BenchmarkModelStatus" }
         },
         "evidence_is_current": { "type": "boolean" },
-        "measurements": { "type": "null" },
-        "recommendation": { "type": "null" },
-        "current_recommendation_available": { "const": false }
+        "measurements": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["validation"],
+              "properties": {
+                "validation": {
+                  "type": "object",
+                  "propertyNames": { "$ref": "#/$defs/ModelId" },
+                  "minProperties": 1,
+                  "additionalProperties": { "$ref": "#/$defs/BenchmarkValidationMeasurement" }
+                }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "recommendation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["recommended_model_ids", "reason"],
+          "properties": {
+            "recommended_model_ids": {
+              "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/ModelId" }
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReadinessReason",
+                  "properties": { "code": { "enum": ["BENCHMARK_IDENTITY_MISMATCH", "VALIDATION_UNAVAILABLE"] } }
+                },
+                { "type": "null" }
+              ]
+            }
+          }
+        },
+        "current_recommendation_available": { "type": "boolean" }
+      },
+      "if": { "properties": { "current_recommendation_available": { "const": true } } },
+      "then": {
+        "properties": {
+          "evidence_is_current": { "const": true },
+          "measurements": {
+            "type": "object",
+            "properties": { "validation": { "required": ["logistic_regression", "decision_tree", "ann"] } }
+          },
+          "recommendation": {
+            "properties": { "recommended_model_ids": { "minItems": 1 }, "reason": { "type": "null" } }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "recommendation": {
+            "properties": { "recommended_model_ids": { "maxItems": 0 }, "reason": { "type": "object" } }
+          }
+        }
+      }
+    },
+    "BenchmarkValidationMeasurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_revision", "split_id", "sample_count", "model_version", "protocol", "measurement_conditions",
+        "macro_f1", "false_positive_rate", "attack_recall", "inference_latency_ms", "metric_reasons"
+      ],
+      "properties": {
+        "dataset_revision": { "type": "string", "minLength": 1 },
+        "split_id": { "type": ["string", "null"], "minLength": 1 },
+        "sample_count": { "type": "integer", "minimum": 1 },
+        "model_version": { "type": ["string", "null"], "minLength": 1 },
+        "protocol": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["class_ids", "averaging", "undefined_class"],
+          "properties": {
+            "class_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "averaging": { "type": "string", "minLength": 1 },
+            "undefined_class": { "type": "string", "minLength": 1 }
+          }
+        },
+        "measurement_conditions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hardware", "software_versions", "timing_protocol", "timing_sample_count"],
+          "properties": {
+            "hardware": { "type": "string", "minLength": 1 },
+            "software_versions": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } },
+            "timing_protocol": { "type": "string", "minLength": 1 },
+            "timing_sample_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "macro_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "false_positive_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "attack_recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "inference_latency_ms": { "type": ["number", "null"], "minimum": 0 },
+        "metric_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": ["macro_f1", "false_positive_rate", "attack_recall", "inference_latency_ms"] },
+          "additionalProperties": {
+            "$ref": "#/$defs/ReadinessReason",
+            "properties": { "code": { "enum": ["NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES", "NO_TIMING_SAMPLES", "UNDEFINED_METRIC"] } }
+          }
+        }
       }
     },
     "BenchmarkClass": {
@@ -1318,7 +1420,7 @@ The table lists published backend capabilities and the wire details still owned 
 | List saved alerts | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | Matching count and paginated alert rows. | [`GET /api/v1/alerts`](#list-saved-alerts). |
 | Read Overview activity | Time, provider, run and cutoff scope, plus optional benchmark model. | Scoped saved activity and recent alerts, component readiness and benchmark availability. | [`GET /api/v1/overview`](#read-overview). |
 | Read Threat Analysis | Optional saved alert filters and snapshot cutoff. | Scoped totals, bins, distributions and alert drill-down filters. | [`GET /api/v1/threats/summary`](#read-threat-summary). |
-| Read benchmark identity | Installed benchmark evidence. | Verified provenance and revision status. | [`GET /api/v1/benchmark`](#read-benchmark-identity). |
+| Read benchmark | Installed benchmark evidence. | Verified provenance, revision status, validation measurements, and the recommendation. | [`GET /api/v1/benchmark`](#read-benchmark-identity). |
 | Read experiments or an evidence file | Installed evidence and any selected model or indexed entry. | Experiment metadata and indexed local files. | Open D7. |
 
 ### Tracked submissions and save receipts
@@ -2174,11 +2276,19 @@ Section failures return `200` with all readable sections. Repeated, unsupported 
 
 #### Read benchmark identity
 
-`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields described under [D7 readiness](#d7-benchmark-evidence-readiness-b26). The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart.
+`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields described under [D7 readiness](#d7-benchmark-evidence-readiness-b26), readable validation measurements, and a recommendation status. The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced bytes and compares the evidence with the installed model registry at startup. Installing a replacement bundle or evidence file takes effect after a backend restart.
 
 The `models` object always includes `logistic_regression`, `decision_tree`, and `ann`. Each entry includes the evidence `model_version` and `source`, plus `installed_revision`, `evidence_revision`, and `evidence_is_current`. A missing revision appears as `null`. When a supported model's evidence entry is absent, `model_version` and `source` are also `null`. An installed mock revision is visible but fails the trained revision check. A shared mismatch in bundle ID, dataset revision, feature or label schema version, ordered features or class definitions, or the frozen test split ID makes every model flag false. A revision mismatch affects only that model. The top-level `evidence_is_current` is true when all three model flags are true.
 
-Readable historical evidence returns `200` with its own provenance and mismatch flags. In B7.1, `measurements` and `recommendation` are `null` and `current_recommendation_available` is false. Missing, unreadable, digest-invalid, malformed, or unsupported artifacts return `503` with the v1 `EVIDENCE_UNAVAILABLE` error. Readiness uses the same safe code whenever evidence fails to verify or match. Responses use the shared loopback Host guard and `Cache-Control: no-store`.
+Readable historical evidence returns `200` with its own provenance and mismatch flags. Missing, unreadable, digest-invalid, malformed, or unsupported identity artifacts return `503` with the v1 `EVIDENCE_UNAVAILABLE` error. Readiness uses the same safe code whenever identity fails to verify or match. Responses use the shared loopback Host guard and `Cache-Control: no-store`.
+
+#### Read validation measurements and the recommendation
+
+`measurements.validation` keys readable results by model ID. Each row records the dataset revision, validation split ID and sample count, model version, class and averaging protocol, hardware, software versions, timing protocol, and number of requests timed. Missing or invalid metrics appear as `null` and an actual zero appears as a number. `metric_reasons` maps undefined metrics to recognized `{code, message}` reasons where the evidence supplies a recognized code. A row records its original dataset, split, and model version even if they differ from the installed revisions. Missing or invalid split, model version, or protocol metadata appears as `null`. Rows without readable dataset, sample-count, or measurement-condition provenance are omitted individually. `measurements` is `null` when no validation row is readable.
+
+`current_recommendation_available` is true when all three benchmark identity entries are current and their validation rows identify the installed dataset, model revisions, and validation split, with matching sample counts, the installed ordered classes, the same macro averaging protocol, and finite macro F1 scores. The validation split ID must differ from the training and held-out split IDs. `recommendation.recommended_model_ids` contains all highest-scoring model IDs in the order `logistic_regression`, `decision_tree`, `ann`. Ranking compares the numeric literals at their stored precision before conversion for JSON consumers. It uses validation macro F1 independently of held-out score rankings, saved activity, and Bulk Analysis metrics.
+
+When the current recommendation is unavailable, `recommended_model_ids` is empty and `recommendation.reason` contains a v1 `{code, message}` reason. `BENCHMARK_IDENTITY_MISMATCH` takes precedence for missing, mock, or mismatched installed model identities or a mismatch between the validation row and the current dataset or revision. `VALIDATION_UNAVAILABLE` covers missing or incomparable validation rows, splits, protocols, sample counts, or macro F1 scores.
 
 #### Measurement and file contracts
 
@@ -2192,16 +2302,18 @@ Readable historical evidence returns `200` with its own provenance and mismatch 
 
 False-positive rate uses legitimate reference requests predicted malicious over legitimate reference requests. False-negative rate uses malicious reference requests predicted legitimate over malicious reference requests. Macro F1 weights included classes equally. Weighted F1 uses reference support. Label undefined values N/A in the UI, including confusion row shares with zero support. Preserve evidence for the actual measurement protocol.
 
-Logical example of readable benchmark evidence with a revision mismatch
+Recommendation fields for readable benchmark evidence with a revision mismatch
 
 ```json
 {
-  "modelId": "logistic_regression",
-  "installedRevision": "lr-demo-2",
-  "evidenceRevision": "lr-demo-1",
-  "evidenceSplit": "example-held-out",
-  "evidenceIsCurrent": false,
-  "currentRecommendationAvailable": false
+  "current_recommendation_available": false,
+  "recommendation": {
+    "recommended_model_ids": [],
+    "reason": {
+      "code": "BENCHMARK_IDENTITY_MISMATCH",
+      "message": "Benchmark evidence does not match all three installed trained model revisions."
+    }
+  }
 }
 ```
 
@@ -2255,7 +2367,7 @@ The application workstream owns wire contracts before independent frontend and b
 | D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | B6 backend complete with [schemas and checked examples](#b6-wire-schemas-and-examples) for all seven saved-record and aggregate operations. History search uses a JSON body. Alert endpoint filters use an opaque representative ID or `unknown`. [Time bounds and validation](#b6-validation-and-safe-errors) apply across the scoped reads. |
 | D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. B6 publishes pinned [Request History](#search-request-history) and [saved alert](#list-saved-alerts) pages, default 25 and cap 100, and [run-bound Live Stream catch-up](#read-live-stream), default 50 and cap 100. I2 verifies browser paging, refresh and display pause. |
 | D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 backend publishes [Threat Analysis](#read-threat-summary) and [Overview](#read-overview) with pinned drill-downs, independent section availability, UTC bins, fresh read timestamps and the five-alert limit. [Manual example delivery](#d6-manual-example-delivery) remains a separate open decision. |
-| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. B7.1 publishes [benchmark identity and revision status](#read-benchmark-identity). Measurement and experiment responses, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
+| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. B7.1 publishes [benchmark identity and revision status](#read-benchmark-identity). B7.2 publishes [validation measurements and recommendation](#read-validation-measurements-and-the-recommendation). Held-out and experiment responses, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
 | D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). B6 publishes [media type, guard precedence, safe error mapping and partial reads](#b6-validation-and-safe-errors). Dashboard transport failure behavior and the breaking-change/deprecation policy remain open. |
@@ -2270,7 +2382,9 @@ Manual Analysis example distribution remains open. Decide how the dashboard rece
 
 #### D7 benchmark-evidence readiness (B2.6)
 
-The optional `benchmark` member of bundle `manifest.json` is a component reference with exactly `path` and `sha256`. Resolve it inside the configured bundle root and verify its SHA-256 before decoding. Its file is a UTF-8 JSON object with exactly these fields: `benchmark_schema_version` (`1`), `bundle_id`, `dataset_revision`, `feature_schema_version`, `feature_names`, `label_schema_version`, `classes`, `evaluation_split` (`"test"`), `split_id`, and `models`. Each model identity has exactly `model_version` and `source`, where source is `"trained"`. For readiness, `feature_names` must match the validated ordered feature names. `classes` must match the validated ordered label definitions, including class ID, display label, and source labels. `split_id` must match the validated bundle `split_ids.test`. `models` must supply revisions for `logistic_regression`, `decision_tree`, and `ann` that each match the immutable revision of that ready trained model in the installed bundle. A mock, missing model, malformed or missing reference/file, failed digest, unsupported schema, or any identity mismatch leaves `benchmark_evidence` unavailable without changing inference or other readiness states. The readiness read reports `EVIDENCE_UNAVAILABLE` with a safe generic reason. For independent reads of verified identity, see [Read benchmark identity](#read-benchmark-identity).
+The optional `benchmark` member of bundle `manifest.json` is a component reference with exactly `path` and `sha256`. Resolve it inside the configured bundle root and verify its SHA-256 before decoding. The required identity fields in the UTF-8 JSON file are `benchmark_schema_version` (`1`), `bundle_id`, `dataset_revision`, `feature_schema_version`, `feature_names`, `label_schema_version`, `classes`, `evaluation_split` (`"test"`), `split_id`, and `models`. Each model identity has exactly `model_version` and `source`, where source is `"trained"`. For readiness, `feature_names` must match the validated ordered feature names. `classes` must match the validated ordered label definitions, including class ID, display label, and source labels. `split_id` must match the validated bundle `split_ids.test`. `models` must supply revisions for `logistic_regression`, `decision_tree`, and `ann` that each match the immutable revision of that ready trained model in the installed bundle. A mock, missing model, malformed or missing reference/file, failed digest, unsupported schema, or any identity mismatch leaves `benchmark_evidence` unavailable without changing inference or other readiness states. The readiness read reports `EVIDENCE_UNAVAILABLE` with a safe generic reason. For independent reads of verified identity, see [Read benchmark identity](#read-benchmark-identity).
+
+The file may include `validation`, an object keyed by supported model IDs. Each readable entry requires `dataset_revision`, `sample_count`, and `measurement_conditions` as defined in `#/$defs/BenchmarkValidationMeasurement`. Use the same schema to export `model_version`, `split_id`, `protocol`, and the four metric fields. Supply all seven fields for complete results and use JSON `null` for undefined metrics. The artifact's optional `metric_reasons` maps metric names to code strings. The API converts recognized codes to `{code, message}` reasons. For comparable macro F1, export all installed class IDs in label index order, `averaging: "macro"`, and `undefined_class: "zero"` when an undefined class contributes zero or `"exclude"` when the eligible classes alone contribute to the mean. Export rates as fractions and latency in milliseconds. The optional `held_out` section is reserved for held-out measurements and its contents have no effect on this recommendation.
 
 ## Integration acceptance
 
