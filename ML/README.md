@@ -240,3 +240,15 @@ From `ML/`, use the [qualified M2 pilot](../docs/PHASE_M2_QUALIFICATION.md#verif
 The command verifies the handoff, split, whole-group pilot, ordered labels, and fitted preprocessor. It maps each row's `normal` label to 0 and every other verified class to 1, including rows with conflicting labels inside a group. The saved pilot preprocessor transforms both cohorts. The held-out test partition is checked as part of split verification and supplies no features or targets.
 
 The command prints the pilot candidate ID and validation split ID with both class counts and publishes aggregate `binary_inputs.json` to a fresh directory. A rejected run prints a stage and reason and preserves earlier reports. This step prepares inputs for later binary model fits. Work the counts by hand in the [M3 input notebook](notebooks/m3/01_binary_milestone_inputs.ipynb).
+
+## Fit and explain binary Logistic Regression
+
+From `ML/`, replay the qualified WAMM pilot and frozen validation run with the M3 Logistic Regression option.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml binary-milestone --logistic-regression --handoff-dir data/processed/m1-88-a --split-dir runs/m2-115-split-a --pilot-dir runs/m2-115-pilot-final --output-dir runs/m3-binary-lr-01
+```
+
+The command checks the single-logit objective on a deterministic float64 fixture before fitting. It publishes `binary_inputs.json` and `binary_logistic_regression.json` together in the fresh output directory after the gradient check, fit and validation succeed. The Logistic Regression report binds the gradient check, seed, settings, objective history and aggregate validation results to the verified inputs. Epoch 0 is the initialization objective. The confusion matrix uses actual rows and predicted columns in normal, malicious order. An undefined ratio is JSON `null` when its denominator is zero. Precision uses predicted malicious support, recall uses actual malicious support, and F1 uses twice TP plus FP plus FN.
+
+The [binary Logistic Regression notebook](notebooks/m3/02_binary_logistic_regression.ipynb) works through a prediction, objective and gradient step using inert data, with an optional view of the local WAMM report. The option publishes model-specific learning evidence for M3.2. The complete three-model evidence belongs to the final M3 qualification.

@@ -401,7 +401,7 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Goal:** Complete and record the mandatory Stage 1 binary classification milestone (`Normal` = `0` vs. `Malicious` = `1`) across the from-scratch formulations before final multiclass training.
 - **Requirements covered:** [RULE-7](PRD.md#rules), [TR-ML-02](TRD.md#model-implementation), [TR-ML-03](TRD.md#model-implementation), PDF Section 5 (p. 7).
 - **Implementation tasks:**
-  1. Implement binary Logistic Regression in `ML/prism_ml/trainers/binary_milestone.py` using:
+  1. Implement binary Logistic Regression in [train_binary_lr.py](../ML/prism_ml/trainers/train_binary_lr.py) using:
      - Linear logit $z = Xw + b$, sigmoid activation $\sigma(z) = \frac{1}{1 + e^{-z}}$, binary cross-entropy loss with L2 regularization:
        $$\mathcal{L}(w, b) = -\frac{1}{M}\sum_{i=1}^{M}\left[y_i \ln \hat{y}_i + (1 - y_i)\ln(1 - \hat{y}_i)\right] + \frac{\lambda}{2M}\|w\|_2^2$$
      - Analytical gradients $\frac{\partial \mathcal{L}}{\partial w} = \frac{1}{M}X^\top(\hat{y} - y) + \frac{\lambda}{M}w$ and $\frac{\partial \mathcal{L}}{\partial b} = \frac{1}{M}\sum_{i=1}^{M}(\hat{y}_i - y_i)$.
