@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 import sqlite3
 from typing import Literal
@@ -73,6 +73,22 @@ def project_saved_timestamp(analyzed_at: str) -> str:
     return analyzed_at[:-4] + "Z" if analyzed_at.endswith("000Z") else analyzed_at
 
 
+def next_saved_scope_bound(timestamp: str) -> str | None:
+    """Return the least millisecond query bound strictly after a normalized saved timestamp."""
+    second = timestamp[:19]
+    millisecond = int(timestamp[20:23])
+    if millisecond < 999:
+        return f"{second}.{millisecond + 1:03d}Z"
+    if second[11:] == "23:59:59" and second[:10] in _POSITIVE_LEAP_SECOND_DATES:
+        return f"{second[:17]}60.000Z"
+    if second.endswith(":60"):
+        second = f"{second[:17]}59"
+    try:
+        return (datetime.fromisoformat(second) + timedelta(seconds=1)).isoformat(timespec="milliseconds") + "Z"
+    except OverflowError:
+        return None  # There is no representable upper bound after the last millisecond of year 9999.
+
+
 @dataclass(frozen=True)
 class SavedScope:
     from_ts: str | None = None
@@ -112,7 +128,7 @@ class SavedScope:
             provider = "mock" if providers == {"mock"} else "trained"
         return replace(self, provider=provider, as_of_commit_seq=cutoff)
 
-    def request_predicates(self) -> tuple[list[str], list[int | str]]:
+    def request_predicates(self, *, include_time: bool = True) -> tuple[list[str], list[int | str]]:
         """Apply a resolved scope to a query with the linked row aliased as `request`."""
 
         assert self.as_of_commit_seq is not None and self.provider is not None
@@ -124,10 +140,10 @@ class SavedScope:
         if self.run_id is not None:
             predicates.append("request.run_id = ?")
             parameters.append(self.run_id)
-        if self.from_ts is not None:
+        if include_time and self.from_ts is not None:
             predicates.append("saved_utc(request.analyzed_at) >= saved_utc(?)")
             parameters.append(self.from_ts)
-        if self.to_ts is not None:
+        if include_time and self.to_ts is not None:
             predicates.append("saved_utc(request.analyzed_at) < saved_utc(?)")
             parameters.append(self.to_ts)
         return predicates, parameters

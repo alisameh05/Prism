@@ -123,7 +123,7 @@ class LoadedModelOutcome:
 
 @dataclass(frozen=True)
 class LoadedBundle:
-    """Validated shared artifacts and per-model outcomes for one bundle root."""
+    """Validated manifest, shared artifacts, and model outcomes for one bundle root."""
 
     manifest: BundleManifest | None
     preprocessor: Preprocessor | None
@@ -146,7 +146,8 @@ def _is_safe_relative_path(raw_path: str) -> bool:
     return True
 
 
-def _resolve_contained_file(bundle_root: Path, raw_path: str, *, missing_code: str) -> Path:
+def resolve_contained_file(bundle_root: Path, raw_path: str, *, missing_code: str) -> Path:
+    """Resolve a portable relative path to a regular file below a resolved root."""
     if not _is_safe_relative_path(raw_path):
         raise ArtifactValidationError(
             "COMPONENT_PATH_INVALID",
@@ -180,7 +181,7 @@ def _resolve_contained_file(bundle_root: Path, raw_path: str, *, missing_code: s
 
 def read_verified_component(bundle_root: Path, ref: ComponentRef, *, missing_code: str) -> bytes:
     """Read one bundle component after containment and digest verification."""
-    resolved = _resolve_contained_file(bundle_root, ref.path, missing_code=missing_code)
+    resolved = resolve_contained_file(bundle_root, ref.path, missing_code=missing_code)
     try:
         data = resolved.read_bytes()
     except OSError as exc:
@@ -416,10 +417,10 @@ def _all_unavailable_from_shared(code: str, message: str) -> dict[str, LoadedMod
     }
 
 
-def _failed_bundle(code: str, message: str) -> LoadedBundle:
+def _failed_bundle(code: str, message: str, *, manifest: BundleManifest | None = None) -> LoadedBundle:
     reason = (code, message)
     return LoadedBundle(
-        manifest=None,
+        manifest=manifest,
         preprocessor=None,
         label_map=None,
         models=_all_unavailable_from_shared(*reason),
@@ -460,8 +461,9 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
     except OSError:
         return _failed_bundle("BUNDLE_MISSING", "No model bundle is installed.")
 
+    manifest = None
     try:
-        manifest_path = _resolve_contained_file(bundle_root, "manifest.json", missing_code="BUNDLE_MISSING")
+        manifest_path = resolve_contained_file(bundle_root, "manifest.json", missing_code="BUNDLE_MISSING")
         try:
             manifest_bytes = manifest_path.read_bytes()
         except OSError as exc:
@@ -475,7 +477,7 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
             label_schema_version=manifest.label_schema_version,
         )
     except ArtifactValidationError as exc:
-        return _failed_bundle(exc.code, exc.safe_message)
+        return _failed_bundle(exc.code, exc.safe_message, manifest=manifest)
 
     feature_count = len(preprocessor.feature_names)
     class_count = len(label_map.classes)

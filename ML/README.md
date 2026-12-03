@@ -1,6 +1,6 @@
 # Prism ML workspace
 
-The CLI owns offline preparation, tests, local artifacts, and the M2 completion signal. [Optional JupyterLab notebooks](notebooks/README.md) teach the workflow using the same functions on inert fixtures and visualize aggregate reports from local runs.
+The CLI owns offline preparation, tests, local artifacts, and the M2 completion signal. Every ML phase (M1–M7) pairs tested Python modules with at least one runnable companion notebook. The [JupyterLab notebooks](notebooks/README.md) teach the workflow using the same functions on inert fixtures and visualize aggregate reports from local runs.
 
 ## Set up and run M1
 
@@ -172,7 +172,45 @@ Windows uses the OS peak working set in bytes. Linux converts maximum RSS from K
 
 The CLI saves `measurement.json` in the fresh output directory. It contains aggregate candidate provenance, the environment and measurement method, the baseline settings and seeds, and each job's measurements and outcome. A run returns zero when all three fits complete within the inclusive limits of 1,800 fit seconds and 4,294,967,296 peak bytes per job. It returns nonzero for missing measurements, failed or interrupted fits, or limits exceeded. Limits are checked against measured results after each job. The report is replaced atomically as work progresses. After a forced stop, an `in_progress` report retains the last saved results. Use a fresh directory for another attempt.
 
-The from-scratch model work supplies `fit_logistic_regression`, `fit_decision_tree`, and `fit_ann` in the local `prism_ml.baseline_trainers` module. Each adapter takes the read-only `FitInput` and the recorded `Baseline` settings and seed, runs one fit synchronously in its assigned process, and raises if the fit fails. The adapters use the recorded unweighted baseline and may use in-process threads. The memory method is scoped to that single process, so an adapter must keep its work there. An absent adapter yields `trainer_unavailable`. Automated CLI tests run all three jobs with controlled fits and resource readings. Their reports identify the `controlled_fixture` mode. Demo-laptop qualification requires real trainer measurements.
+The from-scratch model work supplies `fit_logistic_regression`, `fit_decision_tree`, and `fit_ann` in the local `prism_ml.baseline_trainers` module. Each adapter takes the read-only `FitInput` and the recorded `Baseline` settings and seed, runs one fit synchronously in its assigned process, and raises if the fit fails. The adapters use the recorded unweighted baseline and may use in-process threads. The memory method is scoped to that single process, so an adapter must keep its work there. An absent adapter yields `trainer_unavailable`. Tests exercise the default OS measurement path and identify runs with controlled readings as `controlled_fixture`.
+
+### M4.5 real-trainer fixture evidence
+
+From `ML/`, run the [integration tests](tests/test_baseline_measurement.py) to regenerate the inert fixture and invoke the existing `measure-baselines` CLI entry point.
+
+```powershell
+..\.venv\Scripts\python.exe -m tests.test_baseline_measurement --output-dir .\runs\m45-replay-01
+```
+
+Use a fresh output directory for each replay. The command retains the two aggregate OS measurement reports as `complete.json` and `ineligible.json`.
+
+The fixture uses split seed 114 and has 54 training rows in nine whole groups, six rows per class in the verified label order. All three workers use the same 36-feature training representation. The tests check distinct worker processes, one synchronous fit per adapter in sequence, read-only arrays, matching feature bytes, and frozen split and candidate artifacts. The CLI report and console checks look for unintended request text.
+
+Sample run on Windows 11 (AMD64), Python 3.13.7, and NumPy 2.4.4. These are OS peak working-set bytes, including native allocations and preprocessing. Times vary by run. Each fit used seed 116 and unweighted classes.
+
+| Baseline | Settings | Preprocess (s) | Fit (s) | Peak (bytes) | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| Logistic Regression | Gradient descent, 100 epochs, learning rate 0.1, L2 0.01 | 0.005688 | 0.023132 | 50,724,864 | passed |
+| Decision Tree | Entropy, depth 8, minimum split 10, minimum leaf 5 | 0.006071 | 0.070479 | 48,955,392 | passed |
+| ANN | 32 ReLU units, Adam, 30 epochs, batch 256, learning rate 0.001, L2 0 | 0.003833 | 0.021140 | 50,970,624 | passed |
+
+The success case exited 0 and reported `complete`. With the same candidate and a tree depth of −1, the real tree adapter raised during fitting. The CLI exited 1 and retained `failed` at stage `fit` with reason `fit_failed`, plus its timings and peak reading. The other two fits passed, and the overall run stayed `ineligible` with `within_budget: false`. Both runs left the input artifacts byte-identical and reverified the frozen split.
+
+| Fixture input | ID or SHA-256 |
+| --- | --- |
+| Frozen split run | `440d46145963793bc3ca66e21c5a27b04cd8bd60e2f973a5bc114711407d839b` |
+| Training split | `a53027082aff6ef8268195e942a918b37aa67cae48cdfa8b11222cb90390cc91` |
+| Validation split | `a43291309f660523efd6df59ddbd9271d02839df92c2ae5b58c0197aa52b0de2` |
+| Test split | `b9bd6290e3c9cb381099e0fb01bab7eade5c98c1b3d44347171a8b252e41df70` |
+| Candidate and fitted subset | `d9fe86697bc8799e45921506cd76a99e9596ad445191b1da0ff455bf18e19fdb` |
+| Pilot artifacts | `2ff0fc7280f5d07db075496e3f704a5824a80249c3f955db7ec9a27bd22a6884` |
+| `candidate_groups.csv` | `62c563f1663026b18e1ec60edf749a92b2c8b5a55b67c5a2e194c225d937c593` |
+| `preprocessor.json` | `f7061f6685a62884365aecc7f05921e887ac535e5f6dc02994c8ee4f35e6c6fe` |
+| `labels.json` | `df7a4a0eba01103cdf84b8393509556375ca8737d2e344d8295f9ad937c9ab70` |
+
+Use the verified runner for the pinned WAMM pilot, candidate resizing, and measured subset selection on the demo laptop. [Demo-laptop qualification (#118)](https://github.com/alisameh05/Prism/issues/118)
+
+Complete the M3 binary milestone before final multiclass training, and reserve the frozen test cohort for M6. [Implementation guide](../docs/IMPLEMENTATION_GUIDE.md#phase-m3-stage-1-binary-classification-learning-milestone)
 
 ## Qualify and reuse the training subset
 

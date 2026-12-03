@@ -1,0 +1,3349 @@
+{
+  "current": [
+    {
+      "path": "/api/v1/benchmark",
+      "status": 200,
+      "body": {
+        "benchmark_schema_version": 1,
+        "bundle_id": "b7-synthetic-v1",
+        "dataset_revision": "fixture-ds-1",
+        "feature_schema_version": 1,
+        "feature_names": [
+          "request_length",
+          "line_count",
+          "endpoint_length",
+          "query_length",
+          "body_length",
+          "header_count",
+          "param_count",
+          "method_get",
+          "method_post",
+          "method_put",
+          "method_delete",
+          "method_other",
+          "digit_ratio",
+          "uppercase_ratio",
+          "whitespace_ratio",
+          "non_ascii_count",
+          "url_encoding_count",
+          "url_encoding_ratio",
+          "char_entropy",
+          "count_single_quote",
+          "count_double_quote",
+          "count_lt",
+          "count_gt",
+          "count_semicolon",
+          "count_pipe",
+          "count_ampersand",
+          "count_dollar",
+          "count_dot_dot",
+          "count_slash",
+          "count_backslash",
+          "count_percent",
+          "count_lparen",
+          "count_rparen",
+          "count_lbrace",
+          "count_rbrace",
+          "count_equals"
+        ],
+        "label_schema_version": 1,
+        "classes": [
+          {"index": 0, "class_id": "normal", "display_label": "Normal", "source_labels": ["Normal"]},
+          {
+            "index": 1,
+            "class_id": "synthetic_attack",
+            "display_label": "Synthetic attack",
+            "source_labels": ["Synthetic attack"]
+          }
+        ],
+        "evaluation_split": "test",
+        "split_id": "split-test-1",
+        "models": {
+          "logistic_regression": {
+            "model_version": "b7-lr-v1",
+            "source": "trained",
+            "installed_revision": "b7-lr-v1",
+            "evidence_revision": "b7-lr-v1",
+            "evidence_is_current": true
+          },
+          "decision_tree": {
+            "model_version": "b7-tree-v1",
+            "source": "trained",
+            "installed_revision": "b7-tree-v1",
+            "evidence_revision": "b7-tree-v1",
+            "evidence_is_current": true
+          },
+          "ann": {
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "installed_revision": "b7-ann-v1",
+            "evidence_revision": "b7-ann-v1",
+            "evidence_is_current": true
+          }
+        },
+        "evidence_is_current": true,
+        "measurements": {
+          "validation": {
+            "logistic_regression": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-lr-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 1.0,
+              "false_positive_rate": 0.0,
+              "attack_recall": 1.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "decision_tree": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-tree-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.7333333333333334,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.5,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "ann": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-ann-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.3333333333333333,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            }
+          },
+          "held_out": {
+            "logistic_regression": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-lr-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.75,
+                  "precision": 0.8333333333333333,
+                  "recall": 0.75,
+                  "f1": 0.7333333333333334,
+                  "macro_f1": 0.7333333333333334,
+                  "weighted_f1": 0.7333333333333334,
+                  "attack_false_positive_rate": 0.5,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 0.5, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 0.6666666666666666, "recall": 1.0, "f1": 0.8},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[1, 1], [0, 2]],
+                  "row_shares": [[0.5, 0.5], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "decision_tree": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-tree-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 1.0,
+                  "precision": 1.0,
+                  "recall": 1.0,
+                  "f1": 1.0,
+                  "macro_f1": 1.0,
+                  "weighted_f1": 1.0,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[2, 0], [0, 2]],
+                  "row_shares": [[1.0, 0.0], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "ann": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-ann-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.5,
+                  "precision": 0.25,
+                  "recall": 0.5,
+                  "f1": 0.3333333333333333,
+                  "macro_f1": 0.3333333333333333,
+                  "weighted_f1": 0.3333333333333333,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 1.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 0.5, "recall": 1.0, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": null, "recall": 0.0, "f1": 0.0},
+                    "metric_reasons": {
+                      "precision": {
+                        "code": "UNDEFINED_METRIC",
+                        "message": "The measurement protocol leaves this metric undefined."
+                      }
+                    }
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[2, 0], [2, 0]],
+                  "row_shares": [[1.0, 0.0], [1.0, 0.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            }
+          }
+        },
+        "recommendation": {"recommended_model_ids": ["logistic_regression"], "reason": null},
+        "current_recommendation_available": true,
+        "held_out_comparison": {"status": "current", "reason": null},
+        "computational": {
+          "logistic_regression": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-lr-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1100}}
+              }
+            }
+          },
+          "decision_tree": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-tree-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1436}}
+              }
+            }
+          },
+          "ann": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-ann-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 2314}}
+              }
+            }
+          }
+        },
+        "experiments": {
+          "status": "current",
+          "reason": null,
+          "records": {
+            "ann_curve": {
+              "status": "current",
+              "reason": null,
+              "record": {
+                "model_id": "ann",
+                "model_version": "b7-ann-v1",
+                "dataset_revision": "fixture-ds-1",
+                "configuration": {"hidden_width": 4, "optimizer": "fixture"},
+                "seed": 0,
+                "changed_variable": "epoch",
+                "cohort": {"split": "validation", "split_id": "split-val-1", "sample_count": 4},
+                "protocol": "synthetic-learning-curve-v1",
+                "measurement_conditions": {"hardware": "Synthetic fixture", "software_versions": {"fixture": "1"}},
+                "evidence_file_ids": ["timings", "notes"],
+                "results": {
+                  "validation_loss": {
+                    "status": "current",
+                    "reason": null,
+                    "record": {"value": [{"epoch": 1, "loss": 0.8}, {"epoch": 2, "loss": 0.7}]}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dataset_preparation": {
+          "status": "current",
+          "reason": null,
+          "record": {
+            "dataset_revision": "fixture-ds-1",
+            "label_schema_version": 1,
+            "class_ids": ["normal", "synthetic_attack"],
+            "splits": {
+              "train": {
+                "split_id": "split-train-1",
+                "size": 2,
+                "label_support": {"normal": 1, "synthetic_attack": 1}
+              },
+              "validation": {
+                "split_id": "split-val-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              },
+              "test": {
+                "split_id": "split-test-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              }
+            },
+            "preprocessing": {
+              "feature_schema_version": 1,
+              "feature_names": [
+                "request_length",
+                "line_count",
+                "endpoint_length",
+                "query_length",
+                "body_length",
+                "header_count",
+                "param_count",
+                "method_get",
+                "method_post",
+                "method_put",
+                "method_delete",
+                "method_other",
+                "digit_ratio",
+                "uppercase_ratio",
+                "whitespace_ratio",
+                "non_ascii_count",
+                "url_encoding_count",
+                "url_encoding_ratio",
+                "char_entropy",
+                "count_single_quote",
+                "count_double_quote",
+                "count_lt",
+                "count_gt",
+                "count_semicolon",
+                "count_pipe",
+                "count_ampersand",
+                "count_dollar",
+                "count_dot_dot",
+                "count_slash",
+                "count_backslash",
+                "count_percent",
+                "count_lparen",
+                "count_rparen",
+                "count_lbrace",
+                "count_rbrace",
+                "count_equals"
+              ],
+              "fit_split_id": "split-train-1",
+              "preprocessor_sha256": "b860c0b147c4754f9d0475ecc4d2895fd3cde2109032da7149e15afaf4e86fd9"
+            },
+            "label_verification": {"source": "fabricated reference labels"},
+            "cleaning": {"removed": 0},
+            "duplicate_grouping": {"cross_split_groups": 0},
+            "training_subset": {"split_id": "split-train-1", "selected_count": 2, "rationale": "fixture minimum"}
+          }
+        },
+        "files": [
+          {
+            "file_id": "timings",
+            "title": "Synthetic timings",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/timings"
+          },
+          {
+            "file_id": "notes",
+            "title": "Synthetic notes",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/notes"
+          }
+        ]
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/overview",
+      "status": 200,
+      "query": {"selected_model_id": "decision_tree"},
+      "body": {
+        "scope": {"from_ts": null, "to_ts": null, "provider": "trained", "run_id": null},
+        "as_of_commit_seq": 0,
+        "read_at": "2026-12-03T10:00:00.000Z",
+        "activity": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "has_saved_traffic": false,
+            "history_filter": {"provider": "trained", "as_of_commit_seq": 0},
+            "total_predictions": 0,
+            "normal_predictions": 0,
+            "malicious_predictions": 0,
+            "malicious_share": null,
+            "mean_inference_time_ms": null,
+            "mean_inference_sample_count": 0,
+            "categories": [],
+            "timeline": {"from_ts": null, "to_ts": null, "interval_minutes": null, "zone": "UTC", "bins": []}
+          }
+        },
+        "recent_alerts": {
+          "status": "available",
+          "reason": null,
+          "data": {"alert_filter": {"provider": "trained", "as_of_commit_seq": 0}, "rows": []}
+        },
+        "readiness": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "service": {"status": "ready", "reason": null},
+            "storage": {"status": "ready", "reason": null},
+            "sample_pack": {
+              "status": "unavailable",
+              "reason": {
+                "code": "SAMPLE_PACK_UNAVAILABLE",
+                "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+              }
+            },
+            "models": [
+              {
+                "model_id": "logistic_regression",
+                "status": "ready",
+                "model_version": "b7-lr-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "decision_tree",
+                "status": "ready",
+                "model_version": "b7-tree-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "ann",
+                "status": "ready",
+                "model_version": "b7-ann-v1",
+                "source": "trained",
+                "reason": null
+              }
+            ],
+            "benchmark_evidence": {"status": "ready", "reason": null},
+            "active_simulation": null
+          }
+        },
+        "benchmark": {
+          "status": "available",
+          "reason": null,
+          "selected_model_id": "decision_tree",
+          "model": {
+            "model_id": "decision_tree",
+            "status": "ready",
+            "model_version": "b7-tree-v1",
+            "source": "trained",
+            "reason": null
+          },
+          "evidence_readiness": {"status": "ready", "reason": null},
+          "data": {
+            "dataset_revision": "fixture-ds-1",
+            "split_id": "split-test-1",
+            "sample_count": 4,
+            "model_version": "b7-tree-v1",
+            "protocol": {
+              "id": "synthetic-holdout-v1",
+              "class_ids": ["normal", "synthetic_attack"],
+              "averaging": {
+                "precision": "macro",
+                "recall": "macro",
+                "f1": "macro",
+                "macro_f1": "macro",
+                "weighted_f1": "weighted"
+              },
+              "undefined_class": "zero"
+            },
+            "metrics": {
+              "accuracy": 1.0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "macro_f1": 1.0,
+              "weighted_f1": 1.0,
+              "attack_false_positive_rate": 0.0,
+              "attack_false_negative_rate": 0.0
+            },
+            "metric_reasons": {}
+          }
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/evidence/files/timings",
+      "status": 200,
+      "body_base64": "bW9kZWwsbGF0ZW5jeV9tcw0KYW5uLDAuNQ0K",
+      "headers": {
+        "content-type": "text/csv",
+        "cache-control": "no-store",
+        "content-disposition": "attachment; filename=\"fixture_timings.csv\"",
+        "content-length": "27",
+        "x-content-type-options": "nosniff"
+      }
+    },
+    {
+      "path": "/api/v1/evidence/files/notes",
+      "status": 200,
+      "body_base64": "U3ludGhldGljIEI3IGZpeHR1cmUK",
+      "headers": {
+        "content-type": "application/octet-stream",
+        "cache-control": "no-store",
+        "content-disposition": "attachment; filename=\"notes.dat\"",
+        "content-length": "21",
+        "x-content-type-options": "nosniff"
+      }
+    }
+  ],
+  "tied": [
+    {
+      "path": "/api/v1/benchmark",
+      "status": 200,
+      "body": {
+        "benchmark_schema_version": 1,
+        "bundle_id": "b7-synthetic-tied-v1",
+        "dataset_revision": "fixture-ds-1",
+        "feature_schema_version": 1,
+        "feature_names": [
+          "request_length",
+          "line_count",
+          "endpoint_length",
+          "query_length",
+          "body_length",
+          "header_count",
+          "param_count",
+          "method_get",
+          "method_post",
+          "method_put",
+          "method_delete",
+          "method_other",
+          "digit_ratio",
+          "uppercase_ratio",
+          "whitespace_ratio",
+          "non_ascii_count",
+          "url_encoding_count",
+          "url_encoding_ratio",
+          "char_entropy",
+          "count_single_quote",
+          "count_double_quote",
+          "count_lt",
+          "count_gt",
+          "count_semicolon",
+          "count_pipe",
+          "count_ampersand",
+          "count_dollar",
+          "count_dot_dot",
+          "count_slash",
+          "count_backslash",
+          "count_percent",
+          "count_lparen",
+          "count_rparen",
+          "count_lbrace",
+          "count_rbrace",
+          "count_equals"
+        ],
+        "label_schema_version": 1,
+        "classes": [
+          {"index": 0, "class_id": "normal", "display_label": "Normal", "source_labels": ["Normal"]},
+          {
+            "index": 1,
+            "class_id": "synthetic_attack",
+            "display_label": "Synthetic attack",
+            "source_labels": ["Synthetic attack"]
+          }
+        ],
+        "evaluation_split": "test",
+        "split_id": "split-test-1",
+        "models": {
+          "logistic_regression": {
+            "model_version": "b7-lr-v1",
+            "source": "trained",
+            "installed_revision": "b7-lr-v1",
+            "evidence_revision": "b7-lr-v1",
+            "evidence_is_current": true
+          },
+          "decision_tree": {
+            "model_version": "b7-tree-tied-v1",
+            "source": "trained",
+            "installed_revision": "b7-tree-tied-v1",
+            "evidence_revision": "b7-tree-tied-v1",
+            "evidence_is_current": true
+          },
+          "ann": {
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "installed_revision": "b7-ann-v1",
+            "evidence_revision": "b7-ann-v1",
+            "evidence_is_current": true
+          }
+        },
+        "evidence_is_current": true,
+        "measurements": {
+          "validation": {
+            "logistic_regression": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-lr-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 1.0,
+              "false_positive_rate": 0.0,
+              "attack_recall": 1.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "decision_tree": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-tree-tied-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 1.0,
+              "false_positive_rate": 0.0,
+              "attack_recall": 1.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "ann": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-ann-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.3333333333333333,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            }
+          },
+          "held_out": {
+            "logistic_regression": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-lr-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.75,
+                  "precision": 0.8333333333333333,
+                  "recall": 0.75,
+                  "f1": 0.7333333333333334,
+                  "macro_f1": 0.7333333333333334,
+                  "weighted_f1": 0.7333333333333334,
+                  "attack_false_positive_rate": 0.5,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 0.5, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 0.6666666666666666, "recall": 1.0, "f1": 0.8},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[1, 1], [0, 2]],
+                  "row_shares": [[0.5, 0.5], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "decision_tree": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-tree-tied-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.75,
+                  "precision": 0.8333333333333333,
+                  "recall": 0.75,
+                  "f1": 0.7333333333333334,
+                  "macro_f1": 0.7333333333333334,
+                  "weighted_f1": 0.7333333333333334,
+                  "attack_false_positive_rate": 0.5,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 0.5, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 0.6666666666666666, "recall": 1.0, "f1": 0.8},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[1, 1], [0, 2]],
+                  "row_shares": [[0.5, 0.5], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "ann": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-ann-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.5,
+                  "precision": 0.25,
+                  "recall": 0.5,
+                  "f1": 0.3333333333333333,
+                  "macro_f1": 0.3333333333333333,
+                  "weighted_f1": 0.3333333333333333,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 1.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 0.5, "recall": 1.0, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": null, "recall": 0.0, "f1": 0.0},
+                    "metric_reasons": {
+                      "precision": {
+                        "code": "UNDEFINED_METRIC",
+                        "message": "The measurement protocol leaves this metric undefined."
+                      }
+                    }
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[2, 0], [2, 0]],
+                  "row_shares": [[1.0, 0.0], [1.0, 0.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            }
+          }
+        },
+        "recommendation": {"recommended_model_ids": ["logistic_regression", "decision_tree"], "reason": null},
+        "current_recommendation_available": true,
+        "held_out_comparison": {"status": "current", "reason": null},
+        "computational": {
+          "logistic_regression": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-lr-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1100}}
+              }
+            }
+          },
+          "decision_tree": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-tree-tied-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1436}}
+              }
+            }
+          },
+          "ann": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-ann-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 2314}}
+              }
+            }
+          }
+        },
+        "experiments": {
+          "status": "current",
+          "reason": null,
+          "records": {
+            "ann_curve": {
+              "status": "current",
+              "reason": null,
+              "record": {
+                "model_id": "ann",
+                "model_version": "b7-ann-v1",
+                "dataset_revision": "fixture-ds-1",
+                "configuration": {"hidden_width": 4, "optimizer": "fixture"},
+                "seed": 0,
+                "changed_variable": "epoch",
+                "cohort": {"split": "validation", "split_id": "split-val-1", "sample_count": 4},
+                "protocol": "synthetic-learning-curve-v1",
+                "measurement_conditions": {"hardware": "Synthetic fixture", "software_versions": {"fixture": "1"}},
+                "evidence_file_ids": ["timings", "notes"],
+                "results": {
+                  "validation_loss": {
+                    "status": "current",
+                    "reason": null,
+                    "record": {"value": [{"epoch": 1, "loss": 0.8}, {"epoch": 2, "loss": 0.7}]}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dataset_preparation": {
+          "status": "current",
+          "reason": null,
+          "record": {
+            "dataset_revision": "fixture-ds-1",
+            "label_schema_version": 1,
+            "class_ids": ["normal", "synthetic_attack"],
+            "splits": {
+              "train": {
+                "split_id": "split-train-1",
+                "size": 2,
+                "label_support": {"normal": 1, "synthetic_attack": 1}
+              },
+              "validation": {
+                "split_id": "split-val-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              },
+              "test": {
+                "split_id": "split-test-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              }
+            },
+            "preprocessing": {
+              "feature_schema_version": 1,
+              "feature_names": [
+                "request_length",
+                "line_count",
+                "endpoint_length",
+                "query_length",
+                "body_length",
+                "header_count",
+                "param_count",
+                "method_get",
+                "method_post",
+                "method_put",
+                "method_delete",
+                "method_other",
+                "digit_ratio",
+                "uppercase_ratio",
+                "whitespace_ratio",
+                "non_ascii_count",
+                "url_encoding_count",
+                "url_encoding_ratio",
+                "char_entropy",
+                "count_single_quote",
+                "count_double_quote",
+                "count_lt",
+                "count_gt",
+                "count_semicolon",
+                "count_pipe",
+                "count_ampersand",
+                "count_dollar",
+                "count_dot_dot",
+                "count_slash",
+                "count_backslash",
+                "count_percent",
+                "count_lparen",
+                "count_rparen",
+                "count_lbrace",
+                "count_rbrace",
+                "count_equals"
+              ],
+              "fit_split_id": "split-train-1",
+              "preprocessor_sha256": "b860c0b147c4754f9d0475ecc4d2895fd3cde2109032da7149e15afaf4e86fd9"
+            },
+            "label_verification": {"source": "fabricated reference labels"},
+            "cleaning": {"removed": 0},
+            "duplicate_grouping": {"cross_split_groups": 0},
+            "training_subset": {"split_id": "split-train-1", "selected_count": 2, "rationale": "fixture minimum"}
+          }
+        },
+        "files": [
+          {
+            "file_id": "timings",
+            "title": "Synthetic timings",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/timings"
+          },
+          {
+            "file_id": "notes",
+            "title": "Synthetic notes",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/notes"
+          }
+        ]
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    }
+  ],
+  "historical": [
+    {
+      "path": "/api/v1/benchmark",
+      "status": 200,
+      "body": {
+        "benchmark_schema_version": 1,
+        "bundle_id": "b7-synthetic-v1",
+        "dataset_revision": "fixture-ds-1",
+        "feature_schema_version": 1,
+        "feature_names": [
+          "request_length",
+          "line_count",
+          "endpoint_length",
+          "query_length",
+          "body_length",
+          "header_count",
+          "param_count",
+          "method_get",
+          "method_post",
+          "method_put",
+          "method_delete",
+          "method_other",
+          "digit_ratio",
+          "uppercase_ratio",
+          "whitespace_ratio",
+          "non_ascii_count",
+          "url_encoding_count",
+          "url_encoding_ratio",
+          "char_entropy",
+          "count_single_quote",
+          "count_double_quote",
+          "count_lt",
+          "count_gt",
+          "count_semicolon",
+          "count_pipe",
+          "count_ampersand",
+          "count_dollar",
+          "count_dot_dot",
+          "count_slash",
+          "count_backslash",
+          "count_percent",
+          "count_lparen",
+          "count_rparen",
+          "count_lbrace",
+          "count_rbrace",
+          "count_equals"
+        ],
+        "label_schema_version": 1,
+        "classes": [
+          {"index": 0, "class_id": "normal", "display_label": "Normal", "source_labels": ["Normal"]},
+          {
+            "index": 1,
+            "class_id": "synthetic_attack",
+            "display_label": "Synthetic attack",
+            "source_labels": ["Synthetic attack"]
+          }
+        ],
+        "evaluation_split": "test",
+        "split_id": "split-test-1",
+        "models": {
+          "logistic_regression": {
+            "model_version": "b7-lr-v1",
+            "source": "trained",
+            "installed_revision": "b7-lr-v1",
+            "evidence_revision": "b7-lr-v1",
+            "evidence_is_current": true
+          },
+          "decision_tree": {
+            "model_version": "b7-tree-v0",
+            "source": "trained",
+            "installed_revision": "b7-tree-v1",
+            "evidence_revision": "b7-tree-v0",
+            "evidence_is_current": false
+          },
+          "ann": {
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "installed_revision": "b7-ann-v1",
+            "evidence_revision": "b7-ann-v1",
+            "evidence_is_current": true
+          }
+        },
+        "evidence_is_current": false,
+        "measurements": {
+          "validation": {
+            "logistic_regression": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-lr-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 1.0,
+              "false_positive_rate": 0.0,
+              "attack_recall": 1.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "decision_tree": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-tree-v0",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.7333333333333334,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.5,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "ann": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-ann-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.3333333333333333,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            }
+          },
+          "held_out": {
+            "logistic_regression": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-lr-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.75,
+                  "precision": 0.8333333333333333,
+                  "recall": 0.75,
+                  "f1": 0.7333333333333334,
+                  "macro_f1": 0.7333333333333334,
+                  "weighted_f1": 0.7333333333333334,
+                  "attack_false_positive_rate": 0.5,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 0.5, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 0.6666666666666666, "recall": 1.0, "f1": 0.8},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[1, 1], [0, 2]],
+                  "row_shares": [[0.5, 0.5], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "decision_tree": {
+              "status": "historical",
+              "reason": {
+                "code": "HELD_OUT_IDENTITY_MISMATCH",
+                "message": "Held-out results do not match the installed trained benchmark identity."
+              },
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-tree-v0",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 1.0,
+                  "precision": 1.0,
+                  "recall": 1.0,
+                  "f1": 1.0,
+                  "macro_f1": 1.0,
+                  "weighted_f1": 1.0,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[2, 0], [0, 2]],
+                  "row_shares": [[1.0, 0.0], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "ann": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-ann-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.5,
+                  "precision": 0.25,
+                  "recall": 0.5,
+                  "f1": 0.3333333333333333,
+                  "macro_f1": 0.3333333333333333,
+                  "weighted_f1": 0.3333333333333333,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 1.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 0.5, "recall": 1.0, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": null, "recall": 0.0, "f1": 0.0},
+                    "metric_reasons": {
+                      "precision": {
+                        "code": "UNDEFINED_METRIC",
+                        "message": "The measurement protocol leaves this metric undefined."
+                      }
+                    }
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[2, 0], [2, 0]],
+                  "row_shares": [[1.0, 0.0], [1.0, 0.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            }
+          }
+        },
+        "recommendation": {
+          "recommended_model_ids": [],
+          "reason": {
+            "code": "BENCHMARK_IDENTITY_MISMATCH",
+            "message": "Benchmark evidence does not match all three installed trained model revisions."
+          }
+        },
+        "current_recommendation_available": false,
+        "held_out_comparison": {
+          "status": "historical",
+          "reason": {
+            "code": "HELD_OUT_IDENTITY_MISMATCH",
+            "message": "Held-out results do not match the installed trained benchmark identity."
+          }
+        },
+        "computational": {
+          "logistic_regression": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-lr-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1100}}
+              }
+            }
+          },
+          "decision_tree": {
+            "status": "historical",
+            "reason": {
+              "code": "EVIDENCE_PROVENANCE_MISMATCH",
+              "message": "The recorded provenance does not match the installed bundle."
+            },
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-tree-v0",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "historical",
+                  "reason": {
+                    "code": "EVIDENCE_PROVENANCE_MISMATCH",
+                    "message": "The recorded provenance does not match the installed bundle."
+                  },
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "historical",
+                  "reason": {
+                    "code": "EVIDENCE_PROVENANCE_MISMATCH",
+                    "message": "The recorded provenance does not match the installed bundle."
+                  },
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "historical",
+                  "reason": {
+                    "code": "EVIDENCE_PROVENANCE_MISMATCH",
+                    "message": "The recorded provenance does not match the installed bundle."
+                  },
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "historical",
+                  "reason": {
+                    "code": "EVIDENCE_PROVENANCE_MISMATCH",
+                    "message": "The recorded provenance does not match the installed bundle."
+                  },
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {
+                  "status": "historical",
+                  "reason": {
+                    "code": "EVIDENCE_PROVENANCE_MISMATCH",
+                    "message": "The recorded provenance does not match the installed bundle."
+                  },
+                  "record": {"unit": "bytes", "value": 1436}
+                }
+              }
+            }
+          },
+          "ann": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-ann-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 2314}}
+              }
+            }
+          }
+        },
+        "experiments": {
+          "status": "current",
+          "reason": null,
+          "records": {
+            "ann_curve": {
+              "status": "current",
+              "reason": null,
+              "record": {
+                "model_id": "ann",
+                "model_version": "b7-ann-v1",
+                "dataset_revision": "fixture-ds-1",
+                "configuration": {"hidden_width": 4, "optimizer": "fixture"},
+                "seed": 0,
+                "changed_variable": "epoch",
+                "cohort": {"split": "validation", "split_id": "split-val-1", "sample_count": 4},
+                "protocol": "synthetic-learning-curve-v1",
+                "measurement_conditions": {"hardware": "Synthetic fixture", "software_versions": {"fixture": "1"}},
+                "evidence_file_ids": ["timings", "notes"],
+                "results": {
+                  "validation_loss": {
+                    "status": "current",
+                    "reason": null,
+                    "record": {"value": [{"epoch": 1, "loss": 0.8}, {"epoch": 2, "loss": 0.7}]}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dataset_preparation": {
+          "status": "current",
+          "reason": null,
+          "record": {
+            "dataset_revision": "fixture-ds-1",
+            "label_schema_version": 1,
+            "class_ids": ["normal", "synthetic_attack"],
+            "splits": {
+              "train": {
+                "split_id": "split-train-1",
+                "size": 2,
+                "label_support": {"normal": 1, "synthetic_attack": 1}
+              },
+              "validation": {
+                "split_id": "split-val-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              },
+              "test": {
+                "split_id": "split-test-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              }
+            },
+            "preprocessing": {
+              "feature_schema_version": 1,
+              "feature_names": [
+                "request_length",
+                "line_count",
+                "endpoint_length",
+                "query_length",
+                "body_length",
+                "header_count",
+                "param_count",
+                "method_get",
+                "method_post",
+                "method_put",
+                "method_delete",
+                "method_other",
+                "digit_ratio",
+                "uppercase_ratio",
+                "whitespace_ratio",
+                "non_ascii_count",
+                "url_encoding_count",
+                "url_encoding_ratio",
+                "char_entropy",
+                "count_single_quote",
+                "count_double_quote",
+                "count_lt",
+                "count_gt",
+                "count_semicolon",
+                "count_pipe",
+                "count_ampersand",
+                "count_dollar",
+                "count_dot_dot",
+                "count_slash",
+                "count_backslash",
+                "count_percent",
+                "count_lparen",
+                "count_rparen",
+                "count_lbrace",
+                "count_rbrace",
+                "count_equals"
+              ],
+              "fit_split_id": "split-train-1",
+              "preprocessor_sha256": "b860c0b147c4754f9d0475ecc4d2895fd3cde2109032da7149e15afaf4e86fd9"
+            },
+            "label_verification": {"source": "fabricated reference labels"},
+            "cleaning": {"removed": 0},
+            "duplicate_grouping": {"cross_split_groups": 0},
+            "training_subset": {"split_id": "split-train-1", "selected_count": 2, "rationale": "fixture minimum"}
+          }
+        },
+        "files": [
+          {
+            "file_id": "timings",
+            "title": "Synthetic timings",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/timings"
+          },
+          {
+            "file_id": "notes",
+            "title": "Synthetic notes",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/notes"
+          }
+        ]
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/overview",
+      "status": 200,
+      "query": {"selected_model_id": "ann"},
+      "body": {
+        "scope": {"from_ts": null, "to_ts": null, "provider": "trained", "run_id": null},
+        "as_of_commit_seq": 0,
+        "read_at": "2026-12-03T10:00:00.000Z",
+        "activity": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "has_saved_traffic": false,
+            "history_filter": {"provider": "trained", "as_of_commit_seq": 0},
+            "total_predictions": 0,
+            "normal_predictions": 0,
+            "malicious_predictions": 0,
+            "malicious_share": null,
+            "mean_inference_time_ms": null,
+            "mean_inference_sample_count": 0,
+            "categories": [],
+            "timeline": {"from_ts": null, "to_ts": null, "interval_minutes": null, "zone": "UTC", "bins": []}
+          }
+        },
+        "recent_alerts": {
+          "status": "available",
+          "reason": null,
+          "data": {"alert_filter": {"provider": "trained", "as_of_commit_seq": 0}, "rows": []}
+        },
+        "readiness": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "service": {"status": "ready", "reason": null},
+            "storage": {"status": "ready", "reason": null},
+            "sample_pack": {
+              "status": "unavailable",
+              "reason": {
+                "code": "SAMPLE_PACK_UNAVAILABLE",
+                "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+              }
+            },
+            "models": [
+              {
+                "model_id": "logistic_regression",
+                "status": "ready",
+                "model_version": "b7-lr-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "decision_tree",
+                "status": "ready",
+                "model_version": "b7-tree-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "ann",
+                "status": "ready",
+                "model_version": "b7-ann-v1",
+                "source": "trained",
+                "reason": null
+              }
+            ],
+            "benchmark_evidence": {
+              "status": "unavailable",
+              "reason": {
+                "code": "EVIDENCE_UNAVAILABLE",
+                "message": "Benchmark evidence is not verified for the installed trained bundle."
+              }
+            },
+            "active_simulation": null
+          }
+        },
+        "benchmark": {
+          "status": "available",
+          "reason": null,
+          "selected_model_id": "ann",
+          "model": {
+            "model_id": "ann",
+            "status": "ready",
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "reason": null
+          },
+          "evidence_readiness": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_UNAVAILABLE",
+              "message": "Benchmark evidence is not verified for the installed trained bundle."
+            }
+          },
+          "data": {
+            "dataset_revision": "fixture-ds-1",
+            "split_id": "split-test-1",
+            "sample_count": 4,
+            "model_version": "b7-ann-v1",
+            "protocol": {
+              "id": "synthetic-holdout-v1",
+              "class_ids": ["normal", "synthetic_attack"],
+              "averaging": {
+                "precision": "macro",
+                "recall": "macro",
+                "f1": "macro",
+                "macro_f1": "macro",
+                "weighted_f1": "weighted"
+              },
+              "undefined_class": "zero"
+            },
+            "metrics": {
+              "accuracy": 0.5,
+              "precision": 0.25,
+              "recall": 0.5,
+              "f1": 0.3333333333333333,
+              "macro_f1": 0.3333333333333333,
+              "weighted_f1": 0.3333333333333333,
+              "attack_false_positive_rate": 0.0,
+              "attack_false_negative_rate": 1.0
+            },
+            "metric_reasons": {}
+          }
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/overview",
+      "status": 200,
+      "query": {"selected_model_id": "decision_tree"},
+      "body": {
+        "scope": {"from_ts": null, "to_ts": null, "provider": "trained", "run_id": null},
+        "as_of_commit_seq": 0,
+        "read_at": "2026-12-03T10:00:00.000Z",
+        "activity": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "has_saved_traffic": false,
+            "history_filter": {"provider": "trained", "as_of_commit_seq": 0},
+            "total_predictions": 0,
+            "normal_predictions": 0,
+            "malicious_predictions": 0,
+            "malicious_share": null,
+            "mean_inference_time_ms": null,
+            "mean_inference_sample_count": 0,
+            "categories": [],
+            "timeline": {"from_ts": null, "to_ts": null, "interval_minutes": null, "zone": "UTC", "bins": []}
+          }
+        },
+        "recent_alerts": {
+          "status": "available",
+          "reason": null,
+          "data": {"alert_filter": {"provider": "trained", "as_of_commit_seq": 0}, "rows": []}
+        },
+        "readiness": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "service": {"status": "ready", "reason": null},
+            "storage": {"status": "ready", "reason": null},
+            "sample_pack": {
+              "status": "unavailable",
+              "reason": {
+                "code": "SAMPLE_PACK_UNAVAILABLE",
+                "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+              }
+            },
+            "models": [
+              {
+                "model_id": "logistic_regression",
+                "status": "ready",
+                "model_version": "b7-lr-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "decision_tree",
+                "status": "ready",
+                "model_version": "b7-tree-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "ann",
+                "status": "ready",
+                "model_version": "b7-ann-v1",
+                "source": "trained",
+                "reason": null
+              }
+            ],
+            "benchmark_evidence": {
+              "status": "unavailable",
+              "reason": {
+                "code": "EVIDENCE_UNAVAILABLE",
+                "message": "Benchmark evidence is not verified for the installed trained bundle."
+              }
+            },
+            "active_simulation": null
+          }
+        },
+        "benchmark": {
+          "status": "unavailable",
+          "reason": {
+            "code": "EVIDENCE_UNAVAILABLE",
+            "message": "Benchmark evidence is not verified for the installed trained bundle."
+          },
+          "selected_model_id": "decision_tree",
+          "model": {
+            "model_id": "decision_tree",
+            "status": "ready",
+            "model_version": "b7-tree-v1",
+            "source": "trained",
+            "reason": null
+          },
+          "evidence_readiness": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_UNAVAILABLE",
+              "message": "Benchmark evidence is not verified for the installed trained bundle."
+            }
+          },
+          "data": null
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    }
+  ],
+  "partial": [
+    {
+      "path": "/api/v1/benchmark",
+      "status": 200,
+      "body": {
+        "benchmark_schema_version": 1,
+        "bundle_id": "b7-synthetic-v1",
+        "dataset_revision": "fixture-ds-1",
+        "feature_schema_version": 1,
+        "feature_names": [
+          "request_length",
+          "line_count",
+          "endpoint_length",
+          "query_length",
+          "body_length",
+          "header_count",
+          "param_count",
+          "method_get",
+          "method_post",
+          "method_put",
+          "method_delete",
+          "method_other",
+          "digit_ratio",
+          "uppercase_ratio",
+          "whitespace_ratio",
+          "non_ascii_count",
+          "url_encoding_count",
+          "url_encoding_ratio",
+          "char_entropy",
+          "count_single_quote",
+          "count_double_quote",
+          "count_lt",
+          "count_gt",
+          "count_semicolon",
+          "count_pipe",
+          "count_ampersand",
+          "count_dollar",
+          "count_dot_dot",
+          "count_slash",
+          "count_backslash",
+          "count_percent",
+          "count_lparen",
+          "count_rparen",
+          "count_lbrace",
+          "count_rbrace",
+          "count_equals"
+        ],
+        "label_schema_version": 1,
+        "classes": [
+          {"index": 0, "class_id": "normal", "display_label": "Normal", "source_labels": ["Normal"]},
+          {
+            "index": 1,
+            "class_id": "synthetic_attack",
+            "display_label": "Synthetic attack",
+            "source_labels": ["Synthetic attack"]
+          }
+        ],
+        "evaluation_split": "test",
+        "split_id": "split-test-1",
+        "models": {
+          "logistic_regression": {
+            "model_version": "b7-lr-v1",
+            "source": "trained",
+            "installed_revision": "b7-lr-v1",
+            "evidence_revision": "b7-lr-v1",
+            "evidence_is_current": true
+          },
+          "decision_tree": {
+            "model_version": "b7-tree-v1",
+            "source": "trained",
+            "installed_revision": "b7-tree-v1",
+            "evidence_revision": "b7-tree-v1",
+            "evidence_is_current": true
+          },
+          "ann": {
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "installed_revision": "b7-ann-v1",
+            "evidence_revision": "b7-ann-v1",
+            "evidence_is_current": true
+          }
+        },
+        "evidence_is_current": true,
+        "measurements": {
+          "validation": {
+            "logistic_regression": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-lr-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 1.0,
+              "false_positive_rate": 0.0,
+              "attack_recall": 1.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "decision_tree": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-tree-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.7333333333333334,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.5,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            },
+            "ann": {
+              "dataset_revision": "fixture-ds-1",
+              "split_id": "split-val-1",
+              "sample_count": 4,
+              "model_version": "b7-ann-v1",
+              "protocol": {
+                "class_ids": ["normal", "synthetic_attack"],
+                "averaging": "macro",
+                "undefined_class": "zero"
+              },
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing",
+                "timing_sample_count": 0
+              },
+              "macro_f1": 0.3333333333333333,
+              "false_positive_rate": 0.0,
+              "attack_recall": 0.0,
+              "inference_latency_ms": null,
+              "metric_reasons": {
+                "inference_latency_ms": {"code": "NO_TIMING_SAMPLES", "message": "No requests were timed."}
+              }
+            }
+          },
+          "held_out": {
+            "logistic_regression": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-lr-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.75,
+                  "precision": 0.8333333333333333,
+                  "recall": 0.75,
+                  "f1": 0.7333333333333334,
+                  "macro_f1": 0.7333333333333334,
+                  "weighted_f1": 0.7333333333333334,
+                  "attack_false_positive_rate": 0.5,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 0.5, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 0.6666666666666666, "recall": 1.0, "f1": 0.8},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[1, 1], [0, 2]],
+                  "row_shares": [[0.5, 0.5], [0.0, 1.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            },
+            "decision_tree": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-tree-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 1.0,
+                  "precision": 1.0,
+                  "recall": 1.0,
+                  "f1": 1.0,
+                  "macro_f1": 1.0,
+                  "weighted_f1": 1.0,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 0.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": 1.0, "recall": 1.0, "f1": 1.0},
+                    "metric_reasons": {}
+                  }
+                ],
+                "confusion_matrix": null,
+                "detail_reasons": {
+                  "confusion_matrix": {
+                    "code": "HELD_OUT_DETAIL_UNAVAILABLE",
+                    "message": "Aligned held-out per-class measurements and confusion rows are unavailable."
+                  }
+                }
+              }
+            },
+            "ann": {
+              "status": "current",
+              "reason": null,
+              "result": {
+                "dataset_revision": "fixture-ds-1",
+                "split_id": "split-test-1",
+                "sample_count": 4,
+                "model_version": "b7-ann-v1",
+                "protocol": {
+                  "id": "synthetic-holdout-v1",
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "averaging": {
+                    "precision": "macro",
+                    "recall": "macro",
+                    "f1": "macro",
+                    "macro_f1": "macro",
+                    "weighted_f1": "weighted"
+                  },
+                  "undefined_class": "zero"
+                },
+                "metrics": {
+                  "accuracy": 0.5,
+                  "precision": 0.25,
+                  "recall": 0.5,
+                  "f1": 0.3333333333333333,
+                  "macro_f1": 0.3333333333333333,
+                  "weighted_f1": 0.3333333333333333,
+                  "attack_false_positive_rate": 0.0,
+                  "attack_false_negative_rate": 1.0
+                },
+                "metric_reasons": {},
+                "per_class": [
+                  {
+                    "class_id": "normal",
+                    "support": 2,
+                    "metrics": {"precision": 0.5, "recall": 1.0, "f1": 0.6666666666666666},
+                    "metric_reasons": {}
+                  },
+                  {
+                    "class_id": "synthetic_attack",
+                    "support": 2,
+                    "metrics": {"precision": null, "recall": 0.0, "f1": 0.0},
+                    "metric_reasons": {
+                      "precision": {
+                        "code": "UNDEFINED_METRIC",
+                        "message": "The measurement protocol leaves this metric undefined."
+                      }
+                    }
+                  }
+                ],
+                "confusion_matrix": {
+                  "class_ids": ["normal", "synthetic_attack"],
+                  "counts": [[2, 0], [2, 0]],
+                  "row_shares": [[1.0, 0.0], [1.0, 0.0]],
+                  "row_share_reasons": {}
+                },
+                "detail_reasons": {}
+              }
+            }
+          }
+        },
+        "recommendation": {"recommended_model_ids": ["logistic_regression"], "reason": null},
+        "current_recommendation_available": true,
+        "held_out_comparison": {
+          "status": "unavailable",
+          "reason": {
+            "code": "HELD_OUT_DETAIL_UNAVAILABLE",
+            "message": "Aligned held-out per-class measurements and confusion rows are unavailable."
+          }
+        },
+        "computational": {
+          "logistic_regression": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-lr-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1100}}
+              }
+            }
+          },
+          "decision_tree": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-tree-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 1436}}
+              }
+            }
+          },
+          "ann": {
+            "status": "current",
+            "reason": null,
+            "record": {
+              "dataset_revision": "fixture-ds-1",
+              "model_version": "b7-ann-v1",
+              "measurement_conditions": {
+                "hardware": "Synthetic fixture",
+                "software_versions": {"fixture": "1"},
+                "timing_protocol": "Synthetic constants in milliseconds, no live timing"
+              },
+              "metrics": {
+                "training_wall_time": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "s",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 0.125
+                  }
+                },
+                "peak_training_ram": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "bytes",
+                    "cohort": {"split": "train", "split_id": "split-train-1", "sample_count": 2},
+                    "value": 256
+                  }
+                },
+                "inference_latency": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "ms",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "scope": "preprocessing and prediction",
+                    "value": 0.5,
+                    "aggregates": {"p95": {"value": 0.75}}
+                  }
+                },
+                "throughput": {
+                  "status": "current",
+                  "reason": null,
+                  "record": {
+                    "unit": "requests/s",
+                    "cohort": {"split": "test", "split_id": "split-test-1", "sample_count": 4},
+                    "value": 2000
+                  }
+                },
+                "serialized_model_size": {"status": "current", "reason": null, "record": {"unit": "bytes", "value": 2314}}
+              }
+            }
+          }
+        },
+        "experiments": {
+          "status": "current",
+          "reason": null,
+          "records": {
+            "ann_curve": {
+              "status": "current",
+              "reason": null,
+              "record": {
+                "model_id": "ann",
+                "model_version": "b7-ann-v1",
+                "dataset_revision": "fixture-ds-1",
+                "configuration": {"hidden_width": 4, "optimizer": "fixture"},
+                "seed": 0,
+                "changed_variable": "epoch",
+                "cohort": {"split": "validation", "split_id": "split-val-1", "sample_count": 4},
+                "protocol": "synthetic-learning-curve-v1",
+                "measurement_conditions": {"hardware": "Synthetic fixture", "software_versions": {"fixture": "1"}},
+                "evidence_file_ids": ["timings", "notes"],
+                "results": {
+                  "validation_loss": {
+                    "status": "current",
+                    "reason": null,
+                    "record": {"value": [{"epoch": 1, "loss": 0.8}, {"epoch": 2, "loss": 0.7}]}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dataset_preparation": {
+          "status": "current",
+          "reason": null,
+          "record": {
+            "dataset_revision": "fixture-ds-1",
+            "label_schema_version": 1,
+            "class_ids": ["normal", "synthetic_attack"],
+            "splits": {
+              "train": {
+                "split_id": "split-train-1",
+                "size": 2,
+                "label_support": {"normal": 1, "synthetic_attack": 1}
+              },
+              "validation": {
+                "split_id": "split-val-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              },
+              "test": {
+                "split_id": "split-test-1",
+                "size": 4,
+                "label_support": {"normal": 2, "synthetic_attack": 2}
+              }
+            },
+            "preprocessing": {
+              "feature_schema_version": 1,
+              "feature_names": [
+                "request_length",
+                "line_count",
+                "endpoint_length",
+                "query_length",
+                "body_length",
+                "header_count",
+                "param_count",
+                "method_get",
+                "method_post",
+                "method_put",
+                "method_delete",
+                "method_other",
+                "digit_ratio",
+                "uppercase_ratio",
+                "whitespace_ratio",
+                "non_ascii_count",
+                "url_encoding_count",
+                "url_encoding_ratio",
+                "char_entropy",
+                "count_single_quote",
+                "count_double_quote",
+                "count_lt",
+                "count_gt",
+                "count_semicolon",
+                "count_pipe",
+                "count_ampersand",
+                "count_dollar",
+                "count_dot_dot",
+                "count_slash",
+                "count_backslash",
+                "count_percent",
+                "count_lparen",
+                "count_rparen",
+                "count_lbrace",
+                "count_rbrace",
+                "count_equals"
+              ],
+              "fit_split_id": "split-train-1",
+              "preprocessor_sha256": "b860c0b147c4754f9d0475ecc4d2895fd3cde2109032da7149e15afaf4e86fd9"
+            },
+            "label_verification": {"source": "fabricated reference labels"},
+            "cleaning": {"removed": 0},
+            "duplicate_grouping": {"cross_split_groups": 0},
+            "training_subset": {"split_id": "split-train-1", "selected_count": 2, "rationale": "fixture minimum"}
+          }
+        },
+        "files": [
+          {
+            "file_id": "timings",
+            "title": "Synthetic timings",
+            "availability": "available",
+            "url": "/api/v1/evidence/files/timings"
+          },
+          {
+            "file_id": "notes",
+            "title": "Synthetic notes",
+            "availability": "unavailable",
+            "url": null
+          }
+        ]
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/overview",
+      "status": 200,
+      "query": {"selected_model_id": "decision_tree"},
+      "body": {
+        "scope": {"from_ts": null, "to_ts": null, "provider": "trained", "run_id": null},
+        "as_of_commit_seq": 0,
+        "read_at": "2026-12-03T10:00:00.000Z",
+        "activity": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "has_saved_traffic": false,
+            "history_filter": {"provider": "trained", "as_of_commit_seq": 0},
+            "total_predictions": 0,
+            "normal_predictions": 0,
+            "malicious_predictions": 0,
+            "malicious_share": null,
+            "mean_inference_time_ms": null,
+            "mean_inference_sample_count": 0,
+            "categories": [],
+            "timeline": {"from_ts": null, "to_ts": null, "interval_minutes": null, "zone": "UTC", "bins": []}
+          }
+        },
+        "recent_alerts": {
+          "status": "available",
+          "reason": null,
+          "data": {"alert_filter": {"provider": "trained", "as_of_commit_seq": 0}, "rows": []}
+        },
+        "readiness": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "service": {"status": "ready", "reason": null},
+            "storage": {"status": "ready", "reason": null},
+            "sample_pack": {
+              "status": "unavailable",
+              "reason": {
+                "code": "SAMPLE_PACK_UNAVAILABLE",
+                "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+              }
+            },
+            "models": [
+              {
+                "model_id": "logistic_regression",
+                "status": "ready",
+                "model_version": "b7-lr-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "decision_tree",
+                "status": "ready",
+                "model_version": "b7-tree-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "ann",
+                "status": "ready",
+                "model_version": "b7-ann-v1",
+                "source": "trained",
+                "reason": null
+              }
+            ],
+            "benchmark_evidence": {"status": "ready", "reason": null},
+            "active_simulation": null
+          }
+        },
+        "benchmark": {
+          "status": "available",
+          "reason": null,
+          "selected_model_id": "decision_tree",
+          "model": {
+            "model_id": "decision_tree",
+            "status": "ready",
+            "model_version": "b7-tree-v1",
+            "source": "trained",
+            "reason": null
+          },
+          "evidence_readiness": {"status": "ready", "reason": null},
+          "data": {
+            "dataset_revision": "fixture-ds-1",
+            "split_id": "split-test-1",
+            "sample_count": 4,
+            "model_version": "b7-tree-v1",
+            "protocol": {
+              "id": "synthetic-holdout-v1",
+              "class_ids": ["normal", "synthetic_attack"],
+              "averaging": {
+                "precision": "macro",
+                "recall": "macro",
+                "f1": "macro",
+                "macro_f1": "macro",
+                "weighted_f1": "weighted"
+              },
+              "undefined_class": "zero"
+            },
+            "metrics": {
+              "accuracy": 1.0,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0,
+              "macro_f1": 1.0,
+              "weighted_f1": 1.0,
+              "attack_false_positive_rate": 0.0,
+              "attack_false_negative_rate": 0.0
+            },
+            "metric_reasons": {}
+          }
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/evidence/files/notes",
+      "status": 404,
+      "body": {
+        "error": {
+          "code": "EVIDENCE_FILE_UNAVAILABLE",
+          "message": "The requested evidence file is unavailable."
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    }
+  ],
+  "identity-only": [
+    {
+      "path": "/api/v1/benchmark",
+      "status": 200,
+      "body": {
+        "benchmark_schema_version": 1,
+        "bundle_id": "b7-synthetic-v1",
+        "dataset_revision": "fixture-ds-1",
+        "feature_schema_version": 1,
+        "feature_names": [
+          "request_length",
+          "line_count",
+          "endpoint_length",
+          "query_length",
+          "body_length",
+          "header_count",
+          "param_count",
+          "method_get",
+          "method_post",
+          "method_put",
+          "method_delete",
+          "method_other",
+          "digit_ratio",
+          "uppercase_ratio",
+          "whitespace_ratio",
+          "non_ascii_count",
+          "url_encoding_count",
+          "url_encoding_ratio",
+          "char_entropy",
+          "count_single_quote",
+          "count_double_quote",
+          "count_lt",
+          "count_gt",
+          "count_semicolon",
+          "count_pipe",
+          "count_ampersand",
+          "count_dollar",
+          "count_dot_dot",
+          "count_slash",
+          "count_backslash",
+          "count_percent",
+          "count_lparen",
+          "count_rparen",
+          "count_lbrace",
+          "count_rbrace",
+          "count_equals"
+        ],
+        "label_schema_version": 1,
+        "classes": [
+          {"index": 0, "class_id": "normal", "display_label": "Normal", "source_labels": ["Normal"]},
+          {
+            "index": 1,
+            "class_id": "synthetic_attack",
+            "display_label": "Synthetic attack",
+            "source_labels": ["Synthetic attack"]
+          }
+        ],
+        "evaluation_split": "test",
+        "split_id": "split-test-1",
+        "models": {
+          "logistic_regression": {
+            "model_version": "b7-lr-v1",
+            "source": "trained",
+            "installed_revision": "b7-lr-v1",
+            "evidence_revision": "b7-lr-v1",
+            "evidence_is_current": true
+          },
+          "decision_tree": {
+            "model_version": "b7-tree-v1",
+            "source": "trained",
+            "installed_revision": "b7-tree-v1",
+            "evidence_revision": "b7-tree-v1",
+            "evidence_is_current": true
+          },
+          "ann": {
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "installed_revision": "b7-ann-v1",
+            "evidence_revision": "b7-ann-v1",
+            "evidence_is_current": true
+          }
+        },
+        "evidence_is_current": true,
+        "measurements": null,
+        "recommendation": {
+          "recommended_model_ids": [],
+          "reason": {
+            "code": "VALIDATION_UNAVAILABLE",
+            "message": "Comparable macro F1 scores for the installed validation split are unavailable."
+          }
+        },
+        "current_recommendation_available": false,
+        "held_out_comparison": {
+          "status": "unavailable",
+          "reason": {
+            "code": "HELD_OUT_UNAVAILABLE",
+            "message": "Complete held-out summary measurements are unavailable."
+          }
+        },
+        "computational": {
+          "logistic_regression": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_RECORD_MISSING",
+              "message": "The artifact omits this evidence record."
+            },
+            "record": null
+          },
+          "decision_tree": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_RECORD_MISSING",
+              "message": "The artifact omits this evidence record."
+            },
+            "record": null
+          },
+          "ann": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_RECORD_MISSING",
+              "message": "The artifact omits this evidence record."
+            },
+            "record": null
+          }
+        },
+        "experiments": {
+          "status": "unavailable",
+          "reason": {"code": "EVIDENCE_RECORD_MISSING", "message": "The artifact omits this evidence record."},
+          "records": {}
+        },
+        "dataset_preparation": {
+          "status": "unavailable",
+          "reason": {"code": "EVIDENCE_RECORD_MISSING", "message": "The artifact omits this evidence record."},
+          "record": null
+        },
+        "files": []
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/overview",
+      "status": 200,
+      "query": {"selected_model_id": "ann"},
+      "body": {
+        "scope": {"from_ts": null, "to_ts": null, "provider": "trained", "run_id": null},
+        "as_of_commit_seq": 0,
+        "read_at": "2026-12-03T10:00:00.000Z",
+        "activity": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "has_saved_traffic": false,
+            "history_filter": {"provider": "trained", "as_of_commit_seq": 0},
+            "total_predictions": 0,
+            "normal_predictions": 0,
+            "malicious_predictions": 0,
+            "malicious_share": null,
+            "mean_inference_time_ms": null,
+            "mean_inference_sample_count": 0,
+            "categories": [],
+            "timeline": {"from_ts": null, "to_ts": null, "interval_minutes": null, "zone": "UTC", "bins": []}
+          }
+        },
+        "recent_alerts": {
+          "status": "available",
+          "reason": null,
+          "data": {"alert_filter": {"provider": "trained", "as_of_commit_seq": 0}, "rows": []}
+        },
+        "readiness": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "service": {"status": "ready", "reason": null},
+            "storage": {"status": "ready", "reason": null},
+            "sample_pack": {
+              "status": "unavailable",
+              "reason": {
+                "code": "SAMPLE_PACK_UNAVAILABLE",
+                "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+              }
+            },
+            "models": [
+              {
+                "model_id": "logistic_regression",
+                "status": "ready",
+                "model_version": "b7-lr-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "decision_tree",
+                "status": "ready",
+                "model_version": "b7-tree-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "ann",
+                "status": "ready",
+                "model_version": "b7-ann-v1",
+                "source": "trained",
+                "reason": null
+              }
+            ],
+            "benchmark_evidence": {"status": "ready", "reason": null},
+            "active_simulation": null
+          }
+        },
+        "benchmark": {
+          "status": "unavailable",
+          "reason": {
+            "code": "BENCHMARK_SCORES_UNAVAILABLE",
+            "message": "Matching held-out benchmark scores are unavailable."
+          },
+          "selected_model_id": "ann",
+          "model": {
+            "model_id": "ann",
+            "status": "ready",
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "reason": null
+          },
+          "evidence_readiness": {"status": "ready", "reason": null},
+          "data": null
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    }
+  ],
+  "unavailable": [
+    {
+      "path": "/api/v1/benchmark",
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "EVIDENCE_UNAVAILABLE",
+          "message": "Benchmark evidence is not verified for the installed trained bundle."
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/overview",
+      "status": 200,
+      "query": {"selected_model_id": "ann"},
+      "body": {
+        "scope": {"from_ts": null, "to_ts": null, "provider": "trained", "run_id": null},
+        "as_of_commit_seq": 0,
+        "read_at": "2026-12-03T10:00:00.000Z",
+        "activity": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "has_saved_traffic": false,
+            "history_filter": {"provider": "trained", "as_of_commit_seq": 0},
+            "total_predictions": 0,
+            "normal_predictions": 0,
+            "malicious_predictions": 0,
+            "malicious_share": null,
+            "mean_inference_time_ms": null,
+            "mean_inference_sample_count": 0,
+            "categories": [],
+            "timeline": {"from_ts": null, "to_ts": null, "interval_minutes": null, "zone": "UTC", "bins": []}
+          }
+        },
+        "recent_alerts": {
+          "status": "available",
+          "reason": null,
+          "data": {"alert_filter": {"provider": "trained", "as_of_commit_seq": 0}, "rows": []}
+        },
+        "readiness": {
+          "status": "available",
+          "reason": null,
+          "data": {
+            "service": {"status": "ready", "reason": null},
+            "storage": {"status": "ready", "reason": null},
+            "sample_pack": {
+              "status": "unavailable",
+              "reason": {
+                "code": "SAMPLE_PACK_UNAVAILABLE",
+                "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+              }
+            },
+            "models": [
+              {
+                "model_id": "logistic_regression",
+                "status": "ready",
+                "model_version": "b7-lr-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "decision_tree",
+                "status": "ready",
+                "model_version": "b7-tree-v1",
+                "source": "trained",
+                "reason": null
+              },
+              {
+                "model_id": "ann",
+                "status": "ready",
+                "model_version": "b7-ann-v1",
+                "source": "trained",
+                "reason": null
+              }
+            ],
+            "benchmark_evidence": {
+              "status": "unavailable",
+              "reason": {
+                "code": "EVIDENCE_UNAVAILABLE",
+                "message": "Benchmark evidence is not verified for the installed trained bundle."
+              }
+            },
+            "active_simulation": null
+          }
+        },
+        "benchmark": {
+          "status": "unavailable",
+          "reason": {
+            "code": "EVIDENCE_UNAVAILABLE",
+            "message": "Benchmark evidence is not verified for the installed trained bundle."
+          },
+          "selected_model_id": "ann",
+          "model": {
+            "model_id": "ann",
+            "status": "ready",
+            "model_version": "b7-ann-v1",
+            "source": "trained",
+            "reason": null
+          },
+          "evidence_readiness": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_UNAVAILABLE",
+              "message": "Benchmark evidence is not verified for the installed trained bundle."
+            }
+          },
+          "data": null
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    },
+    {
+      "path": "/api/v1/evidence/files/timings",
+      "status": 404,
+      "body": {
+        "error": {
+          "code": "EVIDENCE_FILE_UNAVAILABLE",
+          "message": "The requested evidence file is unavailable."
+        }
+      },
+      "headers": {"content-type": "application/json", "cache-control": "no-store"}
+    }
+  ]
+}

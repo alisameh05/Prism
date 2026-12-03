@@ -45,7 +45,7 @@ If measured laptop constraints make full WAMM v2 training impractical, a documen
 ## Success metrics
 
 - **SM-1.** Compare the three models on the same reserved test data. Rank the recommendation by validation macro F1. Alongside it, show false-positive rate, attack recall and inference latency measured on the validation set, and record the measurement conditions. Label the held-out test results separately. The submission has no fixed numeric threshold before the baseline. (FR-2, FR-3, FR-6)
-- **SM-2.** Show the required mathematics through reproducible notebooks or scripts and exported results. Model Benchmark summarizes the optimizer and regularization comparisons and other completed experiments. (FR-2, FR-3, FR-6)
+- **SM-2.** Deliver reusable Python modules and runnable companion Jupyter notebooks in every ML phase (M1–M7). Demonstrate the required mathematics using those modules and export the experiment results. Model Benchmark summarizes the optimizer and regularization comparisons and other completed experiments. (FR-2, FR-3, FR-6)
 - **SM-3.** With networking disabled after one-time setup, complete all three analysis modes and verify all five page outcomes. Find a saved malicious prediction in history and confirm that its alert opens the corresponding request. Use the exported trained models throughout. (FR-4–FR-7)
 
 ## Users and journeys

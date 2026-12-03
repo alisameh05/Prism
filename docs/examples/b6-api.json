@@ -1,0 +1,1044 @@
+{
+  "live-bootstrap": {
+    "method": "GET",
+    "path": "/api/v1/traffic/live",
+    "request": {
+      "run_id": "run-simulation"
+    },
+    "status": 200,
+    "response": {
+      "run_id": "run-simulation",
+      "state": "running",
+      "model_id": "logistic_regression",
+      "model_version": "lr-b6-fixture",
+      "source": "trained",
+      "bundle_id": "bundle-fixture-1",
+      "rows": [
+        {
+          "request_id": "request-simulation-first",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "GET",
+          "endpoint": "/health",
+          "mode": "simulation",
+          "model_id": "logistic_regression",
+          "model_name": "Logistic Regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "verdict": "normal",
+          "class_id": "normal",
+          "class_label": "Normal",
+          "confidence": 0.73105857863,
+          "inference_time_ms": 1.0,
+          "run_id": "run-simulation",
+          "commit_seq": 3
+        }
+      ],
+      "next_commit_seq": 3,
+      "waiting_count": 0,
+      "has_more": false
+    }
+  },
+  "live-paused": {
+    "method": "GET",
+    "path": "/api/v1/traffic/live",
+    "request": {
+      "run_id": "run-simulation",
+      "after_commit_seq": 3,
+      "limit": 1,
+      "count_only": "true"
+    },
+    "status": 200,
+    "response": {
+      "run_id": "run-simulation",
+      "state": "completed",
+      "model_id": "logistic_regression",
+      "model_version": "lr-b6-fixture",
+      "source": "trained",
+      "bundle_id": "bundle-fixture-1",
+      "rows": [],
+      "next_commit_seq": 3,
+      "waiting_count": 2,
+      "has_more": true
+    }
+  },
+  "live-catch-up": {
+    "method": "GET",
+    "path": "/api/v1/traffic/live",
+    "request": {
+      "run_id": "run-simulation",
+      "after_commit_seq": 3,
+      "limit": 1
+    },
+    "status": 200,
+    "response": {
+      "run_id": "run-simulation",
+      "state": "completed",
+      "model_id": "logistic_regression",
+      "model_version": "lr-b6-fixture",
+      "source": "trained",
+      "bundle_id": "bundle-fixture-1",
+      "rows": [
+        {
+          "request_id": "request-simulation-late",
+          "analyzed_at": "2026-12-02T09:59:30.000Z",
+          "method": "UNKNOWN",
+          "endpoint": null,
+          "mode": "simulation",
+          "model_id": "logistic_regression",
+          "model_name": "Logistic Regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "verdict": "malicious",
+          "class_id": "sql_injection",
+          "class_label": "SQL Injection",
+          "confidence": 0.73105857863,
+          "inference_time_ms": 1.0,
+          "run_id": "run-simulation",
+          "commit_seq": 4
+        }
+      ],
+      "next_commit_seq": 4,
+      "waiting_count": 2,
+      "has_more": true
+    }
+  },
+  "history-first-page": {
+    "method": "POST",
+    "path": "/api/v1/requests/query",
+    "request": {
+      "provider": "all",
+      "page_size": 2
+    },
+    "status": 200,
+    "response": {
+      "rows": [
+        {
+          "request_id": "request-bulk-attack",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "UNKNOWN",
+          "endpoint": null,
+          "mode": "bulk",
+          "model_id": "ann",
+          "model_name": "Artificial Neural Network",
+          "model_version": "mock-ann-v1",
+          "source": "mock",
+          "verdict": "malicious",
+          "class_id": "malicious",
+          "class_label": "Malicious",
+          "confidence": 0.91,
+          "inference_time_ms": 1.0,
+          "run_id": "run-bulk"
+        },
+        {
+          "request_id": "request-bulk-normal",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "GET",
+          "endpoint": "/health",
+          "mode": "bulk",
+          "model_id": "ann",
+          "model_name": "Artificial Neural Network",
+          "model_version": "mock-ann-v1",
+          "source": "mock",
+          "verdict": "normal",
+          "class_id": "normal",
+          "class_label": "Normal",
+          "confidence": 0.88,
+          "inference_time_ms": 1.0,
+          "run_id": "run-bulk"
+        }
+      ],
+      "matching_count": 7,
+      "page": 1,
+      "page_size": 2,
+      "total_pages": 4,
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "all",
+        "run_id": null
+      },
+      "as_of_commit_seq": 7
+    }
+  },
+  "threats-drill-down": {
+    "method": "GET",
+    "path": "/api/v1/threats/summary",
+    "request": {
+      "from_ts": "2026-12-02T11:59:00+02:00",
+      "to_ts": "2026-12-02T10:01:00Z",
+      "provider": "all"
+    },
+    "status": 200,
+    "response": {
+      "scope": {
+        "from_ts": "2026-12-02T09:59:00.000Z",
+        "to_ts": "2026-12-02T10:01:00.000Z",
+        "provider": "all",
+        "run_id": null,
+        "category": null,
+        "endpoint": null,
+        "include_unknown_endpoint": null
+      },
+      "as_of_commit_seq": 7,
+      "read_at": "2026-12-02T10:01:00.000Z",
+      "has_saved_traffic": true,
+      "alert_filter": {
+        "from_ts": "2026-12-02T09:59:00.000Z",
+        "to_ts": "2026-12-02T10:01:00.000Z",
+        "provider": "all",
+        "as_of_commit_seq": 7
+      },
+      "total_alerts": 4,
+      "distinct_categories": 2,
+      "unknown_endpoint_count": 2,
+      "unknown_endpoint_filter": {
+        "from_ts": "2026-12-02T09:59:00.000Z",
+        "to_ts": "2026-12-02T10:01:00.000Z",
+        "provider": "all",
+        "as_of_commit_seq": 7,
+        "endpoint": "unknown"
+      },
+      "categories": [
+        {
+          "category": "sql_injection",
+          "category_label": "SQL Injection",
+          "count": 3,
+          "alert_filter": {
+            "from_ts": "2026-12-02T09:59:00.000Z",
+            "to_ts": "2026-12-02T10:01:00.000Z",
+            "provider": "all",
+            "as_of_commit_seq": 7,
+            "category": "sql_injection"
+          }
+        },
+        {
+          "category": "malicious",
+          "category_label": "Malicious",
+          "count": 1,
+          "alert_filter": {
+            "from_ts": "2026-12-02T09:59:00.000Z",
+            "to_ts": "2026-12-02T10:01:00.000Z",
+            "provider": "all",
+            "as_of_commit_seq": 7,
+            "category": "malicious"
+          }
+        }
+      ],
+      "known_endpoints": [
+        {
+          "endpoint": "/fixture?view=demo",
+          "endpoint_filter": "alert-manual-attack",
+          "count": 2,
+          "alert_filter": {
+            "from_ts": "2026-12-02T09:59:00.000Z",
+            "to_ts": "2026-12-02T10:01:00.000Z",
+            "provider": "all",
+            "as_of_commit_seq": 7,
+            "endpoint": "alert-manual-attack",
+            "include_unknown_endpoint": "false"
+          }
+        }
+      ],
+      "timeline": {
+        "from_ts": "2026-12-02T09:59:00.000Z",
+        "to_ts": "2026-12-02T10:01:00.000Z",
+        "interval_minutes": 1,
+        "zone": "UTC",
+        "bins": [
+          {
+            "from_ts": "2026-12-02T09:59:00.000Z",
+            "to_ts": "2026-12-02T10:00:00.000Z",
+            "count": 2,
+            "alert_filter": {
+              "from_ts": "2026-12-02T09:59:00.000Z",
+              "to_ts": "2026-12-02T10:00:00.000Z",
+              "provider": "all",
+              "as_of_commit_seq": 7
+            }
+          },
+          {
+            "from_ts": "2026-12-02T10:00:00.000Z",
+            "to_ts": "2026-12-02T10:01:00.000Z",
+            "count": 2,
+            "alert_filter": {
+              "from_ts": "2026-12-02T10:00:00.000Z",
+              "to_ts": "2026-12-02T10:01:00.000Z",
+              "provider": "all",
+              "as_of_commit_seq": 7
+            }
+          }
+        ]
+      }
+    }
+  },
+  "alerts-unknown": {
+    "method": "GET",
+    "path": "/api/v1/alerts",
+    "request": {
+      "from_ts": "2026-12-02T09:59:00.000Z",
+      "to_ts": "2026-12-02T10:01:00.000Z",
+      "provider": "all",
+      "as_of_commit_seq": 7,
+      "endpoint": "unknown"
+    },
+    "status": 200,
+    "response": {
+      "rows": [
+        {
+          "alert_id": "alert-bulk-attack",
+          "request_id": "request-bulk-attack",
+          "category": "malicious",
+          "category_label": "Malicious",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "endpoint": null,
+          "confidence": 0.91,
+          "mode": "bulk",
+          "model_id": "ann",
+          "model_version": "mock-ann-v1",
+          "source": "mock",
+          "run_id": "run-bulk"
+        },
+        {
+          "alert_id": "alert-simulation-late",
+          "request_id": "request-simulation-late",
+          "category": "sql_injection",
+          "category_label": "SQL Injection",
+          "analyzed_at": "2026-12-02T09:59:30.000Z",
+          "endpoint": null,
+          "confidence": 0.73105857863,
+          "mode": "simulation",
+          "model_id": "logistic_regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "run_id": "run-simulation"
+        }
+      ],
+      "matching_count": 2,
+      "page": 1,
+      "page_size": 25,
+      "total_pages": 1,
+      "scope": {
+        "from_ts": "2026-12-02T09:59:00.000Z",
+        "to_ts": "2026-12-02T10:01:00.000Z",
+        "provider": "all",
+        "run_id": null
+      },
+      "as_of_commit_seq": 7
+    }
+  },
+  "history-refresh": {
+    "method": "POST",
+    "path": "/api/v1/requests/query",
+    "request": {
+      "provider": "all",
+      "page_size": 2
+    },
+    "status": 200,
+    "response": {
+      "rows": [
+        {
+          "request_id": "request-refresh-two",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "POST",
+          "endpoint": "/fixture?view=demo",
+          "mode": "manual",
+          "model_id": "logistic_regression",
+          "model_name": "Logistic Regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "verdict": "malicious",
+          "class_id": "sql_injection",
+          "class_label": "SQL Injection",
+          "confidence": 0.73105857863,
+          "inference_time_ms": 1.0,
+          "run_id": null
+        },
+        {
+          "request_id": "request-refresh-one",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "POST",
+          "endpoint": "/fixture?view=demo",
+          "mode": "manual",
+          "model_id": "logistic_regression",
+          "model_name": "Logistic Regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "verdict": "malicious",
+          "class_id": "sql_injection",
+          "class_label": "SQL Injection",
+          "confidence": 0.73105857863,
+          "inference_time_ms": 1.0,
+          "run_id": null
+        }
+      ],
+      "matching_count": 9,
+      "page": 1,
+      "page_size": 2,
+      "total_pages": 5,
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "all",
+        "run_id": null
+      },
+      "as_of_commit_seq": 9
+    }
+  },
+  "history-pinned-page": {
+    "method": "POST",
+    "path": "/api/v1/requests/query",
+    "request": {
+      "provider": "all",
+      "page_size": 2,
+      "as_of_commit_seq": 7,
+      "page": 2
+    },
+    "status": 200,
+    "response": {
+      "rows": [
+        {
+          "request_id": "request-simulation-first",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "GET",
+          "endpoint": "/health",
+          "mode": "simulation",
+          "model_id": "logistic_regression",
+          "model_name": "Logistic Regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "verdict": "normal",
+          "class_id": "normal",
+          "class_label": "Normal",
+          "confidence": 0.73105857863,
+          "inference_time_ms": 1.0,
+          "run_id": "run-simulation"
+        },
+        {
+          "request_id": "request-manual-attack",
+          "analyzed_at": "2026-12-02T10:00:30.000Z",
+          "method": "POST",
+          "endpoint": "/fixture?view=demo",
+          "mode": "manual",
+          "model_id": "logistic_regression",
+          "model_name": "Logistic Regression",
+          "model_version": "lr-b6-fixture",
+          "source": "trained",
+          "verdict": "malicious",
+          "class_id": "sql_injection",
+          "class_label": "SQL Injection",
+          "confidence": 0.73105857863,
+          "inference_time_ms": 1.0,
+          "run_id": null
+        }
+      ],
+      "matching_count": 7,
+      "page": 2,
+      "page_size": 2,
+      "total_pages": 4,
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "all",
+        "run_id": null
+      },
+      "as_of_commit_seq": 7
+    }
+  },
+  "alert-detail-manual": {
+    "method": "GET",
+    "path": "/api/v1/alerts/alert-manual-attack",
+    "request": {
+      "alert_id": "alert-manual-attack"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "alert_id": "alert-manual-attack",
+        "request_id": "request-manual-attack",
+        "category": "sql_injection",
+        "category_label": "SQL Injection",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "endpoint": "/fixture?view=demo",
+        "confidence": 0.73105857863,
+        "mode": "manual",
+        "model_id": "logistic_regression",
+        "model_version": "lr-b6-fixture",
+        "source": "trained",
+        "run_id": null
+      },
+      "request": {
+        "request_id": "request-manual-attack",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "method": "POST",
+        "endpoint": "/fixture?view=demo",
+        "mode": "manual",
+        "model_id": "logistic_regression",
+        "model_name": "Logistic Regression",
+        "model_version": "lr-b6-fixture",
+        "source": "trained",
+        "verdict": "malicious",
+        "class_id": "sql_injection",
+        "class_label": "SQL Injection",
+        "confidence": 0.73105857863,
+        "inference_time_ms": 1.0,
+        "run_id": null
+      },
+      "request_availability": "available"
+    }
+  },
+  "request-detail-manual": {
+    "method": "GET",
+    "path": "/api/v1/requests/request-manual-attack",
+    "request": {
+      "request_id": "request-manual-attack"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "request_id": "request-manual-attack",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "method": "POST",
+        "endpoint": "/fixture?view=demo",
+        "mode": "manual",
+        "model_id": "logistic_regression",
+        "model_name": "Logistic Regression",
+        "model_version": "lr-b6-fixture",
+        "source": "trained",
+        "verdict": "malicious",
+        "class_id": "sql_injection",
+        "class_label": "SQL Injection",
+        "confidence": 0.73105857863,
+        "inference_time_ms": 1.0,
+        "run_id": null
+      },
+      "request_text": "POST /fixture?view=demo HTTP/1.1",
+      "request_text_availability": "available",
+      "reference_label": null,
+      "alert_id": "alert-manual-attack"
+    }
+  },
+  "alert-detail-bulk": {
+    "method": "GET",
+    "path": "/api/v1/alerts/alert-bulk-attack",
+    "request": {
+      "alert_id": "alert-bulk-attack"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "alert_id": "alert-bulk-attack",
+        "request_id": "request-bulk-attack",
+        "category": "malicious",
+        "category_label": "Malicious",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "endpoint": null,
+        "confidence": 0.91,
+        "mode": "bulk",
+        "model_id": "ann",
+        "model_version": "mock-ann-v1",
+        "source": "mock",
+        "run_id": "run-bulk"
+      },
+      "request": {
+        "request_id": "request-bulk-attack",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "method": "UNKNOWN",
+        "endpoint": null,
+        "mode": "bulk",
+        "model_id": "ann",
+        "model_name": "Artificial Neural Network",
+        "model_version": "mock-ann-v1",
+        "source": "mock",
+        "verdict": "malicious",
+        "class_id": "malicious",
+        "class_label": "Malicious",
+        "confidence": 0.91,
+        "inference_time_ms": 1.0,
+        "run_id": "run-bulk"
+      },
+      "request_availability": "available"
+    }
+  },
+  "request-detail-bulk": {
+    "method": "GET",
+    "path": "/api/v1/requests/request-bulk-attack",
+    "request": {
+      "request_id": "request-bulk-attack"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "request_id": "request-bulk-attack",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "method": "UNKNOWN",
+        "endpoint": null,
+        "mode": "bulk",
+        "model_id": "ann",
+        "model_name": "Artificial Neural Network",
+        "model_version": "mock-ann-v1",
+        "source": "mock",
+        "verdict": "malicious",
+        "class_id": "malicious",
+        "class_label": "Malicious",
+        "confidence": 0.91,
+        "inference_time_ms": 1.0,
+        "run_id": "run-bulk"
+      },
+      "request_text": "inert bulk row",
+      "request_text_availability": "available",
+      "reference_label": null,
+      "alert_id": "alert-bulk-attack"
+    }
+  },
+  "alert-detail-simulation": {
+    "method": "GET",
+    "path": "/api/v1/alerts/alert-simulation-late",
+    "request": {
+      "alert_id": "alert-simulation-late"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "alert_id": "alert-simulation-late",
+        "request_id": "request-simulation-late",
+        "category": "sql_injection",
+        "category_label": "SQL Injection",
+        "analyzed_at": "2026-12-02T09:59:30.000Z",
+        "endpoint": null,
+        "confidence": 0.73105857863,
+        "mode": "simulation",
+        "model_id": "logistic_regression",
+        "model_version": "lr-b6-fixture",
+        "source": "trained",
+        "run_id": "run-simulation"
+      },
+      "request": {
+        "request_id": "request-simulation-late",
+        "analyzed_at": "2026-12-02T09:59:30.000Z",
+        "method": "UNKNOWN",
+        "endpoint": null,
+        "mode": "simulation",
+        "model_id": "logistic_regression",
+        "model_name": "Logistic Regression",
+        "model_version": "lr-b6-fixture",
+        "source": "trained",
+        "verdict": "malicious",
+        "class_id": "sql_injection",
+        "class_label": "SQL Injection",
+        "confidence": 0.73105857863,
+        "inference_time_ms": 1.0,
+        "run_id": "run-simulation"
+      },
+      "request_availability": "available"
+    }
+  },
+  "request-detail-simulation": {
+    "method": "GET",
+    "path": "/api/v1/requests/request-simulation-late",
+    "request": {
+      "request_id": "request-simulation-late"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "request_id": "request-simulation-late",
+        "analyzed_at": "2026-12-02T09:59:30.000Z",
+        "method": "UNKNOWN",
+        "endpoint": null,
+        "mode": "simulation",
+        "model_id": "logistic_regression",
+        "model_name": "Logistic Regression",
+        "model_version": "lr-b6-fixture",
+        "source": "trained",
+        "verdict": "malicious",
+        "class_id": "sql_injection",
+        "class_label": "SQL Injection",
+        "confidence": 0.73105857863,
+        "inference_time_ms": 1.0,
+        "run_id": "run-simulation"
+      },
+      "request_text": "inert late sample",
+      "request_text_availability": "available",
+      "reference_label": "sql_injection",
+      "alert_id": "alert-simulation-late"
+    }
+  },
+  "request-evidence-unavailable": {
+    "method": "GET",
+    "path": "/api/v1/requests/request-bulk-attack",
+    "request": {
+      "request_id": "request-bulk-attack"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "request_id": "request-bulk-attack",
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "method": "UNKNOWN",
+        "endpoint": null,
+        "mode": "bulk",
+        "model_id": "ann",
+        "model_name": "Artificial Neural Network",
+        "model_version": "mock-ann-v1",
+        "source": "mock",
+        "verdict": "malicious",
+        "class_id": "malicious",
+        "class_label": "Malicious",
+        "confidence": 0.91,
+        "inference_time_ms": 1.0,
+        "run_id": "run-bulk"
+      },
+      "request_text": null,
+      "request_text_availability": "unavailable",
+      "reference_label": null,
+      "alert_id": "alert-bulk-attack"
+    }
+  },
+  "alert-evidence-unavailable": {
+    "method": "GET",
+    "path": "/api/v1/alerts/alert-bulk-attack",
+    "request": {
+      "alert_id": "alert-bulk-attack"
+    },
+    "status": 200,
+    "response": {
+      "summary": {
+        "alert_id": "alert-bulk-attack",
+        "request_id": "request-bulk-attack",
+        "category": "malicious",
+        "category_label": null,
+        "analyzed_at": "2026-12-02T10:00:30.000Z",
+        "endpoint": null,
+        "confidence": 0.91,
+        "mode": "bulk",
+        "model_id": "ann",
+        "model_version": "mock-ann-v1",
+        "source": "mock",
+        "run_id": "run-bulk"
+      },
+      "request": null,
+      "request_availability": "unavailable"
+    }
+  },
+  "overview-partial": {
+    "method": "GET",
+    "path": "/api/v1/overview",
+    "request": {
+      "provider": "all",
+      "as_of_commit_seq": 7,
+      "selected_model_id": "logistic_regression"
+    },
+    "status": 200,
+    "response": {
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "all",
+        "run_id": null
+      },
+      "as_of_commit_seq": 7,
+      "read_at": "2026-12-02T10:01:00.000Z",
+      "activity": {
+        "status": "available",
+        "reason": null,
+        "data": {
+          "has_saved_traffic": true,
+          "history_filter": {
+            "provider": "all",
+            "as_of_commit_seq": 7
+          },
+          "total_predictions": 7,
+          "normal_predictions": 3,
+          "malicious_predictions": 4,
+          "malicious_share": 0.5714285714285714,
+          "mean_inference_time_ms": 1.0,
+          "mean_inference_sample_count": 7,
+          "categories": [
+            {
+              "category": "sql_injection",
+              "category_label": "SQL Injection",
+              "count": 3,
+              "alert_filter": {
+                "provider": "all",
+                "as_of_commit_seq": 7,
+                "category": "sql_injection"
+              }
+            },
+            {
+              "category": "malicious",
+              "category_label": "Malicious",
+              "count": 1,
+              "alert_filter": {
+                "provider": "all",
+                "as_of_commit_seq": 7,
+                "category": "malicious"
+              }
+            }
+          ],
+          "timeline": {
+            "from_ts": "2026-12-02T09:59:30.000Z",
+            "to_ts": "2026-12-02T10:00:30.001Z",
+            "interval_minutes": 1,
+            "zone": "UTC",
+            "bins": [
+              {
+                "from_ts": "2026-12-02T09:59:30.000Z",
+                "to_ts": "2026-12-02T10:00:00.000Z",
+                "count": 2,
+                "history_filter": {
+                  "provider": "all",
+                  "as_of_commit_seq": 7,
+                  "from_ts": "2026-12-02T09:59:30.000Z",
+                  "to_ts": "2026-12-02T10:00:00.000Z"
+                }
+              },
+              {
+                "from_ts": "2026-12-02T10:00:00.000Z",
+                "to_ts": "2026-12-02T10:00:30.001Z",
+                "count": 5,
+                "history_filter": {
+                  "provider": "all",
+                  "as_of_commit_seq": 7,
+                  "from_ts": "2026-12-02T10:00:00.000Z",
+                  "to_ts": "2026-12-02T10:00:30.001Z"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "recent_alerts": {
+        "status": "unavailable",
+        "reason": {
+          "code": "STORAGE_FAILED",
+          "message": "Recent alerts could not be loaded."
+        },
+        "data": null
+      },
+      "readiness": {
+        "status": "available",
+        "reason": null,
+        "data": {
+          "service": {
+            "status": "ready",
+            "reason": null
+          },
+          "storage": {
+            "status": "ready",
+            "reason": null
+          },
+          "sample_pack": {
+            "status": "unavailable",
+            "reason": {
+              "code": "SAMPLE_PACK_UNAVAILABLE",
+              "message": "Sample pack is missing, malformed, or not verified for the installed held-out split."
+            }
+          },
+          "models": [
+            {
+              "model_id": "logistic_regression",
+              "status": "unavailable",
+              "model_version": null,
+              "source": null,
+              "reason": {
+                "code": "BUNDLE_MISSING",
+                "message": "No model bundle is installed."
+              }
+            },
+            {
+              "model_id": "decision_tree",
+              "status": "unavailable",
+              "model_version": null,
+              "source": null,
+              "reason": {
+                "code": "BUNDLE_MISSING",
+                "message": "No model bundle is installed."
+              }
+            },
+            {
+              "model_id": "ann",
+              "status": "unavailable",
+              "model_version": null,
+              "source": null,
+              "reason": {
+                "code": "BUNDLE_MISSING",
+                "message": "No model bundle is installed."
+              }
+            }
+          ],
+          "benchmark_evidence": {
+            "status": "unavailable",
+            "reason": {
+              "code": "EVIDENCE_UNAVAILABLE",
+              "message": "Benchmark evidence is not verified for the installed trained bundle."
+            }
+          },
+          "active_simulation": null
+        }
+      },
+      "benchmark": {
+        "status": "unavailable",
+        "data": null,
+        "reason": {
+          "code": "MODEL_UNAVAILABLE",
+          "message": "The selected model is currently unavailable."
+        },
+        "selected_model_id": "logistic_regression",
+        "model": {
+          "model_id": "logistic_regression",
+          "status": "unavailable",
+          "model_version": null,
+          "source": null,
+          "reason": {
+            "code": "BUNDLE_MISSING",
+            "message": "No model bundle is installed."
+          }
+        },
+        "evidence_readiness": {
+          "status": "unavailable",
+          "reason": {
+            "code": "EVIDENCE_UNAVAILABLE",
+            "message": "Benchmark evidence is not verified for the installed trained bundle."
+          }
+        }
+      }
+    }
+  },
+  "history-empty": {
+    "method": "POST",
+    "path": "/api/v1/requests/query",
+    "request": {},
+    "status": 200,
+    "response": {
+      "rows": [],
+      "matching_count": 0,
+      "page": 1,
+      "page_size": 25,
+      "total_pages": 0,
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "trained",
+        "run_id": null
+      },
+      "as_of_commit_seq": 0
+    }
+  },
+  "alerts-empty": {
+    "method": "GET",
+    "path": "/api/v1/alerts",
+    "request": {},
+    "status": 200,
+    "response": {
+      "rows": [],
+      "matching_count": 0,
+      "page": 1,
+      "page_size": 25,
+      "total_pages": 0,
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "trained",
+        "run_id": null
+      },
+      "as_of_commit_seq": 0
+    }
+  },
+  "live-empty": {
+    "method": "GET",
+    "path": "/api/v1/traffic/live",
+    "request": {},
+    "status": 200,
+    "response": {
+      "run_id": null,
+      "state": null,
+      "model_id": null,
+      "model_version": null,
+      "source": null,
+      "bundle_id": null,
+      "rows": [],
+      "next_commit_seq": 0,
+      "waiting_count": 0,
+      "has_more": false
+    }
+  },
+  "threats-empty": {
+    "method": "GET",
+    "path": "/api/v1/threats/summary",
+    "request": {},
+    "status": 200,
+    "response": {
+      "scope": {
+        "from_ts": null,
+        "to_ts": null,
+        "provider": "trained",
+        "run_id": null,
+        "category": null,
+        "endpoint": null,
+        "include_unknown_endpoint": null
+      },
+      "as_of_commit_seq": 0,
+      "read_at": "2026-12-02T10:01:00.000Z",
+      "has_saved_traffic": false,
+      "alert_filter": {
+        "provider": "trained",
+        "as_of_commit_seq": 0
+      },
+      "total_alerts": 0,
+      "distinct_categories": 0,
+      "unknown_endpoint_count": 0,
+      "unknown_endpoint_filter": null,
+      "categories": [],
+      "known_endpoints": [],
+      "timeline": {
+        "from_ts": null,
+        "to_ts": null,
+        "interval_minutes": null,
+        "zone": "UTC",
+        "bins": []
+      }
+    }
+  },
+  "request-missing": {
+    "method": "GET",
+    "path": "/api/v1/requests/missing-request",
+    "request": {
+      "request_id": "missing-request"
+    },
+    "status": 404,
+    "response": {
+      "error": {
+        "code": "RECORD_NOT_FOUND",
+        "message": "The requested saved record was not found."
+      }
+    }
+  },
+  "alert-missing": {
+    "method": "GET",
+    "path": "/api/v1/alerts/missing-alert",
+    "request": {
+      "alert_id": "missing-alert"
+    },
+    "status": 404,
+    "response": {
+      "error": {
+        "code": "RECORD_NOT_FOUND",
+        "message": "The requested saved record was not found."
+      }
+    }
+  },
+  "safe-error": {
+    "method": "GET",
+    "path": "/api/v1/alerts",
+    "request": {
+      "endpoint": "/PRIVATE_ENDPOINT"
+    },
+    "status": 422,
+    "response": {
+      "error": {
+        "code": "INVALID_INPUT",
+        "message": "Request input is invalid."
+      }
+    }
+  }
+}

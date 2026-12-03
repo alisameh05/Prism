@@ -18,6 +18,15 @@ The [final PRD](PRD.md), [final architecture](ARCHITECTURE.md), [TRD](TRD.md) an
 | --- | --- | --- | --- |
 | `GET /api/v1/models` | No path or query parameters or request body. | `200`, model discovery JSON. | All three models in one response. |
 | `GET /api/v1/readiness` | No path or query parameters or request body. | `200`, component and model readiness JSON. | Single readiness snapshot. |
+| `GET /api/v1/overview` | Optional time bounds, provider, run ID, snapshot cutoff and selected benchmark model. | `200`, [Overview with per-section availability](#read-overview). | Up to five recent alerts. |
+| `GET /api/v1/benchmark` | No application input. | `200`, [verified benchmark evidence](#read-benchmark-identity) and [indexed evidence files](#download-indexed-evidence-files). | One benchmark response. |
+| `GET /api/v1/evidence/files/{file_id}` | Opaque file ID. | `200`, [indexed attachment bytes](#download-indexed-evidence-files). | One file. |
+| `POST /api/v1/requests/query` | JSON body with optional search, filters, sort, page and cutoff. | `200`, [Request History page](#search-request-history). | Default 25, cap 100. |
+| `GET /api/v1/traffic/live` | Optional simulation ID for bootstrap. Catch-up requires a run ID and commit cursor. | `200`, [Live Stream batch or waiting count](#read-live-stream). | Default 50, cap 100. |
+| `GET /api/v1/alerts` | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | `200`, [saved alert page](#list-saved-alerts). | Default 25, cap 100. |
+| `GET /api/v1/requests/{request_id}` | Opaque request ID. | `200`, [Request Detail](#read-saved-request-and-alert-details). | One record. |
+| `GET /api/v1/alerts/{alert_id}` | Opaque alert ID. | `200`, [Alert Detail](#read-saved-request-and-alert-details). | One record. |
+| `GET /api/v1/threats/summary` | Saved alert filters and cutoff. | `200`, [Threat Analysis totals, bins, distributions and drill-down filters](#read-threat-summary). | One aggregate snapshot. |
 | `POST /api/v1/predictions` | `application/json` body with `model_id` and `request_text`. No path or query parameters. | `200`, single prediction JSON. See D1 for the additive receipt. | One result. |
 | `GET /api/v1/operations/{operation_key}` | Original tracked operation key. | `200` recovery envelope. | One operation. Bulk recovery includes the first 50 items. |
 | `POST /api/v1/runs/simulation` | JSON start body with operation key, model identity and optional rate. | `201` new run, `200` replay. | One durable run. |
@@ -124,7 +133,7 @@ Published `200` inference response
 
 ### JSON schemas
 
-Use the named `$defs` entry for each body. The runtime verifies class membership and the correspondence between class ID and display label against the ordered label map. Prediction request objects reject additional fields. The 64 KiB limit is measured on decoded UTF-8 `request_text` bytes.
+Use the named `$defs` entry in the [API v1 JSON Schema](schemas/api-v1.schema.json) for each wire value. The [Benchmark Artifact v1 JSON Schema](schemas/benchmark-artifact-v1.schema.json) defines the installed exporter payload and the manifest's benchmark component reference. The runtime verifies class membership and the correspondence between class ID and display label against the ordered label map. Prediction request objects reject additional fields. The 64 KiB limit is measured on decoded UTF-8 `request_text` bytes.
 
 | Body | Schema pointer |
 | --- | --- |
@@ -147,666 +156,13 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | Saved alerts response | `#/$defs/SavedAlertsPage` |
 | Saved request detail | `#/$defs/SavedRequestDetail` |
 | Saved alert detail | `#/$defs/SavedAlertDetail` |
+| Threat summary response | `#/$defs/ThreatSummary` |
+| Overview response | `#/$defs/OverviewResponse` |
+| Benchmark identity, recommendation, held-out and exported evidence response | `#/$defs/BenchmarkResponse` |
+| Benchmark evidence unavailable | `#/$defs/BenchmarkUnavailableError` |
+| Evidence file ID and download success headers | `#/$defs/EvidenceFileId`, `#/$defs/EvidenceAttachmentHeaders` |
+| Evidence file unavailable | `#/$defs/EvidenceFileUnavailableError` |
 | Application error | `#/$defs/ApiError` |
-
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$defs": {
-    "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
-    "Provider": { "enum": ["trained", "mock"] },
-    "BulkRawCsvUpload": { "type": "string", "contentMediaType": "text/csv" },
-    "BulkMultipartUpload": {
-      "type": "object",
-      "required": ["file"],
-      "additionalProperties": false,
-      "properties": { "file": { "$ref": "#/$defs/BulkRawCsvUpload" } }
-    },
-    "BulkValidation": {
-      "allOf": [
-        { "$ref": "#/$defs/BulkValidationSummary" },
-        { "required": ["staging_id"], "properties": { "staging_id": { "type": "string", "minLength": 1 } } }
-      ],
-      "unevaluatedProperties": false
-    },
-    "BulkValidationSummary": {
-      "type": "object",
-      "required": ["file_name", "data_records", "usable_records", "rejected_records", "rejections", "label_coverage"],
-      "properties": {
-        "file_name": { "type": "string", "minLength": 1, "maxLength": 255 },
-        "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
-        "usable_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
-        "rejected_records": { "type": "integer", "minimum": 0, "maximum": 999 },
-        "rejections": {
-          "type": "array",
-          "maxItems": 999,
-          "items": {
-            "type": "object",
-            "required": ["record_number", "reason"],
-            "additionalProperties": false,
-            "properties": {
-              "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
-              "reason": { "enum": ["blank_request", "request_too_large"] }
-            }
-          }
-        },
-        "label_coverage": {
-          "type": "object",
-          "required": ["eligible_count", "unrecognized_count", "absent_count"],
-          "additionalProperties": false,
-          "properties": {
-            "eligible_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "unrecognized_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "absent_count": { "type": "integer", "minimum": 0, "maximum": 1000 }
-          }
-        }
-      }
-    },
-    "ModelEntry": {
-      "type": "object",
-      "required": ["model_id", "status", "model_version", "source"],
-      "properties": {
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "status": { "enum": ["ready", "unavailable"] },
-        "model_version": { "type": ["string", "null"] },
-        "source": { "enum": ["trained", "mock", null] }
-      },
-      "if": { "properties": { "status": { "const": "ready" } } },
-      "then": {
-        "properties": {
-          "model_version": { "type": "string" },
-          "source": { "$ref": "#/$defs/Provider" }
-        }
-      },
-      "else": {
-        "properties": {
-          "model_version": { "type": "null" },
-          "source": { "type": "null" }
-        }
-      }
-    },
-    "ModelDiscovery": {
-      "type": "object",
-      "required": ["models"],
-      "properties": {
-        "models": {
-          "type": "array",
-          "minItems": 3,
-          "maxItems": 3,
-          "items": { "$ref": "#/$defs/ModelEntry" },
-          "allOf": [
-            { "contains": { "properties": { "model_id": { "const": "logistic_regression" } } } },
-            { "contains": { "properties": { "model_id": { "const": "decision_tree" } } } },
-            { "contains": { "properties": { "model_id": { "const": "ann" } } } }
-          ]
-        }
-      }
-    },
-    "ReadinessReason": {
-      "type": "object",
-      "required": ["code", "message"],
-      "properties": {
-        "code": { "type": "string" },
-        "message": { "type": "string" }
-      }
-    },
-    "ComponentReadiness": {
-      "type": "object",
-      "required": ["status", "reason"],
-      "properties": {
-        "status": { "enum": ["ready", "unavailable"] },
-        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] }
-      },
-      "if": { "properties": { "status": { "const": "ready" } } },
-      "then": { "properties": { "reason": { "type": "null" } } },
-      "else": { "properties": { "reason": { "$ref": "#/$defs/ReadinessReason" } } }
-    },
-    "ModelReadinessEntry": {
-      "allOf": [
-        { "$ref": "#/$defs/ModelEntry" },
-        { "$ref": "#/$defs/ComponentReadiness" }
-      ]
-    },
-    "ReadinessResponse": {
-      "type": "object",
-      "required": ["service", "storage", "sample_pack", "models", "benchmark_evidence", "active_simulation"],
-      "properties": {
-        "service": { "$ref": "#/$defs/ComponentReadiness" },
-        "storage": { "$ref": "#/$defs/ComponentReadiness" },
-        "sample_pack": { "$ref": "#/$defs/ComponentReadiness" },
-        "models": {
-          "type": "array",
-          "minItems": 3,
-          "maxItems": 3,
-          "items": { "$ref": "#/$defs/ModelReadinessEntry" },
-          "allOf": [
-            { "contains": { "properties": { "model_id": { "const": "logistic_regression" } } } },
-            { "contains": { "properties": { "model_id": { "const": "decision_tree" } } } },
-            { "contains": { "properties": { "model_id": { "const": "ann" } } } }
-          ]
-        },
-        "benchmark_evidence": { "$ref": "#/$defs/ComponentReadiness" },
-        "active_simulation": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SimulationSnapshot",
-              "properties": {
-                "state": { "enum": ["starting", "running", "pausing", "paused", "stopping"] }
-              }
-            },
-            { "type": "null" }
-          ]
-        }
-      }
-    },
-    "PredictionRequest": {
-      "type": "object",
-      "required": ["model_id", "request_text"],
-      "additionalProperties": false,
-      "dependentRequired": {
-        "operation_key": ["expected_model_version", "expected_source"],
-        "expected_model_version": ["operation_key", "expected_source"],
-        "expected_source": ["operation_key", "expected_model_version"]
-      },
-      "properties": {
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "request_text": { "type": "string", "pattern": "\\S" },
-        "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
-        "expected_model_version": { "type": "string", "minLength": 1, "pattern": "\\S" },
-        "expected_source": { "$ref": "#/$defs/Provider" }
-      }
-    },
-    "Prediction": {
-      "$ref": "#/$defs/PredictionFields",
-      "required": ["save_receipt"],
-      "properties": {
-        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
-      }
-    },
-    "PredictionFields": {
-      "type": "object",
-      "required": [
-        "model_id", "model_version", "source", "class_id", "class_label",
-        "classification", "confidence", "inference_time_ms"
-      ],
-      "properties": {
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "class_id": { "type": "string" },
-        "class_label": { "type": "string" },
-        "classification": { "enum": ["normal", "malicious"] },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 }
-      },
-      "if": { "properties": { "class_id": { "const": "normal" } } },
-      "then": { "properties": { "classification": { "const": "normal" } } },
-      "else": { "properties": { "classification": { "const": "malicious" } } }
-    },
-    "SaveReceipt": {
-      "type": "object",
-      "required": ["save_status", "request_id", "alert_id", "operation_key"],
-      "properties": {
-        "save_status": { "enum": ["saved", "failed", "unresolved"] },
-        "request_id": { "type": ["string", "null"] },
-        "alert_id": { "type": ["string", "null"] },
-        "operation_key": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{8,128}$" }
-      },
-      "if": { "properties": { "save_status": { "const": "saved" } } },
-      "then": { "properties": { "request_id": { "type": "string" } } },
-      "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } }
-    },
-    "OperationRecovery": {
-      "type": "object",
-      "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
-      "properties": {
-        "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
-        "kind": { "enum": ["prediction", "run", "simulation_start", "bulk_start"] },
-        "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
-        "retry_eligible": { "type": "boolean" },
-        "result": { "type": ["object", "null"] }
-      },
-      "allOf": [
-        { "if": { "properties": { "state": { "const": "committed" } } },
-          "then": { "properties": { "retry_eligible": { "const": false }, "result": { "type": "object" } } } },
-        { "if": { "properties": { "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted"] } } },
-          "then": { "properties": { "result": { "type": "null" } } } },
-        { "if": { "properties": { "state": { "const": "uncertain" } } },
-          "then": { "properties": { "retry_eligible": { "const": false } } } },
-        { "if": { "properties": { "kind": { "const": "simulation_start" } } },
-          "then": {
-            "properties": {
-              "state": { "const": "committed" },
-              "result": { "$ref": "#/$defs/SimulationSnapshot" }
-            }
-          } },
-        { "if": { "properties": { "kind": { "const": "bulk_start" } } },
-          "then": { "$ref": "#/$defs/BulkOperationRecovery" } }
-      ]
-    },
-    "BulkOperationRecovery": {
-      "type": "object",
-      "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
-      "additionalProperties": false,
-      "properties": {
-        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
-        "kind": { "const": "bulk_start" },
-        "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
-        "retry_eligible": { "const": false },
-        "result": { "anyOf": [{ "$ref": "#/$defs/BulkRunSnapshot" }, { "type": "null" }] }
-      },
-      "if": { "properties": { "state": { "const": "committed" } } },
-      "then": { "properties": { "result": { "type": "object" } } },
-      "else": { "properties": { "result": { "type": "null" } } }
-    },
-    "SimulationRate": { "type": "number", "minimum": 0.5, "maximum": 10.0 },
-    "SimulationStartRequest": {
-      "type": "object",
-      "required": ["operation_key", "model_id", "expected_model_version", "expected_source"],
-      "additionalProperties": false,
-      "properties": {
-        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
-        "model_id": { "type": "string", "pattern": "\\S" },
-        "expected_model_version": { "type": "string", "pattern": "\\S" },
-        "expected_source": { "$ref": "#/$defs/Provider" },
-        "requests_per_second": { "$ref": "#/$defs/SimulationRate", "default": 2.0 }
-      }
-    },
-    "SimulationControlRequest": {
-      "type": "object",
-      "required": ["action"],
-      "additionalProperties": false,
-      "properties": {
-        "action": { "enum": ["pause", "resume", "stop", "set_speed"] },
-        "requests_per_second": { "$ref": "#/$defs/SimulationRate" }
-      },
-      "if": { "properties": { "action": { "const": "set_speed" } } },
-      "then": { "required": ["requests_per_second"] },
-      "else": { "not": { "required": ["requests_per_second"] } }
-    },
-    "SimulationSnapshot": {
-      "type": "object",
-      "required": [
-        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source",
-        "state", "effective_requests_per_second", "sample_count", "saved_count", "failed_count",
-        "inference_failed_count", "storage_failed_count", "progress_incomplete", "failure_reason"
-      ],
-      "properties": {
-        "run_id": { "type": "string" },
-        "mode": { "const": "simulation" },
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "bundle_id": { "type": "string" },
-        "input_source": {
-          "type": "object",
-          "required": ["sample_pack_id", "dataset_revision", "split", "split_id"],
-          "properties": {
-            "sample_pack_id": { "type": "string" },
-            "dataset_revision": { "type": ["string", "null"] },
-            "split": { "enum": ["test", null] },
-            "split_id": { "type": ["string", "null"] }
-          }
-        },
-        "state": { "enum": [
-          "starting", "running", "pausing", "paused", "stopping", "stopped", "completed", "interrupted", "failed"
-        ] },
-        "effective_requests_per_second": { "type": ["number", "null"], "minimum": 0 },
-        "sample_count": { "type": "integer", "minimum": 0 },
-        "saved_count": { "type": "integer", "minimum": 0 },
-        "failed_count": { "type": "integer", "minimum": 0 },
-        "inference_failed_count": { "type": "integer", "minimum": 0 },
-        "storage_failed_count": { "type": "integer", "minimum": 0 },
-        "progress_incomplete": { "type": "boolean" },
-        "failure_reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] }
-      }
-    },
-    "CurrentSimulation": {
-      "anyOf": [{ "$ref": "#/$defs/SimulationSnapshot" }, { "type": "null" }]
-    },
-    "BulkStartRequest": {
-      "type": "object",
-      "required": ["operation_key", "staging_id", "model_id", "expected_model_version", "expected_source"],
-      "additionalProperties": false,
-      "properties": {
-        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
-        "staging_id": { "type": "string", "pattern": "\\S" },
-        "model_id": { "type": "string", "pattern": "\\S" },
-        "expected_model_version": { "type": "string", "pattern": "\\S" },
-        "expected_source": { "$ref": "#/$defs/Provider" }
-      }
-    },
-    "BulkTimestamp": {
-      "type": "string", "format": "date-time",
-      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z(?![\\s\\S])"
-    },
-    "BulkRunSnapshot": {
-      "type": "object",
-      "required": [
-        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "state",
-        "created_at", "updated_at", "finished_at", "validation", "counts", "observed", "evaluation", "progress_incomplete",
-        "failure_reason", "items"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "run_id": { "type": "string" },
-        "mode": { "const": "bulk" },
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "bundle_id": { "type": "string" },
-        "input_source": {
-          "type": "object", "required": ["staging_id", "file_name"], "additionalProperties": false,
-          "properties": { "staging_id": { "type": "string" }, "file_name": { "type": "string" } }
-        },
-        "state": { "enum": ["starting", "running", "completed", "interrupted", "failed"] },
-        "created_at": { "$ref": "#/$defs/BulkTimestamp" },
-        "updated_at": { "$ref": "#/$defs/BulkTimestamp" },
-        "finished_at": { "anyOf": [{ "$ref": "#/$defs/BulkTimestamp" }, { "type": "null" }] },
-        "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
-        "counts": {
-          "type": "object",
-          "required": [
-            "data_records", "rejected_at_validation", "submitted_for_inference", "predicted", "failed_at_inference",
-            "saved", "failed_at_save"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
-            "rejected_at_validation": { "type": "integer", "minimum": 0, "maximum": 999 },
-            "submitted_for_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "predicted": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "failed_at_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "saved": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "failed_at_save": { "type": "integer", "minimum": 0, "maximum": 1000 }
-          }
-        },
-        "observed": {
-          "type": "object",
-          "required": ["verdict_counts", "category_counts", "verdict_denominator", "complete"],
-          "additionalProperties": false,
-          "properties": {
-            "verdict_counts": {
-              "type": "object", "required": ["normal", "malicious"], "additionalProperties": false,
-              "properties": {
-                "normal": { "type": "integer", "minimum": 0, "maximum": 1000 },
-                "malicious": { "type": "integer", "minimum": 0, "maximum": 1000 }
-              }
-            },
-            "category_counts": {
-              "type": "object", "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 1000 }
-            },
-            "verdict_denominator": { "type": "integer", "minimum": 0, "maximum": 1000 },
-            "complete": { "type": "boolean" }
-          }
-        },
-        "evaluation": { "$ref": "#/$defs/BulkEvaluation" },
-        "progress_incomplete": { "type": "boolean" },
-        "failure_reason": {
-          "type": ["object", "null"], "required": ["code"], "additionalProperties": false,
-          "properties": { "code": { "enum": ["PREDICTION_FAILED", "STORAGE_FAILED", "INTERNAL_ERROR"] } }
-        },
-        "items": {
-          "type": "object",
-          "required": ["rows", "matching_count", "page", "page_size", "total_pages"],
-          "additionalProperties": false,
-          "properties": {
-            "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/BulkItem" } },
-            "matching_count": { "type": "integer", "minimum": 1, "maximum": 1000 },
-            "page": { "type": "integer", "minimum": 1 },
-            "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
-            "total_pages": { "type": "integer", "minimum": 1, "maximum": 1000 }
-          }
-        }
-      }
-    },
-    "BulkEvaluation": {
-      "type": "object",
-      "required": [
-        "eligible_for_evaluation", "coverage_denominator", "accuracy", "macro_f1", "included_class_ids",
-        "reference_support", "complete", "unavailable_reason"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "eligible_for_evaluation": { "type": "integer", "minimum": 0, "maximum": 1000 },
-        "coverage_denominator": { "type": "integer", "minimum": 0, "maximum": 1000 },
-        "accuracy": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-        "macro_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-        "included_class_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
-        "reference_support": {
-          "type": "array",
-          "items": {
-            "type": "object", "required": ["class_id", "support"], "additionalProperties": false,
-            "properties": {
-              "class_id": { "type": "string" },
-              "support": { "type": "integer", "minimum": 0, "maximum": 1000 }
-            }
-          }
-        },
-        "complete": { "type": "boolean" },
-        "unavailable_reason": { "enum": [null, "no_eligible_predictions", "class_order_unavailable"] }
-      },
-      "if": { "properties": { "eligible_for_evaluation": { "const": 0 } } },
-      "then": { "properties": {
-        "accuracy": { "type": "null" }, "macro_f1": { "type": "null" },
-        "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 },
-        "unavailable_reason": { "const": "no_eligible_predictions" }
-      } },
-      "else": { "properties": {
-        "accuracy": { "type": "number" }, "macro_f1": { "type": "number" },
-        "unavailable_reason": { "enum": [null, "class_order_unavailable"] }
-      },
-        "if": { "properties": { "unavailable_reason": { "const": "class_order_unavailable" } } },
-        "then": { "properties": { "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 } } },
-        "else": { "properties": { "included_class_ids": { "minItems": 1 }, "reference_support": { "minItems": 1 } } }
-      }
-    },
-    "BulkItem": {
-      "type": "object",
-      "required": [
-        "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "inference_reason",
-        "save_state", "save_reason",
-        "prediction", "request_id", "alert_id", "reference_label", "reference_class_id", "evaluation_eligible",
-        "evaluation_exclusion_reason"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "run_item_id": { "type": "string" },
-        "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
-        "validation_state": { "enum": ["valid", "rejected"] },
-        "validation_reason": { "enum": [null, "blank_request", "request_too_large"] },
-        "inference_state": { "enum": ["pending", "succeeded", "failed", "skipped"] },
-        "inference_reason": { "enum": [null, "prediction_failed"] },
-        "save_state": { "enum": ["pending", "saved", "failed", "not_applicable"] },
-        "save_reason": { "enum": [null, "storage_failed"] },
-        "prediction": { "anyOf": [{ "$ref": "#/$defs/BulkPrediction" }, { "type": "null" }] },
-        "request_id": { "type": ["string", "null"] },
-        "alert_id": { "type": ["string", "null"] },
-        "reference_label": { "type": ["string", "null"] },
-        "reference_class_id": { "type": ["string", "null"] },
-        "evaluation_eligible": { "type": "boolean" },
-        "evaluation_exclusion_reason": { "enum": [null, "absent_reference_label", "unrecognized_reference_label"] }
-      },
-      "allOf": [
-        { "if": { "properties": { "validation_state": { "const": "rejected" } } },
-          "then": { "properties": {
-            "validation_reason": { "type": "string" }, "inference_state": { "const": "skipped" }
-          } },
-          "else": { "properties": { "validation_reason": { "type": "null" }, "inference_state": { "not": { "const": "skipped" } } } } },
-        { "if": { "properties": { "inference_state": { "const": "succeeded" } } },
-          "then": { "properties": { "prediction": { "$ref": "#/$defs/BulkPrediction" }, "save_state": { "enum": ["saved", "failed"] } } },
-          "else": { "properties": { "prediction": { "type": "null" } } } },
-        { "if": { "properties": { "inference_state": { "const": "pending" } } },
-          "then": { "properties": { "save_state": { "const": "pending" } } } },
-        { "if": { "properties": { "inference_state": { "enum": ["skipped", "failed"] } } },
-          "then": { "properties": { "save_state": { "const": "not_applicable" } } } },
-        { "if": { "properties": { "inference_state": { "const": "failed" } } },
-          "then": { "properties": { "inference_reason": { "const": "prediction_failed" } } },
-          "else": { "properties": { "inference_reason": { "type": "null" } } } },
-        { "if": { "properties": { "save_state": { "const": "failed" } } },
-          "then": { "properties": { "save_reason": { "const": "storage_failed" } } },
-          "else": { "properties": { "save_reason": { "type": "null" } } } },
-        { "if": { "properties": { "save_state": { "const": "saved" } } },
-          "then": {
-            "properties": { "request_id": { "type": "string", "minLength": 1 }, "inference_state": { "const": "succeeded" } },
-            "if": { "properties": { "prediction": { "properties": { "classification": { "const": "malicious" } } } } },
-            "then": { "properties": { "alert_id": { "type": "string", "minLength": 1 } } },
-            "else": { "properties": { "alert_id": { "type": "null" } } }
-          },
-          "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } } }
-      ]
-    },
-    "BulkPrediction": {
-      "$ref": "#/$defs/PredictionFields",
-      "required": ["analyzed_at"],
-      "unevaluatedProperties": false,
-      "properties": {
-        "analyzed_at": { "$ref": "#/$defs/BulkTimestamp" }
-      }
-    },
-    "BulkApiError": {
-      "$ref": "#/$defs/ApiError",
-      "unevaluatedProperties": false,
-      "properties": {
-        "error": {
-          "additionalProperties": false,
-          "properties": {
-            "code": { "enum": [
-              "INVALID_HOST", "ORIGIN_FORBIDDEN", "UNSUPPORTED_MEDIA_TYPE", "PAYLOAD_TOO_LARGE", "INVALID_INPUT",
-              "INVALID_JSON", "OPERATION_KEY_CONFLICT", "OPERATION_IN_PROGRESS", "STAGING_ALREADY_USED",
-              "RECORD_NOT_FOUND", "UNKNOWN_MODEL", "MODEL_UNAVAILABLE", "MODEL_REVISION_MISMATCH", "STORAGE_FAILED",
-              "INTERNAL_ERROR", "METHOD_NOT_ALLOWED", "HTTP_ERROR"
-            ] },
-            "message": { "minLength": 1 }
-          }
-        }
-      }
-    },
-    "SavedAlertsPage": {
-      "type": "object",
-      "required": ["rows", "matching_count", "page", "page_size", "total_pages", "scope", "as_of_commit_seq"],
-      "additionalProperties": false,
-      "properties": {
-        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedAlertRow" } },
-        "matching_count": { "type": "integer", "minimum": 0 },
-        "page": { "type": "integer", "minimum": 1 },
-        "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
-        "total_pages": { "type": "integer", "minimum": 0 },
-        "scope": {
-          "type": "object",
-          "required": ["from_ts", "to_ts", "provider", "run_id"],
-          "additionalProperties": false,
-          "properties": {
-            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
-            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
-            "provider": { "enum": ["trained", "mock", "all"] },
-            "run_id": { "type": ["string", "null"] }
-          }
-        },
-        "as_of_commit_seq": { "type": "integer", "minimum": 0 }
-      }
-    },
-    "SavedAlertRow": {
-      "type": "object",
-      "required": [
-        "alert_id", "request_id", "category", "category_label", "analyzed_at", "endpoint",
-        "confidence", "mode", "model_id", "model_version", "source", "run_id"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "alert_id": { "type": "string" },
-        "request_id": { "type": "string" },
-        "category": { "type": "string" },
-        "category_label": { "type": ["string", "null"] },
-        "analyzed_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp" },
-        "endpoint": { "type": ["string", "null"] },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "mode": { "enum": ["manual", "simulation", "bulk"] },
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "run_id": { "type": ["string", "null"] }
-      }
-    },
-    "SavedRequestSummary": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "request_id", "analyzed_at", "method", "endpoint", "mode", "model_id", "model_name", "model_version",
-        "source", "verdict", "class_id", "class_label", "confidence", "inference_time_ms", "run_id"
-      ],
-      "properties": {
-        "request_id": { "type": "string" },
-        "analyzed_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp" },
-        "method": { "type": "string" },
-        "endpoint": { "type": ["string", "null"] },
-        "mode": { "enum": ["manual", "simulation", "bulk"] },
-        "model_id": { "$ref": "#/$defs/ModelId" },
-        "model_name": { "type": "string" },
-        "model_version": { "type": "string" },
-        "source": { "$ref": "#/$defs/Provider" },
-        "verdict": { "enum": ["normal", "malicious"] },
-        "class_id": { "type": "string" },
-        "class_label": { "type": ["string", "null"] },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-        "inference_time_ms": { "type": "number", "minimum": 0 },
-        "run_id": { "type": ["string", "null"] }
-      }
-    },
-    "SavedRequestDetail": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["summary", "request_text", "request_text_availability", "reference_label", "alert_id"],
-      "properties": {
-        "summary": { "$ref": "#/$defs/SavedRequestSummary" },
-        "request_text": { "type": ["string", "null"] },
-        "request_text_availability": { "enum": ["available", "unavailable"] },
-        "reference_label": { "type": ["string", "null"] },
-        "alert_id": { "type": ["string", "null"] }
-      },
-      "if": { "properties": { "request_text_availability": { "const": "available" } } },
-      "then": { "properties": { "request_text": { "type": "string" } } },
-      "else": { "properties": { "request_text": { "type": "null" } } }
-    },
-    "SavedAlertDetail": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["summary", "request", "request_availability"],
-      "properties": {
-        "summary": { "$ref": "#/$defs/SavedAlertRow" },
-        "request": { "anyOf": [{ "$ref": "#/$defs/SavedRequestSummary" }, { "type": "null" }] },
-        "request_availability": { "enum": ["available", "unavailable"] }
-      },
-      "if": { "properties": { "request_availability": { "const": "available" } } },
-      "then": { "properties": { "request": { "type": "object" } } },
-      "else": { "properties": { "request": { "type": "null" } } }
-    },
-    "SavedAlertScopeBound": {
-      "description": "A normalized UTC query bound with exactly three fractional digits, or null.",
-      "anyOf": [{ "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }, { "type": "null" }]
-    },
-    "SavedAlertUtcTimestamp": {
-      "type": "string",
-      "description": "Normalized UTC with three fractional digits, or six when a saved timestamp includes submillisecond precision. The server validates leap-second instants.",
-      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)\\.[0-9]{3}((?!000Z)[0-9]{3})?Z(?![\\s\\S])"
-    },
-    "ApiError": {
-      "type": "object",
-      "required": ["error"],
-      "properties": {
-        "error": {
-          "type": "object",
-          "required": ["code", "message"],
-          "properties": {
-            "code": { "type": "string" },
-            "message": { "type": "string" }
-          }
-        }
-      }
-    }
-  }
-}
-```
 
 ### Errors and readiness
 
@@ -816,6 +172,7 @@ Use the named `$defs` entry for each body. The runtime verifies class membership
 | `400` | `INVALID_JSON` | The request body cannot be decoded as JSON. |
 | `403` | `ORIGIN_FORBIDDEN` | A mutation supplies an Origin other than the configured dashboard origin. |
 | `404` | `RECORD_NOT_FOUND` | The requested API resource or saved record is not found. |
+| `404` | `EVIDENCE_FILE_UNAVAILABLE` | The requested indexed evidence file cannot be downloaded. |
 | `405` | `METHOD_NOT_ALLOWED` | The route does not accept the supplied HTTP method. |
 | `413` | `REQUEST_TOO_LARGE` | Decoded manual request text exceeds 65,536 UTF-8 bytes. |
 | `413` | `PAYLOAD_TOO_LARGE` | A CSV upload exceeds the content, multipart body, or data record limit. |
@@ -864,10 +221,13 @@ The table lists published backend capabilities and the wire details still owned 
 | Read bulk status and results | Run ID and optional page selection. | Validation, progress, observed counts and a page of item outcomes. | [`GET /api/v1/runs/bulk/{run_id}`](#start-and-read-a-staged-bulk-run). |
 | Search Request History | Optional search, filters, sort, page and commit cutoff. | Saved request summaries and matching count. | [`POST /api/v1/requests/query`](#search-request-history). |
 | Read Live Stream | Optional run ID for bootstrap, or explicit run ID and cursor for catch-up and waiting count. | Saved simulation results and run context. | [`GET /api/v1/traffic/live`](#read-live-stream). |
-| [Read a saved request or alert](#read-saved-request-and-alert-details) | Opaque request or alert ID. | Detail and exact record linkage. | `GET /api/v1/requests/{request_id}` or `GET /api/v1/alerts/{alert_id}`. |
-| Read Overview activity | Time range and applicable provider/run scope. | Scoped confirmed traffic and recent alerts. Benchmark uses independent evidence. | Open D6. |
-| Read Threat Analysis | Time, predicted category, endpoint including unknown, applicable provider/run scope and alert page. | Scoped totals, bins, distributions and paginated alerts. | Open D4–D6. |
-| Read benchmark, experiments or a file | Installed evidence and any selected model or indexed entry. | Benchmark and experiment metadata, readiness and indexed local files. | Open D7. |
+| [Read Request Detail](#read-saved-request-and-alert-details) | Opaque request ID. | Captured prediction, saved request evidence and linked alert ID. | `GET /api/v1/requests/{request_id}`. |
+| [Read Alert Detail](#read-saved-request-and-alert-details) | Opaque alert ID. | Saved alert and exact related request ID and summary. | `GET /api/v1/alerts/{alert_id}`. |
+| List saved alerts | Optional time, category, safe endpoint selector, provider, run, cutoff and page. | Matching count and paginated alert rows. | [`GET /api/v1/alerts`](#list-saved-alerts). |
+| Read Overview activity | Time, provider, run and cutoff scope, plus optional benchmark model. | Scoped saved activity and recent alerts, component readiness and benchmark availability. | [`GET /api/v1/overview`](#read-overview). |
+| Read Threat Analysis | Optional saved alert filters and snapshot cutoff. | Scoped totals, bins, distributions and alert drill-down filters. | [`GET /api/v1/threats/summary`](#read-threat-summary). |
+| Read benchmark | Installed benchmark evidence. | Verified provenance, revision status, validation recommendation, and held-out comparison and model detail. | [`GET /api/v1/benchmark`](#read-benchmark-identity). |
+| Read experiments or an evidence file | Installed evidence and any selected model or indexed entry. | Experiment metadata and indexed local files. | [Benchmark exports](#read-exported-computational-experiment-and-dataset-preparation-records) and [indexed files](#download-indexed-evidence-files). |
 
 ### Tracked submissions and save receipts
 
@@ -1573,17 +933,54 @@ Unreadable snapshot response, `500`
 | Saved alerts | Filter by time, predicted category and endpoint, including unknown, with applicable provider and run scope. Page newest-first results. |
 | Detail lookup | Resolve by opaque ID independently of current filters and model selection. Distinguish absent records, unavailable evidence and failed reads. |
 
-The backend owns scope, filtering, sorting and pagination. Continue a list within its active scope and restart at the first page when filters change. D4 and D5 cover safe search transport, pagination, consistency during inserts and invalid or stale page behavior.
+The backend owns scope, filtering, sorting and pagination. Keep the returned effective provider, cutoff, filters and ordering for later pages. To refresh or change filters, request page 1 with the cutoff omitted. A supplied cutoff can be any nonnegative sequence at or below the current database-wide request high-water mark, including zero or a gap. A future cutoff is invalid. A pinned read excludes later inserts. Each aggregate read generates its own `read_at` independently of the cutoff. `analyzed_at` is the saved event time and can precede the event time of an earlier commit.
+
+#### B6 wire schemas and examples
+
+Schema names refer to `#/$defs` in the [Draft 2020-12 JSON schemas](#json-schemas). Query schemas describe decoded parameter values. On the wire, send each listed query parameter at most once, encode integers as unsigned ASCII decimal digits, and omit optional parameters you are leaving unset. Path schemas describe the decoded ID parameter. The field tables and route rules below specify transport and runtime checks such as byte limits, combined offsets, timestamp ordering and stored ID lookups.
+
+| Operation | Request schema | `200` response schema | Checked example cases |
+| --- | --- | --- | --- |
+| [Request History](#search-request-history) | `RequestHistoryQuery` body | `RequestHistoryPage` | `history-empty`, `history-first-page`, `history-pinned-page`, `history-refresh` |
+| [Live Stream](#read-live-stream) | `LiveStreamQuery` query | `LiveStreamResponse` | `live-empty`, `live-bootstrap`, `live-paused`, `live-catch-up` |
+| [Saved alerts](#list-saved-alerts) | `SavedAlertsQuery` query | `SavedAlertsPage` | `alerts-empty`, `alerts-unknown` |
+| [Request Detail](#read-saved-request-and-alert-details) | `SavedRequestDetailPath` path | `SavedRequestDetail` | `request-detail-simulation`, `request-evidence-unavailable`, `request-missing` |
+| [Alert Detail](#read-saved-request-and-alert-details) | `SavedAlertDetailPath` path | `SavedAlertDetail` | `alert-detail-simulation`, `alert-evidence-unavailable`, `alert-missing` |
+| [Threat Analysis](#read-threat-summary) | `ThreatSummaryQuery` query | `ThreatSummary` | `threats-empty`, `threats-drill-down` |
+| [Overview](#read-overview) | `OverviewQuery` query | `OverviewResponse` | `overview-partial` |
+
+The [checked example file](examples/b6-api.json) gives the method, relative path, decoded request values, HTTP status and complete JSON response. The backend handoff explains the fixture IDs and links the [I2 interaction examples](PHASE_B6_HANDOFF.md#i2-integration-examples). Error cases use the `B6ApiError` schema.
+
+#### B6 validation and safe errors
+
+Every B6 route checks Host first. For Request History, the supplied Origin check follows Host. A missing Origin is accepted and a supplied Origin must match the configured dashboard origin exactly. The seven operations include six GET routes, which do not apply the mutation Origin guard. All versioned successes and failures return `Cache-Control: no-store`. JSON responses use `application/json`.
+
+| When the check fails | Outcome |
+| --- | --- |
+| Host is missing, repeated or outside the configured loopback listener | `400 INVALID_HOST` |
+| Request History has a repeated or disallowed Origin | `403 ORIGIN_FORBIDDEN` |
+| Request History lacks exactly one `Content-Type` with media type `application/json` | `415 UNSUPPORTED_MEDIA_TYPE` |
+| Request History supplies URL query fields | `422 INVALID_INPUT`, before body decoding |
+| Request History has malformed UTF-8 or JSON, including non-JSON numeric constants | `400 INVALID_JSON` |
+| Duplicate body fields, unknown or invalid parameters, invalid sort, bounds, page, cutoff or cursor | `422 INVALID_INPUT` |
+| Overview supplies an unsupported `selected_model_id` | `422 UNKNOWN_MODEL`, after query shape and duplicate checks and before saved scope resolution |
+| Required run, endpoint representative, request or alert lookup misses | `404 RECORD_NOT_FOUND` |
+| Required storage read fails | `500 STORAGE_FAILED`. Overview reports a saved-section failure within its `200` response. |
+| Unexpected unhandled failure | `500 INTERNAL_ERROR` |
+
+A valid saved table request resolves the cutoff before run and endpoint representative lookups. Scope validation uses an inclusive `from_ts` and exclusive `to_ts`, with the start strictly before the end when both are present. Use an RFC 3339 timestamp with explicit offset and zero to three fractional digits. The server checks the date, offset conversion and recognized leap-second instants. Returned bounds use UTC with three digits. Saved analyzed times use three digits, or six when needed for captured submillisecond precision.
+
+The safe error envelope contains only `error.code` and `error.message`. Errors and backend diagnostics omit supplied request text, search terms, endpoint text and private exception details. The supported backend launcher disables access logs to keep raw URLs out of diagnostics.
 
 [TR-STORE-01–03](TRD.md#analysis-and-persistence) · [Traffic and history](EXPERIENCE.md#live-traffic--request-history) · [Threat Analysis](EXPERIENCE.md#threat-analysis)
 
 #### Search Request History
 
-Send a UTF-8 JSON object to `POST /api/v1/requests/query` with `Content-Type: application/json`. All fields are optional and filters combine with AND. Send `search` in the JSON body. Search checks a literal substring of the saved request text or parsed endpoint, folds ASCII case and compares other characters exactly. The decoded value may use up to 1,024 UTF-8 bytes before trimming whitespace. Blank values match as an omitted search.
+Send a UTF-8 JSON object to `POST /api/v1/requests/query` with `Content-Type: application/json`. All fields are optional and filters combine with AND. JSON null is accepted for search, filters and cutoff, with the same meaning as omission. Sort and pagination fields require their declared values when supplied. Send `search` in the JSON body. Search checks a literal substring of the saved request text or parsed endpoint, folds ASCII case and compares other characters exactly. The decoded value may use up to 1,024 UTF-8 bytes before trimming whitespace. Blank values match as an omitted search.
 
 Filter by `mode` (`manual`, `simulation`, `bulk`), `model_id` (`logistic_regression`, `decision_tree`, `ann`), `verdict` (`normal`, `malicious`), or `category` (the exact saved malicious class ID). `from_ts` is inclusive and `to_ts` is exclusive. Each supplied bound uses an explicit offset and zero to three fractional digits, and the server normalizes bounds to UTC. If both are present, the start must precede the end. `provider` accepts `trained`, `mock`, and `all`. With `run_id` and an omitted provider, use the saved run's provider. Without a run or provider, use `mock` for a mock-only population at the cutoff and `trained` otherwise. The provider default is determined before applying filters.
 
-Sort by `timestamp` (default), `confidence`, or `inference_time_ms`. `sort_order` accepts `asc` or `desc` (default). Ties use descending request commit sequence in both directions. `page` starts at 1. `page_size` defaults to 25 and accepts up to 100. Supply the previous `as_of_commit_seq` with the same filters and sort for subsequent pages. Omit it for a fresh read at the database-wide high-water sequence. The cutoff, count and rows are read from one SQLite snapshot.
+Sort by `timestamp` (default), `confidence`, or `inference_time_ms`. `sort_order` accepts `asc` or `desc` (default). Ties use descending request commit sequence in both directions. `page` defaults to 1. `page_size` defaults to 25 and accepts up to 100. `page`, `page_size` and a non-null `as_of_commit_seq` use JSON integer syntax such as `1`. The cutoff, count and rows are read from one SQLite snapshot.
 
 Each row has `request_id`, `analyzed_at`, `method`, `endpoint`, `mode`, `model_id`, `model_name`, `model_version`, `source`, `verdict`, `class_id`, `class_label`, `confidence`, `inference_time_ms` and `run_id`. The timestamp is UTC. The method is `UNKNOWN` when unavailable. The endpoint, captured class label and run ID are nullable. Model name, revision, provider and class values come from the saved prediction. Older predictions saved before model name capture use the canonical name for the stored model ID. Request Detail provides full request text and any reference label.
 
@@ -1601,7 +998,7 @@ An empty database returns the following for `{}`. A page past the end has empty 
 }
 ```
 
-Unsupported media returns `415 UNSUPPORTED_MEDIA_TYPE`. Malformed JSON returns `400 INVALID_JSON`. Invalid input, duplicate fields, URL parameters, invalid cutoffs, and offsets above SQLite's signed 64-bit maximum return `422 INVALID_INPUT`. An unknown run returns `404 RECORD_NOT_FOUND`. A known run with no matches returns an empty page. A required storage read failure returns `500 STORAGE_FAILED`. Versioned responses use `Cache-Control: no-store` and the v1 Host and supplied-Origin checks apply.
+An unknown run returns `404 RECORD_NOT_FOUND`. A known run with no matches returns an empty page. The offset `(page - 1) * page_size` must fit a signed 64-bit SQLite integer. See [B6 validation and safe errors](#b6-validation-and-safe-errors).
 
 #### Read Live Stream
 
@@ -1613,7 +1010,7 @@ Unsupported media returns `415 UNSUPPORTED_MEDIA_TYPE`. Malformed JSON returns `
 | Catch up | Supply `run_id` and `after_commit_seq`. | Return up to `limit` rows strictly after the cursor in ascending commit order. `next_commit_seq` is the last delivered sequence, or the supplied cursor when the batch is empty. `waiting_count` counts all matching rows after the supplied cursor. `has_more` indicates that some rows remain after the batch. |
 | Count while display is paused | Supply `run_id`, `after_commit_seq`, and `count_only=true`. | `rows` is empty and `next_commit_seq` stays at the supplied cursor. `waiting_count` counts all matching rows after the cursor and `has_more` is true when that count is positive. |
 
-An unscoped bootstrap uses the [current-or-most-recent simulation selection](#simulation-and-run-recovery). Explicit simulation IDs remain readable through terminal states, including `interrupted`. The response includes `run_id`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `rows`, `next_commit_seq`, `waiting_count`, and `has_more`. When no simulation exists, the six run fields are null, the batch is empty, and the cursor is `0`. A selected simulation awaiting its first save has populated run fields with the same empty batch and cursor. Each row uses the [Request History summary](#search-request-history) with the addition of `commit_seq`.
+An unscoped bootstrap uses the [current-or-most-recent simulation selection](#simulation-and-run-recovery). Explicit simulation IDs remain readable through terminal states, including `interrupted`. The response includes `run_id`, `state`, `model_id`, `model_version`, `source`, `bundle_id`, `rows`, `next_commit_seq`, `waiting_count`, and `has_more`. When no simulation exists, the six run fields are null, the batch is empty, and the cursor is `0`. A selected simulation awaiting its first save has populated run fields with the same empty batch and cursor. Each row uses the [Request History summary](#search-request-history) with the addition of its positive, database-wide `commit_seq`. Other modes and runs can leave gaps in a simulation's commit sequence.
 
 `after_commit_seq` is an unsigned decimal integer from `0` through `9223372036854775807`. Use `0` to read from the start of the selected run. A positive cursor must identify a still-saved row in that run. Keep a separate cursor for each run, and use the returned `next_commit_seq` for the next catch-up batch. Run selection, cursor validation, rows and counts use one SQLite read snapshot. Polling leaves simulation dispatch and run state untouched.
 
@@ -1639,7 +1036,7 @@ An absent run or representative alert returns `404 RECORD_NOT_FOUND`. A represen
 
 #### Read saved request and alert details
 
-`GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` read one committed record by its exact ID. IDs use one or more ASCII letters, digits, `_`, or `-`. Each read uses one SQLite snapshot and has no list scope or model selection parameters. The reads use the captured prediction and alert metadata and work when inference is unavailable.
+`GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` read one committed record by its exact ID. IDs use one or more ASCII letters, digits, `_`, or `-`. Each read uses one SQLite snapshot and ignores query parameters, including any list scope or model selection. The reads use the captured prediction and alert metadata and work when inference is unavailable.
 
 Request Detail follows `#/$defs/SavedRequestDetail`. Its `summary` has the [Request History row fields](#search-request-history). `request_text` preserves all original characters and line breaks. When the text is unavailable, `request_text_availability` is `unavailable` and `request_text` is null. The optional stored `reference_label` is separate from `summary.verdict` and the predicted class. `alert_id` contains the saved link when present. A normal prediction has a null `alert_id`.
 
@@ -1650,26 +1047,128 @@ An available request text or related request summary has availability `available
 ### Overview, Threat Analysis and readiness
 
 - **Readiness** (`GET /api/v1/readiness`) uses the [component readiness contract](#read-component-readiness-d6-b2) (`#/$defs/ReadinessResponse`). Model discovery has its own published route. The demo requires matching benchmark evidence even when inference is available independently.
-- **Overview** derives total, normal and malicious prediction counts, malicious share, mean inference time and its contributing count, traffic time bins, attack-category counts and recent alerts from confirmed records. The share denominator is all saved successfully classified predictions in scope. A zero denominator displays N/A. Use the same scope for drill-downs. The independently loaded benchmark snapshot shows matching held-out accuracy and macro F1 for the selected revision and identifies the split.
-- **Threat Analysis** uses the same saved alert population for total alerts, distinct detected categories, time bins, ranked categories, ranked known endpoints, unknown endpoint count and paginated alerts. Bin selection applies the corresponding time scope. Include interval and zone context so drill-downs reproduce the counts. Preserve applicable time, provider and run scope across reads and their drill-downs.
+- **Overview** uses the [Overview response](#read-overview) for saved prediction counts, traffic bins, categories, recent alerts, readiness and the selected model's benchmark availability.
+- **Threat Analysis** uses the [threat summary](#read-threat-summary) and [saved alerts](#list-saved-alerts) from the same saved alert population. Bin selection applies the corresponding time scope. Include the interval and zone context so drill-downs reproduce the counts.
 
-Logical example of Overview counters for a scope with one saved normal prediction
+#### Read threat summary
 
-```json
-{
-  "totalPredictions": 1,
-  "normalPredictions": 1,
-  "maliciousPredictions": 0,
-  "maliciousShare": 0,
-  "meanInferenceTimeMs": 1.4,
-  "meanInferenceSampleCount": 1,
-  "recentAlerts": []
-}
-```
+`GET /api/v1/threats/summary` accepts the [saved alert filters](#list-saved-alerts) and rejects paging parameters. Its response follows `#/$defs/ThreatSummary`. `scope` contains the normalized time and alert filters and the effective `provider`. An omitted filter is represented as null. All aggregates, `has_saved_traffic` and `as_of_commit_seq` come from one SQLite snapshot. `read_at` marks the read in UTC. `has_saved_traffic` checks for any saved prediction at the cutoff in the effective provider and run population, regardless of time, category and endpoint filters.
+
+`total_alerts` includes alerts with unknown endpoints. `distinct_categories` counts captured category IDs. The `categories` and `known_endpoints` arrays rank by descending count, with category ID or exact endpoint text in ascending order for ties. A category takes the first non-null captured label by linked request commit sequence, or null if none is available. Each `endpoint_filter` is the alert ID with the lowest linked request commit sequence in its scoped endpoint bucket. `unknown_endpoint_count` counts null endpoints, which also contribute to timelines and category counts.
+
+Pass the top-level `alert_filter` directly as query parameters to `GET /api/v1/alerts` for the total. Each bin, category and known endpoint provides its narrowed `alert_filter`. The `unknown_endpoint_filter` uses `endpoint=unknown` when the count is positive and is null when the count is zero. All drill-downs retain the effective provider, run, cutoff and other applicable filters. Known endpoint drill-downs use their representative ID and `include_unknown_endpoint=false`, including when the base scope includes unknown endpoints.
+
+Threat Analysis and Overview use UTC half-open bins aligned to the Unix epoch and clipped to the effective bounds. `timeline` returns `zone`, `from_ts`, `to_ts`, `interval_minutes` and `bins`. Choose the first interval that yields at most 120 aligned bins from 1, 5, 15, 60, 360, 1,440 and 10,080 minutes. Then use the smallest fitting whole-week multiple if needed. Bounded ranges include zero-count bins. Open lower bounds start at the oldest matching row rounded down to query precision. Open upper bounds end at the first query millisecond strictly after the newest matching row. At the end of year 9999, the last bin's upper bound stays open because the next millisecond is outside the timestamp range. An open range with no matching rows has no bins and a null interval. Each bin's query uses its exact clipped bounds.
+
+Errors follow the saved alert list contract for invalid filters, unresolved records and unreadable storage. Responses carry `Cache-Control: no-store`.
+
+#### Read Overview
+
+`GET /api/v1/overview` accepts `from_ts`, `to_ts`, `provider`, `run_id` and `as_of_commit_seq` with the [saved alert list scope and cutoff rules](#list-saved-alerts). The optional `selected_model_id` accepts a stable model ID and applies to `benchmark`. The response follows `#/$defs/OverviewResponse`. `scope` contains normalized time bounds, the effective provider and the run ID. Omitted bounds and run IDs appear as null. `read_at` records the read in UTC. The observed activity and recent alerts share one SQLite snapshot and one `as_of_commit_seq`.
+
+`activity.data` gives `total_predictions`, `normal_predictions`, `malicious_predictions`, and `malicious_share` as a fraction of the saved predictions in scope. `mean_inference_time_ms` averages recorded inference durations and `mean_inference_sample_count` gives the number of contributing predictions. An empty selection has zero counts and null share and mean. `has_saved_traffic` checks the effective provider and run population at the cutoff across all dates. `timeline` counts all matching saved predictions using the [shared UTC bin rule](#read-threat-summary). `categories` counts captured category IDs from saved malicious predictions. It ranks by descending count and then ascending category ID, using the first non-null captured label by commit sequence.
+
+Send the activity `history_filter` or a bin's `history_filter` as the JSON body of [Request History](#search-request-history). Pass a category's `alert_filter` to [Threat Analysis](#read-threat-summary) or the [alert list](#list-saved-alerts). `recent_alerts.data` contains the first five alert-list rows in normal list order and an `alert_filter` for the full scoped Threat Analysis summary or alert list. Each row provides its `alert_id` and the linked `request_id` for the [exact saved records](#read-saved-request-and-alert-details). Every drill-down carries the effective provider, cutoff and applicable time bounds and run ID.
+
+`activity`, `recent_alerts` and `readiness` each carry `status`, `reason` and `data`. An `available` section has data and a null reason. An `unavailable` section has null data and a safe reason. If the saved scope cannot be loaded, `scope` and `as_of_commit_seq` are null and both saved-record sections report `STORAGE_FAILED`. If the readiness read fails, its section reports `READINESS_UNAVAILABLE`. A successful `readiness.data` follows the [component readiness contract](#read-component-readiness-d6-b2), including `active_simulation` and each component's own status.
+
+`benchmark` carries `status`, `reason`, `data`, `selected_model_id`, `model` and the bundle-wide `evidence_readiness`. For an available selection, `data` contains the scores, metric reasons, model revision, dataset revision, frozen test split ID, reference sample count and measurement protocol from the selected model's [held-out result](#read-held-out-measurements). Overview checks the selected model's evidence and held-out provenance against the installed trained bundle. Its summary can be available while bundle-wide evidence readiness is unavailable because another model's evidence is stale or missing.
+
+An unavailable benchmark has null `data`. The reason distinguishes an omitted selection (`MODEL_NOT_SELECTED`), an unavailable model (`MODEL_UNAVAILABLE`), unverified or stale selected evidence (`EVIDENCE_UNAVAILABLE`), and matching evidence with unavailable held-out scores (`BENCHMARK_SCORES_UNAVAILABLE`). A failed benchmark section read reports `BENCHMARK_UNAVAILABLE`. Model Benchmark retains readable historical results with their original provenance.
+
+Section failures return `200` with all readable sections. Repeated, unsupported or invalid parameters and invalid cutoffs return `422 INVALID_INPUT`. An unsupported selected model ID returns `422 UNKNOWN_MODEL`. A missing run returns `404 RECORD_NOT_FOUND`. Responses use `Cache-Control: no-store`.
 
 [TR-UI-02–04](TRD.md#dashboard-and-accessibility) · [Overview](EXPERIENCE.md#overview)
 
 ### Benchmark and evidence access
+
+#### Read benchmark identity
+
+`GET /api/v1/benchmark` returns `200` with the verified version-1 identity fields, validation recommendation, held-out results, computational, experiment, and dataset preparation evidence, and the public file index. The response follows `#/$defs/BenchmarkResponse`. The backend verifies the manifest-referenced benchmark artifact and compares the evidence with the installed model registry at startup. Replacing the benchmark artifact or bundle takes effect after a backend restart. See [D7 readiness](#d7-benchmark-evidence-readiness-b26) and the [checked B7 examples](examples/b7-api-v1.json).
+
+The `models` object always includes `logistic_regression`, `decision_tree`, and `ann`. Each entry includes the evidence `model_version` and `source`, plus `installed_revision`, `evidence_revision`, and `evidence_is_current`. A missing revision appears as `null`. When a supported model's evidence entry is absent, `model_version` and `source` are also `null`. An installed mock revision is visible but fails the trained revision check. A shared mismatch in bundle ID, dataset revision, feature or label schema version, ordered features or class definitions, or the frozen test split ID makes every model flag false. A revision mismatch affects only that model. The top-level `evidence_is_current` is true when all three model flags are true.
+
+Readable historical evidence returns `200` with its own provenance and mismatch flags. A verified B2.6 identity-only artifact also returns `200`. Its `measurements` is null, its recommendation and held-out comparison are unavailable, its export record wrappers report missing data, and its file index is empty. Evidence readiness depends on verified matching identity and can be ready when measurements are missing. Inference, storage, and sample-pack readiness are checked independently.
+
+#### Read validation measurements and the recommendation
+
+`measurements.validation` keys readable results by model ID. Each row records the dataset revision, validation split ID and sample count, model version, class and averaging protocol, hardware, software versions, timing protocol, and number of requests timed. Missing or invalid metrics appear as `null` and an actual zero appears as a number. `metric_reasons` maps undefined metrics to recognized `{code, message}` reasons where the evidence supplies a recognized code. A row records its original dataset, split, and model version even if they differ from the installed revisions. Missing or invalid split, model version, or protocol metadata appears as `null`. Rows without readable dataset, sample-count, or measurement-condition provenance are omitted individually. `measurements` is `null` when neither validation nor held-out provenance is readable.
+
+`current_recommendation_available` is true when all three benchmark identity entries are current and their validation rows identify the installed dataset, model revisions, and validation split, with matching sample counts, the installed ordered classes, the same macro averaging protocol, and finite macro F1 scores. The validation split ID must differ from the training and held-out split IDs. `recommendation.recommended_model_ids` contains all highest-scoring model IDs in the order `logistic_regression`, `decision_tree`, `ann`. Ranking compares the numeric literals at their stored precision before conversion for JSON consumers. It uses validation macro F1 independently of held-out score rankings, saved activity, and Bulk Analysis metrics.
+
+When the current recommendation is unavailable, `recommended_model_ids` is empty and `recommendation.reason` contains a v1 `{code, message}` reason. `BENCHMARK_IDENTITY_MISMATCH` takes precedence for missing, mock, or mismatched installed model identities or a mismatch between the validation row and the current dataset or revision. `VALIDATION_UNAVAILABLE` covers missing or incomparable validation rows, splits, protocols, sample counts, or macro F1 scores.
+
+#### Read held-out measurements
+
+`measurements.held_out` includes all three model IDs when any held-out row is readable. Each entry carries a summary `status`, a `reason`, and a `result`. Each result carries the original dataset revision, test split ID, reference sample count, model revision, and measurement protocol where readable. Missing or invalid provenance fields appear as null, including individual fields within a readable protocol. If a result or protocol includes unrecognized fields, the reader keeps its recognized fields and marks the summary unavailable. A missing or wholly unreadable result appears as null. `held_out_comparison` reports the status of the combined result.
+
+| Status | Per-model summary | Combined comparison |
+| --- | --- | --- |
+| `current` | A complete summary uses the verified class order and matches the installed trained evidence identity. | All three summaries are current and have complete aligned details, the same dataset and frozen test split, identical measurement protocols, and matching reference support by class. |
+| `historical` | A complete summary uses the evidence's class order and its provenance differs from the installed trained evidence identity. | All three results are complete and comparable to one another, and one or more disagree with the installed identity. |
+| `unavailable` | A summary is missing, has incomplete provenance or measurements, has no reference samples, or uses a different class order from the evidence. | At least one summary or detail is unavailable, or cohort or protocol differs across results. |
+
+Current statuses carry a null reason. Other statuses carry a safe `{code, message}` reason. `HELD_OUT_UNAVAILABLE` covers incomplete or missing summary measurements or protocol. `HELD_OUT_IDENTITY_MISMATCH` covers historical results. `HELD_OUT_CLASS_ORDER_MISMATCH` covers protocol class order. The comparison also uses `HELD_OUT_DETAIL_UNAVAILABLE` when detail is incomplete or misaligned, and `HELD_OUT_INCOMPARABLE` when cohort or protocol differs. Readable measurements keep their original provenance. The internal `BenchmarkSnapshot.current_held_out_summary(model_id)` selects one matching summary independently of other models and of detail completeness.
+
+All score fields and confusion row shares are fractions in `[0, 1]`. An actual zero is a JSON number. Undefined, omitted, or invalid scores appear as JSON `null` with a reason keyed by field in `metric_reasons`. Non-finite and other invalid values are rejected as measurements. Undefined scores use `UNDEFINED_METRIC` by default. Missing and invalid scores use `METRIC_UNAVAILABLE` and `INVALID_METRIC` and make that summary or detail incomplete.
+
+Multiclass precision, recall, and F1 use the averaging named for each metric in `protocol.averaging`. Macro F1 weights included classes equally. Weighted F1 weights included classes by reference support. Micro averaging pools class counts before calculating the metric. `protocol.undefined_class` records whether undefined class scores contribute zero, are excluded, or leave the aggregate undefined. Attack false-positive rate divides legitimate reference requests predicted malicious by all legitimate reference requests. Attack false-negative rate divides malicious reference requests predicted legitimate by all malicious reference requests. When aligned class support establishes a zero denominator, the reader returns null for an exported rate with `NO_NORMAL_SAMPLES` or `NO_ATTACK_SAMPLES`, respectively.
+
+`per_class` lists precision, recall, F1, and reference support in the verified class order. In `confusion_matrix`, actual classes are rows and predicted classes are columns. Both axes use `class_ids`, in the same verified order. `row_shares` expresses each cell as a share of its actual class's support. Positive-support shares must match their count divided by row support within an absolute tolerance of `1e-9`. A zero-support row has only null shares and one `ZERO_REFERENCE_SUPPORT` reason keyed by class ID in `row_share_reasons`. Each detail block is checked for class alignment and dimensions. The matrix row totals must agree with the per-class support and both must account for the reported reference sample count. Absent, misaligned, or malformed detail blocks appear as null, with a reason in `detail_reasons`. Readable blocks with incomplete metrics or conflicting support retain their values and carry a detail reason.
+
+#### Read exported computational, experiment, and dataset preparation records
+
+The optional `computational`, `experiments`, and `dataset_preparation` members of `benchmark.json` are read independently of validation and held-out results. The API returns these sections for every verified benchmark, including identity-only artifacts. A record uses `{status, reason, record}`. `current` has a null reason. `historical` preserves the record and its original provenance with `EVIDENCE_PROVENANCE_MISMATCH`. `unavailable` carries a null record and `EVIDENCE_RECORD_MISSING` or `EVIDENCE_RECORD_INVALID`. The backend checks and snapshots the export at startup. It serves the exported measurements during reads.
+
+**Computational.** In the artifact, map supported model IDs to objects with `dataset_revision`, `model_version`, `measurement_conditions`, and `metrics`. Conditions contain `hardware`, `software_versions`, and `timing_protocol`. Supply whichever named metrics apply: `training_wall_time`, `peak_training_ram`, `inference_latency`, `throughput`, and `serialized_model_size`. Each metric has `value` and its exported `unit`. Include `cohort` for time, RAM, latency, and throughput measurements. For inference latency, include a nonblank `scope`, such as `preprocessing and prediction` or `prediction only`. An optional `aggregates` map gives named values in the same unit, scope, and cohort. The response includes all three model IDs and adds a status to each model and to each metric of a readable model record.
+
+**Experiments.** In the artifact, map experiment IDs to records with `model_id`, `model_version`, `dataset_revision`, `configuration`, `seed`, `changed_variable`, `cohort`, `protocol`, `measurement_conditions` (`hardware` and `software_versions`), and `results`. Optional `evidence_file_ids` are opaque IDs from the export. The read retains them for linking to indexed evidence. Each result has a `value` and may supply a `unit` or its own `cohort`. Use named results for training and validation curves, optimizer or regularization comparisons, tree depth and complexity, and generalization measurements. Values support scalar measurements, arrays of points, and structured comparisons. The response places individually tagged experiments under `experiments.records` and tags each result. The collection status is `current` if any experiment is current and `historical` if all readable experiments are historical.
+
+**Dataset preparation.** Export `dataset_revision`, `label_schema_version`, ordered `class_ids`, `splits`, and `preprocessing`. Each `train`, `validation`, and `test` split supplies a distinct `split_id`, `size`, and `label_support` whose class counts add up to `size`. Preprocessing includes `feature_schema_version`, ordered `feature_names`, `fit_split_id`, and `preprocessor_sha256` for the shared fitted component. Supply `label_verification`, `cleaning`, `duplicate_grouping`, and `training_subset` as objects where available. Use `training_subset` to retain the measured candidates, resource conditions, selection rationale, and chosen subset. These objects carry exporter context as supplied.
+
+A cohort supplies `split`, `split_id`, and `sample_count`. Its optional `dataset_revision` identifies a different dataset when needed. `train`, `validation`, and `test` match their uniquely identified installed splits. `external` identifies a cohort outside the installed split map and retains its provenance as historical. Model evidence must match the installed benchmark identity, trained revision, and record dataset before it is current. A result with its own cohort is checked against that cohort. Dataset preparation also checks the installed label and feature order, split IDs, training fit split, and fitted preprocessor digest.
+
+A computational model record is current when it has at least one current metric. A current experiment requires a matching experiment cohort and at least one current result. Each child reports its own state. A computational metric remains readable when its primary value or at least one aggregate is readable. Individual missing or invalid observations appear as null with a reason. Invalid optional dataset context appears as null with a reason in `context_reasons`. When names or file IDs are invalid, valid entries remain available and the record carries `aggregates_reason`, `results_reason`, or `evidence_file_ids_reason` as applicable.
+
+Export a measured zero as `0`. Use `value: null` and a `reason` code for an undefined measurement or named result. The API expands recognized codes such as `NO_TIMING_SAMPLES` to a safe `{code, message}` and uses `UNDEFINED_METRIC` otherwise. Non-finite values are invalid. Status and reason wrappers in the response are added by the backend.
+
+#### Download indexed evidence files
+
+Export an optional `files` array in the manifest-referenced benchmark artifact. Each entry supplies `file_id`, `relative_path`, and a nonblank `title`. IDs are case-sensitive and contain 1–128 ASCII letters, digits, underscores, or hyphens. Use a bundle-style relative path with forward slashes under the bundle's `evidence` directory. List only the attachments intended for download, such as runnable notebooks or scripts, run instructions, and exported results.
+
+`GET /api/v1/benchmark` includes `files` in source order. Each listed file has `file_id`, `title`, `availability`, and `url`. Available entries have a relative `/api/v1/evidence/files/{file_id}` URL. Unavailable entries have a null URL. Omitted or malformed file arrays yield an empty list. Entries with an invalid ID or title and all occurrences of duplicate IDs are omitted. A malformed or unreadable path affects only its entry. The public response excludes private paths. The same index contract applies to verified historical evidence.
+
+`GET /api/v1/evidence/files/{file_id}` looks up a unique ID in the index verified at startup. Both routes check file availability against the filesystem when requested. The resolved `evidence` directory must be inside the bundle, and each file must be readable, regular, and strictly below that directory after resolving links. An unknown or ambiguous ID, invalid entry, unverified index, missing or unreadable file, directory, or resolved target outside the root returns `404 EVIDENCE_FILE_UNAVAILABLE` in the v1 error envelope.
+
+A successful download returns `200` with the file's bytes, `Content-Length` in bytes, `Content-Disposition: attachment; filename="<sanitized basename>"`, and `X-Content-Type-Options: nosniff`. The basename replaces characters outside ASCII letters, digits, periods, underscores and hyphens with underscores, trims outer periods, and uses `evidence` if empty. The [checked attachment examples](examples/b7-api-v1.json) include the response headers and base64-encoded bytes.
+
+| Indexed filename extension, case insensitive | `Content-Type` |
+| --- | --- |
+| `.ipynb`, `.json` | `application/json` |
+| `.csv` | `text/csv` |
+| `.tsv` | `text/tab-separated-values` |
+| `.md`, `.txt`, `.py`, `.sh`, `.ps1` | `text/plain` |
+| `.pdf` | `application/pdf` |
+| `.png` | `image/png` |
+| Any other extension or no extension | `application/octet-stream` |
+
+#### B7 safe errors and caching
+
+All three reads use the shared loopback Host guard and `Cache-Control: no-store`. Successful Benchmark and Overview responses and B7 errors use `Content-Type: application/json`. Errors carry only the v1 `error.code` and `error.message` envelope. Overview returns independently available sections under `200` when its benchmark section is unavailable. Invalid Overview queries use its [route-level error rules](#read-overview).
+
+When the benchmark reference or artifact is missing, unreadable, digest-invalid, malformed, or has an unsupported identity schema, `GET /api/v1/benchmark` returns `503 EVIDENCE_UNAVAILABLE`.
+
+```json
+{"error":{"code":"EVIDENCE_UNAVAILABLE","message":"Benchmark evidence is not verified for the installed trained bundle."}}
+```
+
+When an indexed file cannot be served, `GET /api/v1/evidence/files/{file_id}` returns `404 EVIDENCE_FILE_UNAVAILABLE`.
+
+```json
+{"error":{"code":"EVIDENCE_FILE_UNAVAILABLE","message":"The requested evidence file is unavailable."}}
+```
+
+#### Measurement and file contracts
 
 | Logical record | Required data and behavior |
 | --- | --- |
@@ -1679,18 +1178,18 @@ Logical example of Overview counters for a scope with one saved normal predictio
 | Computational and experiment evidence | Training wall time, inference latency, throughput, model size, applicable peak RAM, units, cohort, conditions, configuration, seed, splits, protocol and results. Include applicable loss and tree-complexity evidence, experiment variable and generalization observations, and dataset cleaning/grouping, label, split and preprocessing provenance. |
 | Evidence index and file access | Installed entries for runnable notebooks or scripts, instructions and exported results. Resolve downloads only through explicit entries confined to the configured root. Missing or unindexed files are unavailable. Keep readable independent evidence with its provenance when current evidence is missing or mismatched. |
 
-False-positive rate uses legitimate reference requests predicted malicious over legitimate reference requests. False-negative rate uses malicious reference requests predicted legitimate over malicious reference requests. Macro F1 weights included classes equally. Weighted F1 uses reference support. Label undefined values N/A in the UI, including confusion row shares with zero support. Preserve evidence for the actual measurement protocol.
-
-Logical example of readable benchmark evidence with a revision mismatch
+Recommendation fields for readable benchmark evidence with a revision mismatch
 
 ```json
 {
-  "modelId": "logistic_regression",
-  "installedRevision": "lr-demo-2",
-  "evidenceRevision": "lr-demo-1",
-  "evidenceSplit": "example-held-out",
-  "evidenceIsCurrent": false,
-  "currentRecommendationAvailable": false
+  "current_recommendation_available": false,
+  "recommendation": {
+    "recommended_model_ids": [],
+    "reason": {
+      "code": "BENCHMARK_IDENTITY_MISMATCH",
+      "message": "Benchmark evidence does not match all three installed trained model revisions."
+    }
+  }
 }
 ```
 
@@ -1703,8 +1202,6 @@ Use the application error envelope for new application errors. [Errors and readi
 | Required distinction | Decision |
 | --- | --- |
 | Dashboard adapter behavior for an unreachable upstream | I2, D10 |
-| Invalid scope, sort or page, missing request/alert/run, storage or query error and unavailable request evidence | D4–D6, D10 |
-| Missing, unindexed, unavailable or mismatched benchmark evidence | D7, D10 |
 
 ## Model bundle v1
 
@@ -1742,13 +1239,17 @@ The application workstream owns wire contracts before independent frontend and b
 | D1 | Browser retention and reconciliation of pending submissions. | B3 publishes tracked prediction receipts, recovery states and retry rules. B4 publishes simulation Start replay and `simulation_start` in `GET /api/v1/operations/{operation_key}`. B5 backend closed with [bulk Start binding, replay and `bulk_start` recovery](#recover-a-bulk-start). I2 owns browser retention. |
 | D2 | Installed-artifact and dashboard-origin qualification. | B2.5 publishes sample-pack validation and held-out provenance. B4 publishes admission, run-ID reads and controls, current-run selection, lifecycle, race rules and durable progress. See [Simulation and run recovery](#simulation-and-run-recovery). |
 | D3 | Bulk interruption recovery and labeled-subset evaluation. | B5 backend closed. See [validation and class-map compatibility](#validate-and-stage-csv), [stage ownership and run status](#start-and-read-a-staged-bulk-run), [restart recovery](#recover-a-bulk-start), and [item outcomes, observations and labeled-subset evaluation](#bulk-run-results). |
-| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | [Request History](#search-request-history), [Live Stream](#read-live-stream), [saved alerts](#list-saved-alerts), and [saved request and alert details](#read-saved-request-and-alert-details) publish their routes and wire fields. |
-| D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. [Request History](#search-request-history) and [saved alerts](#list-saved-alerts) publish pinned paging. [Live Stream](#read-live-stream) publishes commit-ordered catch-up. Verify the contracts during integration. |
-| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 owns aggregates. |
-| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 resolves current-bundle evidence readiness below. Benchmark response, evidence index, downloads, and display mismatch behavior remain before B7 integration and exporter handoff. |
+| D4 | History, live and alert routes/methods and wire fields. Search matching and safe transport, filter combination, endpoint and unknown handling, time bounds and timestamp encoding, sort values and tie-break direction. | B6 backend complete with [schemas and checked examples](#b6-wire-schemas-and-examples) for all seven saved-record and aggregate operations. History search uses a JSON body. Alert endpoint filters use an opaque representative ID or `unknown`. [Time bounds and validation](#b6-validation-and-safe-errors) apply across the scoped reads. |
+| D5 | Bulk, traffic and alert pagination, and the live catch-up mechanism. | B5 publishes [stable record order and one-based paging](#start-and-read-a-staged-bulk-run), default 50 and cap 100. B6 publishes pinned [Request History](#search-request-history) and [saved alert](#list-saved-alerts) pages, default 25 and cap 100, and [run-bound Live Stream catch-up](#read-live-stream), default 50 and cap 100. I2 verifies browser paging, refresh and display pause. |
+| D6 | Overview and Threat Analysis aggregate routes and schemas, scope and freshness, bin bounds and zone, recent-alert limit, drill-down consistency and manual sample distribution. | B2 publishes component/model readiness and safe reasons. B4 publishes the nonterminal `active_simulation` snapshot and storage-failure behavior on `GET /api/v1/readiness`. B6 backend publishes [Threat Analysis](#read-threat-summary) and [Overview](#read-overview) with pinned drill-downs, independent section availability, UTC bins, fresh read timestamps and the five-alert limit. [Manual example delivery](#d6-manual-example-delivery) remains a separate open decision. |
+| D7 | Evidence index and file IDs, access paths and methods, content types and download behavior, exact benchmark and experiment schemas, undefined metric encoding, readiness and mismatch responses. | B2.6 closed current-bundle identity readiness. B7 closes the backend contract with versioned [schemas](#json-schemas), [benchmark and evidence reads](#benchmark-and-evidence-access), the [Overview benchmark section](#read-overview), and a [checked synthetic handoff](PHASE_B7_HANDOFF.md). M7 exports the real bundle, I1 verifies parity, and I2 wires the dashboard. |
 | D8 | Installed-artifact pacing and dashboard proxy limit alignment. | B3 fixes manual text at 65,536 decoded UTF-8 bytes, also used per B2.5 sample. B4 publishes one nonterminal simulation, one in-flight sample, and a finite JSON scheduling rate of `0.5` to `10.0` req/s inclusive with a `2.0` default. B5 backend closed with [the 5 MiB CSV, 5 MiB plus 64 KiB multipart body, 1,000 data records, 65,536 decoded UTF-8 bytes per request and 30-minute stage limits](#validate-and-stage-csv). See the [B4 laptop evidence](PHASE_B4_HANDOFF.md#demo-laptop-and-dashboard-origin-evidence) and [B5 integration and release gates](PHASE_B5_HANDOFF.md#integration-and-release-gates). |
 | D9 | Freeze exact JSON keys, types and validation where manifest, preprocessing and labels currently specify logical contents. Confirm model array dtype/value checks, parity tolerance and measurement protocol with the exporter. | B2.1 resolves `manifest.json`, `preprocessor.json`, `labels.json`, and `logistic_regression.npz` array/dtype/finite checks. B2.2 resolves `decision_tree.npz` array/dtype/graph/leaf checks. B2.3 resolves `ann.npz` array/dtype/dimension/finite checks. Parity tolerance and exporter handoff verification remain for I1. |
-| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). See [Errors and readiness](#errors-and-readiness). |
+| D10 | Later endpoint failure and media-type rules, dashboard transport errors, and breaking-change/deprecation policy. | B1–B3 publish guards, input validation, prediction and operation recovery errors. B4 publishes Start and control validation, admission/transition conflicts, sample-pack unavailability, lookup/storage errors and [simulation precedence](#simulation-and-run-recovery). B5 backend closed with [safe errors and precedence for upload, Start, recovery and reads](#bulk-errors-and-precedence). B6 publishes [media type, guard precedence, safe error mapping and partial reads](#b6-validation-and-safe-errors). B7 closes [endpoint-specific errors, response media types and caching](#b7-safe-errors-and-caching) for Benchmark, evidence downloads, and Overview's benchmark section. Dashboard transport failure behavior and the breaking-change/deprecation policy remain open. |
+
+#### D6 manual example delivery
+
+Manual Analysis example distribution remains open. Decide how the dashboard receives example request text and provenance before wiring that control. The checked B6 examples demonstrate API requests and responses for integrators.
 
 #### D2 sample-pack readiness (B2.5)
 
@@ -1756,12 +1257,34 @@ The application workstream owns wire contracts before independent frontend and b
 
 #### D7 benchmark-evidence readiness (B2.6)
 
-The optional `benchmark` member of bundle `manifest.json` is a component reference with exactly `path` and `sha256`. Resolve it inside the configured bundle root and verify its SHA-256 before decoding. Its file is a UTF-8 JSON object with exactly these fields: `benchmark_schema_version` (`1`), `bundle_id`, `dataset_revision`, `feature_schema_version`, `feature_names`, `label_schema_version`, `classes`, `evaluation_split` (`"test"`), `split_id`, and `models`. `feature_names` must equal the validated ordered feature names. `classes` must equal the validated ordered label definitions, including class ID, display label, and source labels. `split_id` must equal the validated bundle `split_ids.test`. `models` must contain exactly `logistic_regression`, `decision_tree`, and `ann`; each value has exactly `model_version` and `source`, where source is `"trained"` and the immutable version matches that ready trained model in the installed bundle. All three models must be ready and trained for the evidence to be current. A mock, missing model, malformed or missing reference/file, failed digest, unsupported schema, or any identity mismatch leaves `benchmark_evidence` unavailable without changing inference or other readiness states. The readiness read reports `EVIDENCE_UNAVAILABLE` with a safe generic reason. B7 owns benchmark responses, independent readable results, the evidence index and downloads.
+The optional `benchmark` member of bundle `manifest.json` is a component reference with exactly `path` and `sha256`. Resolve it inside the configured bundle root and verify its SHA-256 before decoding. The required identity fields in the UTF-8 JSON file are `benchmark_schema_version` (`1`), `bundle_id`, `dataset_revision`, `feature_schema_version`, `feature_names`, `label_schema_version`, `classes`, `evaluation_split` (`"test"`), `split_id`, and `models`. Each model identity has exactly `model_version` and `source`, where source is `"trained"`. For readiness, `feature_names` must match the validated ordered feature names. `classes` must match the validated ordered label definitions, including class ID, display label, and source labels. `split_id` must match the validated bundle `split_ids.test`. `models` must supply revisions for `logistic_regression`, `decision_tree`, and `ann` that each match the immutable revision of that ready trained model in the installed bundle. A mock, missing model, malformed or missing reference/file, failed digest, unsupported schema, or any identity mismatch leaves `benchmark_evidence` unavailable without changing inference or other readiness states. The readiness read reports `EVIDENCE_UNAVAILABLE` with a safe generic reason. For independent reads of verified identity, see [Read benchmark identity](#read-benchmark-identity).
+
+#### D7 Benchmark Artifact v1 export (B7)
+
+Exporters can validate `benchmark.json` and `manifest.json`'s `benchmark` member against the [Benchmark Artifact v1 schema](schemas/benchmark-artifact-v1.schema.json) and its `#/$defs/ComponentReference`. Install the UTF-8 artifact and record the lowercase SHA-256 of its exact bytes. Write integer fields with integer JSON literals such as `1`. The loader distinguishes integer tokens from decimals such as `1.0`. At startup FastAPI checks path containment, digest, and identity before serving the artifact. The schema checks shape. The runtime also checks installed revision and class order, split and cohort relationships, support totals and matrix dimensions, and attachment availability. Readable parts of degraded exports are retained under the documented response states.
+
+The file may include `validation`, an object keyed by supported model IDs. Each readable entry requires `dataset_revision`, `sample_count`, and `measurement_conditions`. Supply `model_version`, `split_id`, `protocol`, and the four metric fields for a complete result. Use JSON `null` for undefined metrics. The artifact's optional `metric_reasons` maps metric names to code strings. The API converts recognized codes to `{code, message}` reasons. For comparable macro F1, export all installed class IDs in label index order, `averaging: "macro"`, and `undefined_class: "zero"` when an undefined class contributes zero or `"exclude"` when the eligible classes alone contribute to the mean. Export rates as fractions and latency in milliseconds.
+
+The optional `held_out` object maps each supported model ID directly to a held-out result. Export these fields for a complete result.
+
+| Field | Artifact value |
+| --- | --- |
+| `dataset_revision`, `split_id`, `sample_count`, `model_version` | Dataset and trained model revisions, frozen test split ID distinct from the training and validation IDs, and positive reference sample count. |
+| `protocol` | The procedure identifier as `id`, ordered `class_ids`, `averaging` with all five definitions, and `undefined_class`. See [held-out measurements](#read-held-out-measurements). |
+| `metrics` | All eight summary measurements from the artifact schema's `#/$defs/HeldOutResult`, with explicit nulls for undefined values. |
+| `per_class` | An ordered array of objects with `class_id`, `support`, and `metrics` containing precision, recall, and F1. |
+| `confusion_matrix` | An object with `class_ids`, `counts`, and `row_shares`. Export full-precision fractions and explicit nulls for zero-support shares. |
+
+The optional summary `metric_reasons` artifact object maps metric names to code strings. Use `NO_NORMAL_SAMPLES` for an undefined attack false-positive rate and `NO_ATTACK_SAMPLES` for an undefined attack false-negative rate. The reader emits the response reason fields and evaluates held-out availability independently of the validation recommendation.
+
+See [exported computational, experiment, and dataset preparation records](#read-exported-computational-experiment-and-dataset-preparation-records) for the optional `computational`, `experiments`, and `dataset_preparation` fields.
 
 ## Integration acceptance
 
 Use the [B4 backend handoff](PHASE_B4_HANDOFF.md) for the simulation regression, laptop pacing and dashboard-origin release evidence.
 Use the [B5 backend handoff](PHASE_B5_HANDOFF.md) for bulk acceptance, dashboard upload and demo-laptop limit checks.
+Use the [B6 backend handoff](PHASE_B6_HANDOFF.md) for the combined saved-record acceptance, reproducible verification and I2 interaction examples.
+Use the [B7 backend handoff](PHASE_B7_HANDOFF.md) for the synthetic Bundle v1, checked Benchmark and Overview reads, and local attachment verification.
 
 Export sanitized fixture input and training-side results for all three model revisions. Compare feature vectors at the preprocessing boundary and confidence at the API within a documented floating-point tolerance. Require exact class ID, classification and model revision matches. Measure inference timings separately.
 

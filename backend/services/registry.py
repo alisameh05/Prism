@@ -9,7 +9,7 @@ from typing import Any, Literal, Mapping
 from urllib.parse import quote
 
 from backend.config import Settings
-from backend.services.benchmark_evidence import check_benchmark_evidence_readiness
+from backend.services.benchmark_evidence import BenchmarkSnapshot, benchmark_readiness, load_benchmark_snapshot
 from backend.services.development_mock import MOCK_FIXTURE_VERSION, MOCK_LABEL_MAP
 from backend.services.readiness import ComponentReadiness, ReadinessReason, STORAGE_UNAVAILABLE
 from backend.services.sample_pack import SamplePackValidationResult, validate_sample_pack
@@ -31,6 +31,12 @@ class ModelEntry:
     preprocessor: Preprocessor | None = None
     label_map: LabelMap | None = None
     handle: ModelHandle | None = None
+
+    @property
+    def trained_revision(self) -> str | None:
+        if self.status == "ready" and self.source == "trained":
+            return self.model_version
+        return None
 
     def to_discovery_dict(self) -> dict[str, Any]:
         return {
@@ -60,7 +66,7 @@ class ModelRegistry:
         installed_label_map: LabelMap | None,
         models: Mapping[str, ModelEntry],
         sample_pack_state: ComponentReadiness,
-        benchmark_evidence_state: ComponentReadiness,
+        benchmark: BenchmarkSnapshot | None,
     ) -> None:
         self.db_path = Path(db_path)
         self.samples_dir = Path(samples_dir)
@@ -70,7 +76,7 @@ class ModelRegistry:
         self._installed_label_map = installed_label_map
         self._models = {model_id: models[model_id] for model_id in MODEL_IDS}
         self.startup_sample_pack_state = sample_pack_state
-        self._benchmark_evidence_state = benchmark_evidence_state
+        self._benchmark = benchmark
 
     def list_models(self) -> list[dict[str, Any]]:
         """Return all three models in contract discovery order."""
@@ -84,12 +90,20 @@ class ModelRegistry:
             raise KeyError(f"Unknown model_id: {model_id}")
         return self._models[model_id]
 
+    @property
+    def benchmark_evidence(self) -> ComponentReadiness:
+        return benchmark_readiness(self._benchmark)
+
+    @property
+    def benchmark(self) -> BenchmarkSnapshot | None:
+        return self._benchmark
+
     def trained_model_versions(self) -> dict[str, str]:
         """Return the installed revisions eligible for trained demo and evidence checks."""
         return {
-            model_id: entry.model_version
+            model_id: revision
             for model_id, entry in self._models.items()
-            if entry.status == "ready" and entry.source == "trained" and entry.model_version is not None
+            if (revision := entry.trained_revision) is not None
         }
 
     @property
@@ -157,7 +171,7 @@ class ModelRegistry:
             "storage": self.check_storage_readiness().to_dict(),
             "sample_pack": self.validate_sample_pack().readiness.to_dict(),
             "models": [self._models[model_id].to_readiness_dict() for model_id in MODEL_IDS],
-            "benchmark_evidence": self._benchmark_evidence_state.to_dict(),
+            "benchmark_evidence": self.benchmark_evidence.to_dict(),
         }
 
 
@@ -194,32 +208,29 @@ def build_registry(settings: Settings) -> ModelRegistry:
             handle=outcome.handle if outcome.status == "ready" else None,
         )
 
+    installed_manifest = loaded.manifest if loaded.label_map is not None else None
     sample_pack_state = validate_sample_pack(
         settings.samples_dir,
-        dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
-        split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
+        dataset_revision=installed_manifest.dataset_revision if installed_manifest is not None else None,
+        split_ids=installed_manifest.split_ids if installed_manifest is not None else None,
         label_map=loaded.label_map,
     ).readiness
-    benchmark_evidence_state = check_benchmark_evidence_readiness(
+    benchmark = load_benchmark_snapshot(
         settings.bundle_dir,
         manifest=loaded.manifest,
         preprocessor=loaded.preprocessor,
         label_map=loaded.label_map,
-        trained_model_versions={
-            model_id: entry.model_version
-            for model_id, entry in entries.items()
-            if entry.status == "ready" and entry.source == "trained" and entry.model_version is not None
-        },
+        installed_models=entries,
     )
 
     return ModelRegistry(
         db_path=settings.db_path,
         samples_dir=settings.samples_dir,
-        bundle_id=loaded.manifest.bundle_id if loaded.manifest is not None else None,
-        dataset_revision=loaded.manifest.dataset_revision if loaded.manifest is not None else None,
-        split_ids=loaded.manifest.split_ids if loaded.manifest is not None else None,
+        bundle_id=installed_manifest.bundle_id if installed_manifest is not None else None,
+        dataset_revision=installed_manifest.dataset_revision if installed_manifest is not None else None,
+        split_ids=installed_manifest.split_ids if installed_manifest is not None else None,
         installed_label_map=loaded.label_map,
         models=entries,
         sample_pack_state=sample_pack_state,
-        benchmark_evidence_state=benchmark_evidence_state,
+        benchmark=benchmark,
     )

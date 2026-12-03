@@ -130,7 +130,7 @@ Prism/
 │
 ├── ML/                           # Offline workspace for Track A
 │   ├── README.md                 # Setup, commands, evidence, and recovery
-│   ├── notebooks/m1/             # Optional fixture lessons and aggregate plots
+│   ├── notebooks/                # Required phase companions, indexed in notebooks/README.md
 │   ├── Dataset/                  # Existing local WAMM downloads, ignored in Git
 │   ├── data/                     # Prepared rows and split membership, ignored in Git
 │   ├── runs/                     # Local run configuration, measurements, and results, ignored in Git
@@ -169,7 +169,7 @@ Prism/
 
 ### How the ML modules fit together
 
-Run the repeatable workflow through `python -m prism_ml` from `ML/`. The CLI verifies the source, runs preparation, publishes artifacts, and signals M2 readiness. The optional [JupyterLab lessons](../ML/notebooks/README.md) call the same Python functions with inert fixtures and read aggregate reports from local runs. Keep archives, extracted databases, prepared rows, and training runs in Git-ignored storage.
+Run the repeatable workflow through `python -m prism_ml` from `ML/`. The CLI verifies the source, runs preparation, publishes artifacts, and signals M2 readiness. The required M1–M7 [JupyterLab companions](../ML/notebooks/README.md) call the same Python functions with inert fixtures and read aggregate reports from local runs. Keep archives, extracted databases, prepared rows, and training runs in Git-ignored storage.
 
 M1 verifies, cleans, and groups the source. M2 verifies the handoff, assigns whole groups to approximately 70/15/15 train, validation, and test partitions, proves class coverage in each, freezes validation and test membership, and fits preprocessing on training data. M3–M5 use reproducible examples and training modules to implement and study Logistic Regression, Decision Tree, and ANN with Python and NumPy. M6 selects configurations on validation data and evaluates the selected models on the common frozen test set. M7 verifies runtime parity and exports [bundle v1](API.md#model-bundle-v1) for the backend. Training and runtime reuse root `core/` for preprocessing, label validation, and forward prediction.
 
@@ -214,7 +214,7 @@ To unblock immediate implementation, use the following concrete wire contracts a
 | **D4 — History, Live Stream, Request & Alert detail routes** | Routes: `POST /api/v1/requests/query` (POST body keeps free-text `search` out of URLs per [AD-1](ARCHITECTURE.md#ad-1--single-local-browser-origin-adopted) / [TR-PLAT-04](TRD.md#runtime-platform); supports filters `from_ts`, `to_ts`, `mode`, `model_id`, `verdict`, `category`, `provider`, `run_id`, `sort_by`: `"timestamp"` \| `"confidence"` \| `"inference_time_ms"`, `sort_order`: `"asc"` \| `"desc"`, `page`, `page_size`), `GET /api/v1/traffic/live` (`?run_id=...&after_commit_seq=...&limit=50`), `GET /api/v1/requests/{request_id}`, `GET /api/v1/alerts` (query filters: `from_ts`, `to_ts`, `category`, `endpoint`, `include_unknown_endpoint`, `provider`, `run_id`, `page`, `page_size`), `GET /api/v1/alerts/{alert_id}`. |
 | **D5 — Pagination & live catch-up cursor** | Offset pagination for tables (`page` 1-based, default `page_size = 25`, max `100`), returning `{ "rows": [...], "matching_count": int, "page": int, "page_size": int, "total_pages": int }`. Tie-break sort by `commit_seq DESC` (or `id ASC`). Live Stream uses monotonic integer `commit_seq` on saved requests so display-pause catch-up (`after_commit_seq`) never misses late commits regardless of analyzed timestamp. |
 | **D6 — Readiness, Overview & Threat Analysis aggregates** | `GET /api/v1/readiness` returns independent health for `service`, `storage`, `sample_pack`, `models`, `benchmark_evidence`, and `active_simulation`. `GET /api/v1/overview` (`?from_ts=...&to_ts=...&provider=...&selected_model_id=...`) returns readiness, scoped prediction counts, malicious share, mean inference duration + sample count, time bins, category distribution, recent 5 alerts, and the selected model's benchmark snapshot. `GET /api/v1/threats/summary` returns scoped alert totals, distinct categories, unknown-endpoint count, time bins, category ranks, and endpoint ranks matching `GET /api/v1/alerts`. |
-| **D7 — Benchmark evidence & confined file downloads** | `GET /api/v1/benchmark` returns `bundle_v1/benchmark.json` enriched with runtime revision-matching flags (`evidence_is_current`, `current_recommendation_available`, per-model `installed_revision` vs. `evidence_revision`). Undefined metrics serialize as `null` in JSON and render as `"N/A"` with `reason` in the UI. `GET /api/v1/evidence/files/{file_id}` resolves `file_id` exclusively through the `files` index in `benchmark.json`, verifies the resolved path is strictly inside `artifacts/bundle_v1/evidence/`, and serves it with `Content-Disposition` and `X-Content-Type-Options: nosniff`. |
+| **D7 — Benchmark evidence & confined file downloads** | The backend verifies the installed [Benchmark Artifact v1](schemas/benchmark-artifact-v1.schema.json). The [API v1 schema](schemas/api-v1.schema.json) defines the normalized Benchmark response and public file index, the selected-model Overview section, and download headers and errors. Use the [B7 backend handoff](PHASE_B7_HANDOFF.md) to exercise the three reads with a reproducible bundle. |
 | **D8 — CSV dialect, headers & laptop limits** | Standard RFC 4180 UTF-8 CSV (BOM stripped). Required request column: `Full_HTTP_Request` (also accept aliases `request`, `raw_request`, `http_request` for compatibility with current `TestingLab` fixtures). Optional label column: `Label` (aliases `label`, `reference_label`, `class`), mapped case-insensitively via `labels.json` (`source_labels`, `class_id`, `display_label`, plus binary aliases `legitimate`/`normal` in binary mode). Limits: max request text `64 KiB`, max CSV upload `5 MiB` and `1,000` data rows, simulation speed `0.5..10.0` req/s, 1 Uvicorn worker with sequential/bounded async inference batching. |
 | **D9 — Bundle v1 JSON & NumPy array rules** | Exact JSON schemas for `manifest.json`, `preprocessor.json`, `labels.json`, and `benchmark.json` (defined in Section 5.7 below). All `.npz` arrays use `float64` for weights/biases/thresholds and `int64` for tree node indices/class counts, checked for finite values (`np.all(np.isfinite(...))`) and loaded with `np.load(path, allow_pickle=False)`. Parity tolerance: `rtol=1e-6, atol=1e-6` on feature vectors and confidence scores, exact match on `class_id`, `classification`, and `model_version`. |
 | **D10 — Error status codes & validation precedence** | Keep `ApiError` envelope `{ "error": { "code": "...", "message": "..." } }`. Precedence: transport/origin (`403 ORIGIN_FORBIDDEN`, `400 INVALID_JSON`) → schema/input (`422 INVALID_INPUT`, `422 UNKNOWN_MODEL`, `413 PAYLOAD_TOO_LARGE`) → operation key/revision (`409 OPERATION_KEY_CONFLICT`, `409 MODEL_REVISION_MISMATCH`, `409 RUN_ALREADY_ACTIVE`, `409 INVALID_RUN_TRANSITION`) → readiness (`503 MODEL_UNAVAILABLE`, `503 SAMPLE_PACK_UNAVAILABLE`, `503 EVIDENCE_UNAVAILABLE`) → runtime (`404 RECORD_NOT_FOUND`, `500 PREDICTION_FAILED`, `500 STORAGE_FAILED`). Reject unknown fields on mutation requests (`extra="forbid"` in Pydantic). |
@@ -334,16 +334,14 @@ Track B can start immediately after Phase 0 using deterministic development mock
   4. Implement `GET /api/v1/requests/{request_id}` and `GET /api/v1/alerts/{alert_id}` resolving by opaque ID independently of active table filters or current model selection ([TR-STORE-03](TRD.md#analysis-and-persistence)).
   5. Implement `GET /api/v1/overview` and `GET /api/v1/threats/summary` + `GET /api/v1/alerts` using shared time-range, provider (`trained` default when mixed), and run filter helpers so every summary count, time bin, category bar, and endpoint row matches its drill-down table count.
 - **Verification gate:** Verify timestamp tie-breaking, late commit visibility on Live Stream cursor, `Endpoint unknown` filtering in Threat Analysis, and Alert-to-Request lookup when Traffic filters exclude the request.
+- **Backend handoff:** [B6 acceptance and I2 interaction examples](PHASE_B6_HANDOFF.md).
 
 ### Phase B7: Benchmark Evidence API & Confined Local File Downloads
 
 - **Goal:** Serve `GET /api/v1/benchmark` with strict revision matching against installed models and `GET /api/v1/evidence/files/{file_id}` with path-confined file downloads.
 - **Requirements covered:** [AD-4](ARCHITECTURE.md#ad-4--versioned-bundle-and-independent-readiness-adopted), [AD-8](ARCHITECTURE.md#ad-8--keep-observed-activity-label-based-evaluation-and-evidence-distinct-adopted), [TR-PLAT-04](TRD.md#runtime-platform), [TR-EVAL-06](TRD.md#evaluation-and-evidence), [TR-UI-06](TRD.md#dashboard-and-accessibility).
-- **Implementation tasks:**
-  1. In `backend/services/evidence.py`, load `artifacts/bundle_v1/benchmark.json` and compare its `bundle_id`, `feature_schema_version`, `label_schema_version`, and per-model `model_version` against the currently installed bundle from `registry.py`.
-  2. Compute `evidence_is_current` per model and `current_recommendation_available` (true only when all three models have matching installed revisions and comparable validation macro F1 on the same validation split). If mismatched or missing, withhold the current recommendation while preserving readable historical evidence with its own provenance ([TR-EVAL-06](TRD.md#evaluation-and-evidence)).
-  3. Implement `GET /api/v1/evidence/files/{file_id}`: look up `file_id` in the installed evidence index, resolve `(evidence_root / entry.relative_path).resolve()`, verify `resolved_path.is_relative_to(evidence_root.resolve())`, and return `404 EVIDENCE_FILE_UNAVAILABLE` for any unindexed, missing, or out-of-root path ([TR-PLAT-04](TRD.md#runtime-platform)).
-- **Verification gate:** Install a `benchmark.json` with a stale `model_version` and confirm `current_recommendation_available` is `false`; attempt path traversal or unindexed file access on `/api/v1/evidence/files/...` and confirm `404` rejection.
+- **Backend contract:** Verify installed benchmark identity, preserve readable historical evidence, require comparable current validation results for a recommendation, and serve local attachments by indexed ID. Overview exposes the selected model's current held-out summary independently of the combined comparison. [Benchmark routes](API.md#benchmark-and-evidence-access) · [Overview](API.md#read-overview)
+- **Verification gate:** Use the [B7 handoff](PHASE_B7_HANDOFF.md) to reproduce the synthetic Bundle v1 and check current, tied, historical, partial, identity-only and unavailable scenarios, including attachment bytes and safe file errors.
 
 ---
 
@@ -352,6 +350,8 @@ Track B can start immediately after Phase 0 using deterministic development mock
 Track A runs in `ML/` and imports `core/` for shared preprocessing, label validation, and forward prediction.
 
 ### Phase M1: WAMM Dataset Verification, Cleaning & Duplicate Grouping
+
+- **Python and notebook acceptance.** Verify the preparation modules with the three M1 lessons on dataset verification, cleaning, exploration and grouping.
 
 - **Goal:** Verify the pinned WAMM `DS_Augmented_v2.db.xz` archive, audit labels, clean invalid rows, and group exact and near-duplicate HTTP requests before splitting.
 - **Requirements covered:** [FR-1](PRD.md#features-and-requirements), [OQ-9](PRD.md#oq-9-dataset-and-training-budget), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-DATA-01](TRD.md#dataset-and-feature-pipeline), `AC-01`.
@@ -380,6 +380,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 
 ### Phase M2: Disjoint 70/15/15 Splits, 25k Pilot Budget & Shared Feature Fitting
 
+- **Python and notebook acceptance.** Use the split, preprocessing and measurement modules to demonstrate disjoint groups, class coverage, training-only feature fitting and interpretation of a pilot budget report.
+
 - **Goal:** Create frozen group-disjoint train/validation/test partitions, measure the 25,000-row pilot budget on the demo laptop, select the common training subset size, and fit `core/features.py` on training data only.
 - **Requirements covered:** [OQ-9](PRD.md#oq-9-dataset-and-training-budget), [RULE-2](PRD.md#rules), [AD-2](ARCHITECTURE.md#ad-2--shared-inference-core-and-an-offline-training-boundary-adopted), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-DATA-02–04](TRD.md#dataset-and-feature-pipeline), `AC-01`, `AC-02`.
 - **Implementation tasks:**
@@ -394,6 +396,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 
 ### Phase M3: Stage 1 Binary Classification Learning Milestone
 
+- **Python and notebook acceptance.** Use the binary training modules to trace a prediction and update, check gradients and inspect milestone results.
+
 - **Goal:** Complete and record the mandatory Stage 1 binary classification milestone (`Normal` = `0` vs. `Malicious` = `1`) across the from-scratch formulations before final multiclass training.
 - **Requirements covered:** [RULE-7](PRD.md#rules), [TR-ML-02](TRD.md#model-implementation), [TR-ML-03](TRD.md#model-implementation), PDF Section 5 (p. 7).
 - **Implementation tasks:**
@@ -405,6 +409,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Verification gate:** Finite-difference gradient check passes on binary Logistic Regression ($\|\nabla_{\text{analytical}} - \nabla_{\text{numerical}}\|_\infty < 10^{-5}$) and binary validation metrics are logged.
 
 ### Phase M4: Stage 2 Multiclass From-Scratch Models (Python & NumPy Only)
+
+- **Python and notebook acceptance.** Provide a companion for each of Logistic Regression, Decision Tree and ANN. Call its trainer, explain its mathematics and verify parity after export and reload.
 
 - **Goal:** Implement the three independent multiclass classifiers from scratch using Python and NumPy without scikit-learn, TensorFlow, or PyTorch learning code.
 - **Requirements covered:** [FR-2](PRD.md#features-and-requirements), [RULE-1](PRD.md#rules), [TR-ML-01–05](TRD.md#model-implementation), `AC-03`–`AC-11`.
@@ -434,6 +440,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 
 ### Phase M5: Reproducible Mathematical Experiments
 
+- **Python and notebook acceptance.** Run the Python experiment modules from notebooks to compare optimizers, regularization and tree depth. Plot the results and interpret each controlled comparison.
+
 - **Goal:** Execute and export the required mathematical experiments for the Mathematical Foundations course and Model Benchmark page.
 - **Requirements covered:** [FR-3](PRD.md#features-and-requirements), [SM-2](PRD.md#success-metrics), [OQ-10](PRD.md#oq-10-model-baselines-and-selection), [TR-EVAL-05](TRD.md#evaluation-and-evidence), `AC-07`–`AC-11`, `AC-20`, optional `AC-23`–`AC-24`.
 - **Implementation tasks (`ML/prism_ml/experiments/`):**
@@ -448,6 +456,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Verification gate:** Each experiment runs from a recorded command and writes its configuration, results, and applicable plots under `ML/runs/`. M7 exports the selected evidence into `artifacts/bundle_v1/evidence/`.
 
 ### Phase M6: Validation Model Selection, Held-Out Test Benchmark & Computational Metrics
+
+- **Python and notebook acceptance.** Use the evaluation modules to select on validation data, then inspect the frozen model’s held-out benchmark and computational metrics.
 
 - **Goal:** Select each model's winning configuration by validation macro F1, freeze models, and run the single unbiased comparison on the reserved held-out test split.
 - **Requirements covered:** [FR-3](PRD.md#features-and-requirements), [SM-1](PRD.md#success-metrics), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [TR-EVAL-01–04](TRD.md#evaluation-and-evidence), `AC-12`, `AC-13`.
@@ -466,6 +476,8 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Verification gate:** Independent verification test recomputes all metrics from exported test predictions and ground-truth labels and confirms exact equality with `benchmark.json`.
 
 ### Phase M7: Bundle v1 Exporter, Sample Pack & Parity Fixture Generation
+
+- **Python and notebook acceptance.** Use the exporter and reader to demonstrate bundle creation, sample-pack generation and parity fixture verification.
 
 - **Goal:** Package the winning trained models, preprocessing, labels, benchmark evidence, held-out simulation samples, and parity test fixtures into `artifacts/`.
 - **Requirements covered:** [OQ-11](PRD.md#oq-11-prediction-and-artifact-contract), [AD-3](ARCHITECTURE.md#ad-3--frozen-data-splits-and-comparable-evidence-adopted), [AD-4](ARCHITECTURE.md#ad-4--versioned-bundle-and-independent-readiness-adopted), [TR-API-01](TRD.md#model-artifacts-and-api), [TR-API-06](TRD.md#model-artifacts-and-api), [Model bundle v1](API.md#model-bundle-v1).
@@ -574,7 +586,7 @@ Use this checklist to sign off every course acceptance criterion (`AC-01`–`AC-
 | **AC-17** (Mandatory) | Request history & security alerts work (`FR-5`, `TR-STORE-01–03`) | Phase B3, B6, I2 | Atomic request + malicious alert save, search/filter history, alert-to-request navigation |
 | **AC-18** (Mandatory) | All five dashboard pages are functional (`FR-6`, `TR-UI-01–06`) | Phase B6, B7, I2 | Overview, Live Traffic & History, Threat Analysis, Testing Lab, Model Benchmark wired to API |
 | **AC-19** (Mandatory) | Dashboard displays genuine model predictions (`FR-7`, `RULE-5`, `TR-API-06`, `TR-REL-02`) | Phase M7, I1, I2 | All 3 models report `source: "trained"` and pass `test_parity.py` |
-| **AC-20** (Mandatory) | Mathematical experiments are documented (`FR-3`, `SM-2`, `TR-EVAL-05`, `TR-UI-06`) | Phase M5, B7, I2 | Runnable notebooks/scripts and results indexed and downloadable from Model Benchmark |
+| **AC-20** (Mandatory) | Mathematical experiments are documented (`FR-3`, `SM-2`, `TR-EVAL-05`, `TR-UI-06`) | Phase M5, B7, I2 | Runnable companion notebooks, Python experiment code and results indexed and downloadable from Model Benchmark |
 | **AC-21** (Mandatory) | Application runs locally (`FR-7`, `SM-3`, `AD-1`, `AD-9`, `TR-PLAT-01–03`, `TR-REL-02`) | Phase B1, I2, I3 | Full `UJ-1` rehearsal passes on demo laptop with external network disabled |
 | **AC-22** (Mandatory) | External design system consistently applied (`FR-6`, `TR-UI-07`) | Completed in `web/` + Phase I2 | [DESIGN.md](DESIGN.md) tokens and [EXPERIENCE.md](EXPERIENCE.md) states preserved after API wiring |
 | **AC-23** (Recommended) | Previously unseen attack variations evaluated (`TR-EVAL-05`) | Phase M5 | Generalization experiment evaluated separately from frozen test split and indexed in Benchmark |

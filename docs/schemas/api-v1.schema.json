@@ -1,0 +1,1764 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Prism API v1",
+  "$defs": {
+    "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
+    "Provider": { "enum": ["trained", "mock"] },
+    "BulkRawCsvUpload": { "type": "string", "contentMediaType": "text/csv" },
+    "BulkMultipartUpload": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": { "file": { "$ref": "#/$defs/BulkRawCsvUpload" } }
+    },
+    "BulkValidation": {
+      "allOf": [
+        { "$ref": "#/$defs/BulkValidationSummary" },
+        { "required": ["staging_id"], "properties": { "staging_id": { "type": "string", "minLength": 1 } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "BulkValidationSummary": {
+      "type": "object",
+      "required": ["file_name", "data_records", "usable_records", "rejected_records", "rejections", "label_coverage"],
+      "properties": {
+        "file_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "usable_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "rejected_records": { "type": "integer", "minimum": 0, "maximum": 999 },
+        "rejections": {
+          "type": "array",
+          "maxItems": 999,
+          "items": {
+            "type": "object",
+            "required": ["record_number", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
+              "reason": { "enum": ["blank_request", "request_too_large"] }
+            }
+          }
+        },
+        "label_coverage": {
+          "type": "object",
+          "required": ["eligible_count", "unrecognized_count", "absent_count"],
+          "additionalProperties": false,
+          "properties": {
+            "eligible_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "unrecognized_count": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "absent_count": { "type": "integer", "minimum": 0, "maximum": 1000 }
+          }
+        }
+      }
+    },
+    "ModelEntry": {
+      "type": "object",
+      "required": ["model_id", "status", "model_version", "source"],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "status": { "enum": ["ready", "unavailable"] },
+        "model_version": { "type": ["string", "null"] },
+        "source": { "enum": ["trained", "mock", null] }
+      },
+      "if": { "properties": { "status": { "const": "ready" } } },
+      "then": {
+        "properties": {
+          "model_version": { "type": "string" },
+          "source": { "$ref": "#/$defs/Provider" }
+        }
+      },
+      "else": {
+        "properties": {
+          "model_version": { "type": "null" },
+          "source": { "type": "null" }
+        }
+      }
+    },
+    "ModelDiscovery": {
+      "type": "object",
+      "required": ["models"],
+      "properties": {
+        "models": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/ModelEntry" },
+          "allOf": [
+            { "contains": { "properties": { "model_id": { "const": "logistic_regression" } } } },
+            { "contains": { "properties": { "model_id": { "const": "decision_tree" } } } },
+            { "contains": { "properties": { "model_id": { "const": "ann" } } } }
+          ]
+        }
+      }
+    },
+    "ReadinessReason": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "ComponentReadiness": {
+      "type": "object",
+      "required": ["status", "reason"],
+      "properties": {
+        "status": { "enum": ["ready", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] }
+      },
+      "if": { "properties": { "status": { "const": "ready" } } },
+      "then": { "properties": { "reason": { "type": "null" } } },
+      "else": { "properties": { "reason": { "$ref": "#/$defs/ReadinessReason" } } }
+    },
+    "ModelReadinessEntry": {
+      "allOf": [
+        { "$ref": "#/$defs/ModelEntry" },
+        { "$ref": "#/$defs/ComponentReadiness" }
+      ]
+    },
+    "ReadinessResponse": {
+      "type": "object",
+      "required": ["service", "storage", "sample_pack", "models", "benchmark_evidence", "active_simulation"],
+      "properties": {
+        "service": { "$ref": "#/$defs/ComponentReadiness" },
+        "storage": { "$ref": "#/$defs/ComponentReadiness" },
+        "sample_pack": { "$ref": "#/$defs/ComponentReadiness" },
+        "models": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/ModelReadinessEntry" },
+          "allOf": [
+            { "contains": { "properties": { "model_id": { "const": "logistic_regression" } } } },
+            { "contains": { "properties": { "model_id": { "const": "decision_tree" } } } },
+            { "contains": { "properties": { "model_id": { "const": "ann" } } } }
+          ]
+        },
+        "benchmark_evidence": { "$ref": "#/$defs/BenchmarkEvidenceReadiness" },
+        "active_simulation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SimulationSnapshot",
+              "properties": {
+                "state": { "enum": ["starting", "running", "pausing", "paused", "stopping"] }
+              }
+            },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "PredictionRequest": {
+      "type": "object",
+      "required": ["model_id", "request_text"],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "operation_key": ["expected_model_version", "expected_source"],
+        "expected_model_version": ["operation_key", "expected_source"],
+        "expected_source": ["operation_key", "expected_model_version"]
+      },
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "request_text": { "type": "string", "pattern": "\\S" },
+        "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
+        "expected_model_version": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" }
+      }
+    },
+    "Prediction": {
+      "$ref": "#/$defs/PredictionFields",
+      "required": ["save_receipt"],
+      "properties": {
+        "save_receipt": { "$ref": "#/$defs/SaveReceipt" }
+      }
+    },
+    "PredictionFields": {
+      "type": "object",
+      "required": [
+        "model_id", "model_version", "source", "class_id", "class_label",
+        "classification", "confidence", "inference_time_ms"
+      ],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "class_id": { "type": "string" },
+        "class_label": { "type": "string" },
+        "classification": { "enum": ["normal", "malicious"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "inference_time_ms": { "type": "number", "minimum": 0 }
+      },
+      "if": { "properties": { "class_id": { "const": "normal" } } },
+      "then": { "properties": { "classification": { "const": "normal" } } },
+      "else": { "properties": { "classification": { "const": "malicious" } } }
+    },
+    "SaveReceipt": {
+      "type": "object",
+      "required": ["save_status", "request_id", "alert_id", "operation_key"],
+      "properties": {
+        "save_status": { "enum": ["saved", "failed", "unresolved"] },
+        "request_id": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] },
+        "operation_key": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{8,128}$" }
+      },
+      "if": { "properties": { "save_status": { "const": "saved" } } },
+      "then": { "properties": { "request_id": { "type": "string" } } },
+      "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } }
+    },
+    "OperationRecovery": {
+      "type": "object",
+      "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
+      "properties": {
+        "operation_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$" },
+        "kind": { "enum": ["prediction", "run", "simulation_start", "bulk_start"] },
+        "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
+        "retry_eligible": { "type": "boolean" },
+        "result": { "type": ["object", "null"] }
+      },
+      "allOf": [
+        { "if": { "properties": { "state": { "const": "committed" } } },
+          "then": { "properties": { "retry_eligible": { "const": false }, "result": { "type": "object" } } } },
+        { "if": { "properties": { "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted"] } } },
+          "then": { "properties": { "result": { "type": "null" } } } },
+        { "if": { "properties": { "state": { "const": "uncertain" } } },
+          "then": { "properties": { "retry_eligible": { "const": false } } } },
+        { "if": { "properties": { "kind": { "const": "simulation_start" } } },
+          "then": {
+            "properties": {
+              "state": { "const": "committed" },
+              "result": { "$ref": "#/$defs/SimulationSnapshot" }
+            }
+          } },
+        { "if": { "properties": { "kind": { "const": "bulk_start" } } },
+          "then": { "$ref": "#/$defs/BulkOperationRecovery" } }
+      ]
+    },
+    "BulkOperationRecovery": {
+      "type": "object",
+      "required": ["operation_key", "kind", "state", "retry_eligible", "result"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "kind": { "const": "bulk_start" },
+        "state": { "enum": ["active", "uncertain", "failed_uncommitted", "interrupted", "committed"] },
+        "retry_eligible": { "const": false },
+        "result": { "anyOf": [{ "$ref": "#/$defs/BulkRunSnapshot" }, { "type": "null" }] }
+      },
+      "if": { "properties": { "state": { "const": "committed" } } },
+      "then": { "properties": { "result": { "type": "object" } } },
+      "else": { "properties": { "result": { "type": "null" } } }
+    },
+    "SimulationRate": { "type": "number", "minimum": 0.5, "maximum": 10.0 },
+    "SimulationStartRequest": {
+      "type": "object",
+      "required": ["operation_key", "model_id", "expected_model_version", "expected_source"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "model_id": { "type": "string", "pattern": "\\S" },
+        "expected_model_version": { "type": "string", "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" },
+        "requests_per_second": { "$ref": "#/$defs/SimulationRate", "default": 2.0 }
+      }
+    },
+    "SimulationControlRequest": {
+      "type": "object",
+      "required": ["action"],
+      "additionalProperties": false,
+      "properties": {
+        "action": { "enum": ["pause", "resume", "stop", "set_speed"] },
+        "requests_per_second": { "$ref": "#/$defs/SimulationRate" }
+      },
+      "if": { "properties": { "action": { "const": "set_speed" } } },
+      "then": { "required": ["requests_per_second"] },
+      "else": { "not": { "required": ["requests_per_second"] } }
+    },
+    "SimulationSnapshot": {
+      "type": "object",
+      "required": [
+        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source",
+        "state", "effective_requests_per_second", "sample_count", "saved_count", "failed_count",
+        "inference_failed_count", "storage_failed_count", "progress_incomplete", "failure_reason"
+      ],
+      "properties": {
+        "run_id": { "type": "string" },
+        "mode": { "const": "simulation" },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "bundle_id": { "type": "string" },
+        "input_source": {
+          "type": "object",
+          "required": ["sample_pack_id", "dataset_revision", "split", "split_id"],
+          "properties": {
+            "sample_pack_id": { "type": "string" },
+            "dataset_revision": { "type": ["string", "null"] },
+            "split": { "enum": ["test", null] },
+            "split_id": { "type": ["string", "null"] }
+          }
+        },
+        "state": { "enum": [
+          "starting", "running", "pausing", "paused", "stopping", "stopped", "completed", "interrupted", "failed"
+        ] },
+        "effective_requests_per_second": { "type": ["number", "null"], "minimum": 0 },
+        "sample_count": { "type": "integer", "minimum": 0 },
+        "saved_count": { "type": "integer", "minimum": 0 },
+        "failed_count": { "type": "integer", "minimum": 0 },
+        "inference_failed_count": { "type": "integer", "minimum": 0 },
+        "storage_failed_count": { "type": "integer", "minimum": 0 },
+        "progress_incomplete": { "type": "boolean" },
+        "failure_reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] }
+      }
+    },
+    "CurrentSimulation": {
+      "anyOf": [{ "$ref": "#/$defs/SimulationSnapshot" }, { "type": "null" }]
+    },
+    "BulkStartRequest": {
+      "type": "object",
+      "required": ["operation_key", "staging_id", "model_id", "expected_model_version", "expected_source"],
+      "additionalProperties": false,
+      "properties": {
+        "operation_key": { "type": "string", "minLength": 8, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+        "staging_id": { "type": "string", "pattern": "\\S" },
+        "model_id": { "type": "string", "pattern": "\\S" },
+        "expected_model_version": { "type": "string", "pattern": "\\S" },
+        "expected_source": { "$ref": "#/$defs/Provider" }
+      }
+    },
+    "BulkTimestamp": {
+      "type": "string", "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z(?![\\s\\S])"
+    },
+    "BulkRunSnapshot": {
+      "type": "object",
+      "required": [
+        "run_id", "mode", "model_id", "model_version", "source", "bundle_id", "input_source", "state",
+        "created_at", "updated_at", "finished_at", "validation", "counts", "observed", "evaluation", "progress_incomplete",
+        "failure_reason", "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "type": "string" },
+        "mode": { "const": "bulk" },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "bundle_id": { "type": "string" },
+        "input_source": {
+          "type": "object", "required": ["staging_id", "file_name"], "additionalProperties": false,
+          "properties": { "staging_id": { "type": "string" }, "file_name": { "type": "string" } }
+        },
+        "state": { "enum": ["starting", "running", "completed", "interrupted", "failed"] },
+        "created_at": { "$ref": "#/$defs/BulkTimestamp" },
+        "updated_at": { "$ref": "#/$defs/BulkTimestamp" },
+        "finished_at": { "anyOf": [{ "$ref": "#/$defs/BulkTimestamp" }, { "type": "null" }] },
+        "validation": { "$ref": "#/$defs/BulkValidationSummary", "unevaluatedProperties": false },
+        "counts": {
+          "type": "object",
+          "required": [
+            "data_records", "rejected_at_validation", "submitted_for_inference", "predicted", "failed_at_inference",
+            "saved", "failed_at_save"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "data_records": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "rejected_at_validation": { "type": "integer", "minimum": 0, "maximum": 999 },
+            "submitted_for_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "predicted": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "failed_at_inference": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "saved": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "failed_at_save": { "type": "integer", "minimum": 0, "maximum": 1000 }
+          }
+        },
+        "observed": {
+          "type": "object",
+          "required": ["verdict_counts", "category_counts", "verdict_denominator", "complete"],
+          "additionalProperties": false,
+          "properties": {
+            "verdict_counts": {
+              "type": "object", "required": ["normal", "malicious"], "additionalProperties": false,
+              "properties": {
+                "normal": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                "malicious": { "type": "integer", "minimum": 0, "maximum": 1000 }
+              }
+            },
+            "category_counts": {
+              "type": "object", "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 1000 }
+            },
+            "verdict_denominator": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            "complete": { "type": "boolean" }
+          }
+        },
+        "evaluation": { "$ref": "#/$defs/BulkEvaluation" },
+        "progress_incomplete": { "type": "boolean" },
+        "failure_reason": {
+          "type": ["object", "null"], "required": ["code"], "additionalProperties": false,
+          "properties": { "code": { "enum": ["PREDICTION_FAILED", "STORAGE_FAILED", "INTERNAL_ERROR"] } }
+        },
+        "items": {
+          "type": "object",
+          "required": ["rows", "matching_count", "page", "page_size", "total_pages"],
+          "additionalProperties": false,
+          "properties": {
+            "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/BulkItem" } },
+            "matching_count": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "page": { "type": "integer", "minimum": 1 },
+            "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "total_pages": { "type": "integer", "minimum": 1, "maximum": 1000 }
+          }
+        }
+      }
+    },
+    "BulkEvaluation": {
+      "type": "object",
+      "required": [
+        "eligible_for_evaluation", "coverage_denominator", "accuracy", "macro_f1", "included_class_ids",
+        "reference_support", "complete", "unavailable_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "eligible_for_evaluation": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "coverage_denominator": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "accuracy": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "macro_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "included_class_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "reference_support": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["class_id", "support"], "additionalProperties": false,
+            "properties": {
+              "class_id": { "type": "string" },
+              "support": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
+          }
+        },
+        "complete": { "type": "boolean" },
+        "unavailable_reason": { "enum": [null, "no_eligible_predictions", "class_order_unavailable"] }
+      },
+      "if": { "properties": { "eligible_for_evaluation": { "const": 0 } } },
+      "then": { "properties": {
+        "accuracy": { "type": "null" }, "macro_f1": { "type": "null" },
+        "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 },
+        "unavailable_reason": { "const": "no_eligible_predictions" }
+      } },
+      "else": { "properties": {
+        "accuracy": { "type": "number" }, "macro_f1": { "type": "number" },
+        "unavailable_reason": { "enum": [null, "class_order_unavailable"] }
+      },
+        "if": { "properties": { "unavailable_reason": { "const": "class_order_unavailable" } } },
+        "then": { "properties": { "included_class_ids": { "maxItems": 0 }, "reference_support": { "maxItems": 0 } } },
+        "else": { "properties": { "included_class_ids": { "minItems": 1 }, "reference_support": { "minItems": 1 } } }
+      }
+    },
+    "BulkItem": {
+      "type": "object",
+      "required": [
+        "run_item_id", "record_number", "validation_state", "validation_reason", "inference_state", "inference_reason",
+        "save_state", "save_reason",
+        "prediction", "request_id", "alert_id", "reference_label", "reference_class_id", "evaluation_eligible",
+        "evaluation_exclusion_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_item_id": { "type": "string" },
+        "record_number": { "type": "integer", "minimum": 2, "maximum": 1001 },
+        "validation_state": { "enum": ["valid", "rejected"] },
+        "validation_reason": { "enum": [null, "blank_request", "request_too_large"] },
+        "inference_state": { "enum": ["pending", "succeeded", "failed", "skipped"] },
+        "inference_reason": { "enum": [null, "prediction_failed"] },
+        "save_state": { "enum": ["pending", "saved", "failed", "not_applicable"] },
+        "save_reason": { "enum": [null, "storage_failed"] },
+        "prediction": { "anyOf": [{ "$ref": "#/$defs/BulkPrediction" }, { "type": "null" }] },
+        "request_id": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] },
+        "reference_label": { "type": ["string", "null"] },
+        "reference_class_id": { "type": ["string", "null"] },
+        "evaluation_eligible": { "type": "boolean" },
+        "evaluation_exclusion_reason": { "enum": [null, "absent_reference_label", "unrecognized_reference_label"] }
+      },
+      "allOf": [
+        { "if": { "properties": { "validation_state": { "const": "rejected" } } },
+          "then": { "properties": {
+            "validation_reason": { "type": "string" }, "inference_state": { "const": "skipped" }
+          } },
+          "else": { "properties": { "validation_reason": { "type": "null" }, "inference_state": { "not": { "const": "skipped" } } } } },
+        { "if": { "properties": { "inference_state": { "const": "succeeded" } } },
+          "then": { "properties": { "prediction": { "$ref": "#/$defs/BulkPrediction" }, "save_state": { "enum": ["saved", "failed"] } } },
+          "else": { "properties": { "prediction": { "type": "null" } } } },
+        { "if": { "properties": { "inference_state": { "const": "pending" } } },
+          "then": { "properties": { "save_state": { "const": "pending" } } } },
+        { "if": { "properties": { "inference_state": { "enum": ["skipped", "failed"] } } },
+          "then": { "properties": { "save_state": { "const": "not_applicable" } } } },
+        { "if": { "properties": { "inference_state": { "const": "failed" } } },
+          "then": { "properties": { "inference_reason": { "const": "prediction_failed" } } },
+          "else": { "properties": { "inference_reason": { "type": "null" } } } },
+        { "if": { "properties": { "save_state": { "const": "failed" } } },
+          "then": { "properties": { "save_reason": { "const": "storage_failed" } } },
+          "else": { "properties": { "save_reason": { "type": "null" } } } },
+        { "if": { "properties": { "save_state": { "const": "saved" } } },
+          "then": {
+            "properties": { "request_id": { "type": "string", "minLength": 1 }, "inference_state": { "const": "succeeded" } },
+            "if": { "properties": { "prediction": { "properties": { "classification": { "const": "malicious" } } } } },
+            "then": { "properties": { "alert_id": { "type": "string", "minLength": 1 } } },
+            "else": { "properties": { "alert_id": { "type": "null" } } }
+          },
+          "else": { "properties": { "request_id": { "type": "null" }, "alert_id": { "type": "null" } } } }
+      ]
+    },
+    "BulkPrediction": {
+      "$ref": "#/$defs/PredictionFields",
+      "required": ["analyzed_at"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "analyzed_at": { "$ref": "#/$defs/BulkTimestamp" }
+      }
+    },
+    "BulkApiError": {
+      "$ref": "#/$defs/ApiError",
+      "unevaluatedProperties": false,
+      "properties": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "code": { "enum": [
+              "INVALID_HOST", "ORIGIN_FORBIDDEN", "UNSUPPORTED_MEDIA_TYPE", "PAYLOAD_TOO_LARGE", "INVALID_INPUT",
+              "INVALID_JSON", "OPERATION_KEY_CONFLICT", "OPERATION_IN_PROGRESS", "STAGING_ALREADY_USED",
+              "RECORD_NOT_FOUND", "UNKNOWN_MODEL", "MODEL_UNAVAILABLE", "MODEL_REVISION_MISMATCH", "STORAGE_FAILED",
+              "INTERNAL_ERROR", "METHOD_NOT_ALLOWED", "HTTP_ERROR"
+            ] },
+            "message": { "minLength": 1 }
+          }
+        }
+      }
+    },
+    "SavedReadId": { "type": "string", "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])" },
+    "SavedReadTimestampInput": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]{1,3})?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])(?![\\s\\S])"
+    },
+    "SavedCommitSequence": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "SavedReadPage": { "type": "integer", "minimum": 1, "maximum": 9223372036854775808, "default": 1 },
+    "SavedReadPageSize": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
+    "SavedReadProvider": { "enum": ["trained", "mock", "all"] },
+    "SavedReadCategory": { "type": "string", "pattern": "\\S" },
+    "RequestHistoryQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The server also checks the UTF-8 byte size, JSON integer syntax, timestamp ordering, SQLite page offset and cutoff.",
+      "properties": {
+        "search": { "type": ["string", "null"], "maxLength": 1024, "description": "At most 1,024 decoded UTF-8 bytes before trimming." },
+        "from_ts": { "anyOf": [{ "$ref": "#/$defs/SavedReadTimestampInput" }, { "type": "null" }] },
+        "to_ts": { "anyOf": [{ "$ref": "#/$defs/SavedReadTimestampInput" }, { "type": "null" }] },
+        "mode": { "enum": ["manual", "simulation", "bulk", null] },
+        "model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
+        "verdict": { "enum": ["normal", "malicious", null] },
+        "category": { "anyOf": [{ "$ref": "#/$defs/SavedReadCategory" }, { "type": "null" }] },
+        "provider": { "anyOf": [{ "$ref": "#/$defs/SavedReadProvider" }, { "type": "null" }] },
+        "run_id": { "anyOf": [{ "$ref": "#/$defs/SavedReadId" }, { "type": "null" }] },
+        "sort_by": { "enum": ["timestamp", "confidence", "inference_time_ms"], "default": "timestamp" },
+        "sort_order": { "enum": ["asc", "desc"], "default": "desc" },
+        "page": { "$ref": "#/$defs/SavedReadPage" },
+        "page_size": { "$ref": "#/$defs/SavedReadPageSize" },
+        "as_of_commit_seq": { "anyOf": [{ "$ref": "#/$defs/SavedCommitSequence" }, { "type": "null" }] }
+      }
+    },
+    "SavedScopeQuery": {
+      "type": "object",
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedReadTimestampInput" },
+        "to_ts": { "$ref": "#/$defs/SavedReadTimestampInput" },
+        "provider": { "$ref": "#/$defs/SavedReadProvider" },
+        "run_id": { "$ref": "#/$defs/SavedReadId" },
+        "as_of_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" }
+      }
+    },
+    "AlertScopeQuery": {
+      "$ref": "#/$defs/SavedScopeQuery",
+      "properties": {
+        "category": { "$ref": "#/$defs/SavedReadCategory" },
+        "endpoint": { "$ref": "#/$defs/SavedReadId" },
+        "include_unknown_endpoint": { "enum": ["true", "false"] }
+      },
+      "if": { "required": ["endpoint"], "properties": { "endpoint": { "const": "unknown" } } },
+      "then": { "properties": { "include_unknown_endpoint": { "const": "true" } } }
+    },
+    "SavedAlertsQuery": {
+      "$ref": "#/$defs/AlertScopeQuery",
+      "properties": {
+        "page": { "$ref": "#/$defs/SavedReadPage" },
+        "page_size": { "$ref": "#/$defs/SavedReadPageSize" }
+      },
+      "unevaluatedProperties": false
+    },
+    "ThreatSummaryQuery": { "$ref": "#/$defs/AlertScopeQuery", "unevaluatedProperties": false },
+    "OverviewQuery": {
+      "$ref": "#/$defs/SavedScopeQuery",
+      "properties": { "selected_model_id": { "$ref": "#/$defs/ModelId" } },
+      "unevaluatedProperties": false
+    },
+    "SavedRequestDetailPath": {
+      "type": "object",
+      "required": ["request_id"],
+      "additionalProperties": false,
+      "properties": { "request_id": { "$ref": "#/$defs/SavedReadId" } }
+    },
+    "SavedAlertDetailPath": {
+      "type": "object",
+      "required": ["alert_id"],
+      "additionalProperties": false,
+      "properties": { "alert_id": { "$ref": "#/$defs/SavedReadId" } }
+    },
+    "LiveStreamQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "$ref": "#/$defs/SavedReadId" },
+        "after_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 50 },
+        "count_only": { "enum": ["true", "false"], "default": "false" }
+      },
+      "dependentRequired": { "after_commit_seq": ["run_id"] },
+      "if": { "required": ["count_only"], "properties": { "count_only": { "const": "true" } } },
+      "then": { "required": ["after_commit_seq"] }
+    },
+    "SimulationReadState": {
+      "enum": ["starting", "running", "pausing", "paused", "stopping", "stopped", "completed", "interrupted", "failed"]
+    },
+    "LiveStreamRow": {
+      "$ref": "#/$defs/SavedRequestFields",
+      "required": ["commit_seq"],
+      "properties": {
+        "commit_seq": { "$ref": "#/$defs/SavedCommitSequence", "minimum": 1 },
+        "mode": { "const": "simulation" },
+        "run_id": { "$ref": "#/$defs/SavedReadId" }
+      },
+      "unevaluatedProperties": false
+    },
+    "LiveStreamResponse": {
+      "type": "object",
+      "required": ["run_id", "state", "model_id", "model_version", "source", "bundle_id", "rows", "next_commit_seq", "waiting_count", "has_more"],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": { "anyOf": [{ "$ref": "#/$defs/SavedReadId" }, { "type": "null" }] },
+        "state": { "anyOf": [{ "$ref": "#/$defs/SimulationReadState" }, { "type": "null" }] },
+        "model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
+        "model_version": { "type": ["string", "null"] },
+        "source": { "anyOf": [{ "$ref": "#/$defs/Provider" }, { "type": "null" }] },
+        "bundle_id": { "type": ["string", "null"] },
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/LiveStreamRow" } },
+        "next_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" },
+        "waiting_count": { "type": "integer", "minimum": 0 },
+        "has_more": { "type": "boolean" }
+      },
+      "if": { "properties": { "run_id": { "type": "null" } } },
+      "then": { "properties": {
+        "state": { "type": "null" }, "model_id": { "type": "null" }, "model_version": { "type": "null" },
+        "source": { "type": "null" }, "bundle_id": { "type": "null" }, "rows": { "maxItems": 0 },
+        "next_commit_seq": { "const": 0 }, "waiting_count": { "const": 0 }, "has_more": { "const": false }
+      } },
+      "else": { "properties": {
+        "state": { "$ref": "#/$defs/SimulationReadState" }, "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" }, "source": { "$ref": "#/$defs/Provider" }, "bundle_id": { "type": "string" }
+      } }
+    },
+    "RequestHistoryPage": {
+      "$ref": "#/$defs/SavedTablePageFields",
+      "required": ["rows"],
+      "properties": {
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedRequestSummary" } }
+      },
+      "unevaluatedProperties": false
+    },
+    "SavedAlertsPage": {
+      "$ref": "#/$defs/SavedTablePageFields",
+      "required": ["rows"],
+      "properties": {
+        "rows": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/SavedAlertRow" } }
+      },
+      "unevaluatedProperties": false
+    },
+    "SavedTablePageFields": {
+      "type": "object",
+      "required": ["matching_count", "page", "page_size", "total_pages", "scope", "as_of_commit_seq"],
+      "properties": {
+        "matching_count": { "type": "integer", "minimum": 0 },
+        "page": { "$ref": "#/$defs/SavedReadPage" },
+        "page_size": { "$ref": "#/$defs/SavedReadPageSize" },
+        "total_pages": { "type": "integer", "minimum": 0 },
+        "scope": { "$ref": "#/$defs/SavedRecordScope" },
+        "as_of_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" }
+      }
+    },
+    "SavedRecordScope": {
+      "type": "object",
+      "required": ["from_ts", "to_ts", "provider", "run_id"],
+      "additionalProperties": false,
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+        "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+        "provider": { "enum": ["trained", "mock", "all"] },
+        "run_id": { "type": ["string", "null"] }
+      }
+    },
+    "SavedAlertRow": {
+      "type": "object",
+      "required": [
+        "alert_id", "request_id", "category", "category_label", "analyzed_at", "endpoint",
+        "confidence", "mode", "model_id", "model_version", "source", "run_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "alert_id": { "type": "string" },
+        "request_id": { "type": "string" },
+        "category": { "type": "string" },
+        "category_label": { "type": ["string", "null"] },
+        "analyzed_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp" },
+        "endpoint": { "type": ["string", "null"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mode": { "enum": ["manual", "simulation", "bulk"] },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "run_id": { "type": ["string", "null"] }
+      }
+    },
+    "SavedRequestSummary": {
+      "$ref": "#/$defs/SavedRequestFields",
+      "unevaluatedProperties": false
+    },
+    "SavedRequestFields": {
+      "type": "object",
+      "required": [
+        "request_id", "analyzed_at", "method", "endpoint", "mode", "model_id", "model_name", "model_version",
+        "source", "verdict", "class_id", "class_label", "confidence", "inference_time_ms", "run_id"
+      ],
+      "properties": {
+        "request_id": { "type": "string" },
+        "analyzed_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp" },
+        "method": { "type": "string" },
+        "endpoint": { "type": ["string", "null"] },
+        "mode": { "enum": ["manual", "simulation", "bulk"] },
+        "model_id": { "$ref": "#/$defs/ModelId" },
+        "model_name": { "type": "string" },
+        "model_version": { "type": "string" },
+        "source": { "$ref": "#/$defs/Provider" },
+        "verdict": { "enum": ["normal", "malicious"] },
+        "class_id": { "type": "string" },
+        "class_label": { "type": ["string", "null"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "inference_time_ms": { "type": "number", "minimum": 0 },
+        "run_id": { "type": ["string", "null"] }
+      }
+    },
+    "SavedRequestDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "request_text", "request_text_availability", "reference_label", "alert_id"],
+      "properties": {
+        "summary": { "$ref": "#/$defs/SavedRequestSummary" },
+        "request_text": { "type": ["string", "null"] },
+        "request_text_availability": { "enum": ["available", "unavailable"] },
+        "reference_label": { "type": ["string", "null"] },
+        "alert_id": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "request_text_availability": { "const": "available" } } },
+      "then": { "properties": { "request_text": { "type": "string" } } },
+      "else": { "properties": { "request_text": { "type": "null" } } }
+    },
+    "SavedAlertDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "request", "request_availability"],
+      "properties": {
+        "summary": { "$ref": "#/$defs/SavedAlertRow" },
+        "request": { "anyOf": [{ "$ref": "#/$defs/SavedRequestSummary" }, { "type": "null" }] },
+        "request_availability": { "enum": ["available", "unavailable"] }
+      },
+      "if": { "properties": { "request_availability": { "const": "available" } } },
+      "then": { "properties": { "request": { "type": "object" } } },
+      "else": { "properties": { "request": { "type": "null" } } }
+    },
+    "BenchmarkResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "benchmark_schema_version", "bundle_id", "dataset_revision", "feature_schema_version", "feature_names",
+        "label_schema_version", "classes", "evaluation_split", "split_id", "models", "evidence_is_current",
+        "measurements", "recommendation", "current_recommendation_available", "held_out_comparison",
+        "computational", "experiments", "dataset_preparation", "files"
+      ],
+      "properties": {
+        "benchmark_schema_version": { "type": "integer", "const": 1 },
+        "bundle_id": { "type": "string", "minLength": 1 },
+        "dataset_revision": { "type": "string", "minLength": 1 },
+        "feature_schema_version": { "type": "integer", "minimum": 1 },
+        "feature_names": {
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "label_schema_version": { "type": "integer", "minimum": 1 },
+        "classes": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/BenchmarkClass" } },
+        "evaluation_split": { "const": "test" },
+        "split_id": { "type": "string", "minLength": 1 },
+        "models": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/ModelId" },
+          "required": ["logistic_regression", "decision_tree", "ann"],
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkModelStatus" }
+        },
+        "evidence_is_current": { "type": "boolean" },
+        "computational": {
+          "type": "object",
+          "required": ["logistic_regression", "decision_tree", "ann"],
+          "propertyNames": { "$ref": "#/$defs/ModelId" },
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkComputationalRecord" }
+        },
+        "experiments": { "$ref": "#/$defs/BenchmarkExperiments" },
+        "dataset_preparation": { "$ref": "#/$defs/BenchmarkDatasetPreparation" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/BenchmarkEvidenceFile" } },
+        "measurements": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "validation": {
+                  "type": "object",
+                  "propertyNames": { "$ref": "#/$defs/ModelId" },
+                  "minProperties": 1,
+                  "additionalProperties": { "$ref": "#/$defs/BenchmarkValidationMeasurement" }
+                },
+                "held_out": {
+                  "type": "object",
+                  "propertyNames": { "$ref": "#/$defs/ModelId" },
+                  "required": ["logistic_regression", "decision_tree", "ann"],
+                  "additionalProperties": { "$ref": "#/$defs/BenchmarkHeldOutModel" }
+                }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "recommendation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["recommended_model_ids", "reason"],
+          "properties": {
+            "recommended_model_ids": {
+              "type": "array", "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/ModelId" }
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReadinessReason",
+                  "properties": { "code": { "enum": ["BENCHMARK_IDENTITY_MISMATCH", "VALIDATION_UNAVAILABLE"] } }
+                },
+                { "type": "null" }
+              ]
+            }
+          }
+        },
+        "current_recommendation_available": { "type": "boolean" },
+        "held_out_comparison": {
+          "$ref": "#/$defs/BenchmarkHeldOutStatus",
+          "unevaluatedProperties": false
+        }
+      },
+      "if": { "properties": { "current_recommendation_available": { "const": true } } },
+      "then": {
+        "properties": {
+          "evidence_is_current": { "const": true },
+          "measurements": {
+            "type": "object",
+            "required": ["validation"],
+            "properties": { "validation": { "required": ["logistic_regression", "decision_tree", "ann"] } }
+          },
+          "recommendation": {
+            "properties": { "recommended_model_ids": { "minItems": 1 }, "reason": { "type": "null" } }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "recommendation": {
+            "properties": { "recommended_model_ids": { "maxItems": 0 }, "reason": { "type": "object" } }
+          }
+        }
+      }
+    },
+    "BenchmarkEvidenceFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file_id", "title", "availability", "url"],
+      "properties": {
+        "file_id": { "$ref": "#/$defs/EvidenceFileId" },
+        "title": { "type": "string", "pattern": "\\S" },
+        "availability": { "enum": ["available", "unavailable"] },
+        "url": { "type": ["string", "null"] }
+      },
+      "if": { "properties": { "availability": { "const": "available" } } },
+      "then": { "properties": { "url": { "type": "string", "pattern": "^/api/v1/evidence/files/[A-Za-z0-9_-]{1,128}$" } } },
+      "else": { "properties": { "url": { "type": "null" } } }
+    },
+    "EvidenceFileId": {
+      "type": "string", "minLength": 1, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" }
+    },
+    "EvidenceAttachmentHeaders": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["content-type", "content-disposition", "content-length", "x-content-type-options", "cache-control"],
+      "properties": {
+        "content-type": { "enum": [
+          "application/json", "application/octet-stream", "application/pdf", "image/png",
+          "text/csv", "text/plain", "text/tab-separated-values"
+        ] },
+        "content-disposition": { "type": "string", "pattern": "^attachment; filename=\"[A-Za-z0-9._-]+\"$" },
+        "content-length": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$" },
+        "x-content-type-options": { "const": "nosniff" },
+        "cache-control": { "const": "no-store" }
+      }
+    },
+    "BenchmarkUnavailableError": {
+      "$ref": "#/$defs/ApiError",
+      "properties": { "error": { "properties": { "code": { "const": "EVIDENCE_UNAVAILABLE" } } } }
+    },
+    "EvidenceFileUnavailableError": {
+      "$ref": "#/$defs/ApiError",
+      "properties": { "error": { "properties": { "code": { "const": "EVIDENCE_FILE_UNAVAILABLE" } } } }
+    },
+    "BenchmarkEvidenceReadiness": {
+      "$ref": "#/$defs/ComponentReadiness",
+      "properties": {
+        "reason": { "properties": { "code": { "const": "EVIDENCE_UNAVAILABLE" } } }
+      }
+    },
+    "BenchmarkInvalidRecordReason": {
+      "$ref": "#/$defs/ReadinessReason",
+      "properties": { "code": { "const": "EVIDENCE_RECORD_INVALID" } }
+    },
+    "BenchmarkUndefinedObservationReason": {
+      "$ref": "#/$defs/ReadinessReason",
+      "properties": { "code": { "enum": [
+        "UNDEFINED_METRIC", "NO_TIMING_SAMPLES", "NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES", "ZERO_REFERENCE_SUPPORT"
+      ] } }
+    },
+    "BenchmarkExportedObject": {
+      "type": "object",
+      "propertyNames": { "pattern": "\\S" },
+      "additionalProperties": { "$ref": "#/$defs/BenchmarkExportedValue" }
+    },
+    "BenchmarkExportedValue": {
+      "anyOf": [
+        { "type": ["string", "number", "boolean", "null"] },
+        { "type": "array", "items": { "$ref": "#/$defs/BenchmarkExportedValue" } },
+        { "$ref": "#/$defs/BenchmarkExportedObject" }
+      ]
+    },
+    "BenchmarkExportedRecord": {
+      "type": "object",
+      "required": ["status", "reason", "record"],
+      "properties": {
+        "status": { "enum": ["current", "historical", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+        "record": { "type": ["object", "null"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "current" } } },
+          "then": { "properties": { "reason": { "type": "null" }, "record": { "type": "object" } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "historical" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "const": "EVIDENCE_PROVENANCE_MISMATCH" } } },
+            "record": { "type": "object" }
+          } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "enum": ["EVIDENCE_RECORD_MISSING", "EVIDENCE_RECORD_INVALID"] } } },
+            "record": { "type": "null" }
+          } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "BenchmarkExportedCohort": {
+      "type": "object",
+      "required": ["split", "split_id", "sample_count"],
+      "properties": {
+        "split": { "enum": ["train", "validation", "test", "external"] },
+        "split_id": { "type": "string", "minLength": 1 },
+        "sample_count": { "type": "integer", "minimum": 0 },
+        "dataset_revision": { "type": ["string", "null"], "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "BenchmarkExportedObservation": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": { "type": ["number", "null"], "minimum": 0 },
+        "reason": { "anyOf": [
+          { "$ref": "#/$defs/BenchmarkUndefinedObservationReason" },
+          { "$ref": "#/$defs/BenchmarkInvalidRecordReason" },
+          { "$ref": "#/$defs/ReadinessReason", "properties": { "code": { "const": "EVIDENCE_RECORD_MISSING" } } }
+        ] }
+      },
+      "if": { "properties": { "value": { "type": "null" } } },
+      "then": { "required": ["reason"] },
+      "else": { "not": { "required": ["reason"] } }
+    },
+    "BenchmarkComputationalMetric": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "$ref": "#/$defs/BenchmarkExportedObservation",
+          "required": ["unit"],
+          "properties": {
+            "unit": { "type": "string", "minLength": 1 },
+            "cohort": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedCohort" }, { "type": "null" }] },
+            "scope": { "type": ["string", "null"], "minLength": 1 },
+            "aggregates": {
+              "type": "object",
+              "propertyNames": { "pattern": "\\S" },
+              "additionalProperties": {
+                "$ref": "#/$defs/BenchmarkExportedObservation",
+                "properties": { "reason": { "not": { "properties": { "code": { "const": "EVIDENCE_RECORD_MISSING" } } } } },
+                "unevaluatedProperties": false
+              }
+            },
+            "aggregates_reason": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" }
+          },
+          "unevaluatedProperties": false
+        } }
+      }
+    },
+    "BenchmarkComputationalRecord": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": ["dataset_revision", "model_version", "measurement_conditions", "metrics"],
+          "properties": {
+            "dataset_revision": { "type": "string", "minLength": 1 },
+            "model_version": { "type": "string", "minLength": 1 },
+            "measurement_conditions": {
+              "type": "object",
+              "required": ["hardware", "software_versions", "timing_protocol"],
+              "properties": {
+                "hardware": { "type": "string", "minLength": 1 },
+                "software_versions": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } },
+                "timing_protocol": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": false
+            },
+            "metrics": {
+              "type": "object",
+              "required": ["training_wall_time", "peak_training_ram", "inference_latency", "throughput", "serialized_model_size"],
+              "propertyNames": { "enum": ["training_wall_time", "peak_training_ram", "inference_latency", "throughput", "serialized_model_size"] },
+              "properties": {
+                "inference_latency": {
+                  "properties": { "record": { "if": { "type": "object" }, "then": {
+                    "required": ["scope"], "properties": { "scope": { "type": "string", "minLength": 1 } }
+                  } } }
+                }
+              },
+              "patternProperties": {
+                ".+": { "$ref": "#/$defs/BenchmarkComputationalMetric" },
+                "^(training_wall_time|peak_training_ram|inference_latency|throughput)$": {
+                  "properties": { "record": { "if": { "type": "object" }, "then": {
+                    "required": ["cohort"], "properties": { "cohort": { "type": "object" } }
+                  } } }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkExperimentResult": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": ["value"],
+          "properties": {
+            "value": { "$ref": "#/$defs/BenchmarkExportedValue" },
+            "unit": { "type": ["string", "null"], "minLength": 1 },
+            "cohort": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedCohort" }, { "type": "null" }] },
+            "reason": { "$ref": "#/$defs/BenchmarkUndefinedObservationReason" }
+          },
+          "if": { "properties": { "value": { "type": "null" } } },
+          "then": { "required": ["reason"] },
+          "else": { "not": { "required": ["reason"] } },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkExperimentRecord": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": [
+            "model_id", "model_version", "dataset_revision", "configuration", "seed", "changed_variable",
+            "cohort", "protocol", "measurement_conditions", "results"
+          ],
+          "properties": {
+            "model_id": { "$ref": "#/$defs/ModelId" },
+            "model_version": { "type": "string", "minLength": 1 },
+            "dataset_revision": { "type": "string", "minLength": 1 },
+            "configuration": { "$ref": "#/$defs/BenchmarkExportedObject" },
+            "seed": { "type": "integer", "minimum": 0 },
+            "changed_variable": { "type": "string", "minLength": 1 },
+            "cohort": { "$ref": "#/$defs/BenchmarkExportedCohort" },
+            "protocol": { "type": "string", "minLength": 1 },
+            "measurement_conditions": {
+              "type": "object",
+              "required": ["hardware", "software_versions"],
+              "properties": {
+                "hardware": { "type": "string", "minLength": 1 },
+                "software_versions": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } }
+              },
+              "additionalProperties": false
+            },
+            "results": {
+              "type": "object", "minProperties": 1, "propertyNames": { "pattern": "\\S" },
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentResult" }
+            },
+            "results_reason": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" },
+            "evidence_file_ids": { "type": "array", "items": { "$ref": "#/$defs/EvidenceFileId" } },
+            "evidence_file_ids_reason": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" }
+          },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkExperiments": {
+      "type": "object",
+      "required": ["status", "reason", "records"],
+      "properties": {
+        "status": { "enum": ["current", "historical", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+        "records": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/EvidenceFileId" },
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentRecord" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "current" } } },
+          "then": { "properties": { "reason": { "type": "null" }, "records": { "minProperties": 1 } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "historical" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "const": "EVIDENCE_PROVENANCE_MISMATCH" } } },
+            "records": { "minProperties": 1 }
+          } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "enum": ["EVIDENCE_RECORD_MISSING", "EVIDENCE_RECORD_INVALID"] } } }
+          } }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "BenchmarkDatasetSplit": {
+      "type": "object",
+      "required": ["split_id", "size", "label_support"],
+      "properties": {
+        "split_id": { "type": "string", "minLength": 1 },
+        "size": { "type": "integer", "minimum": 0 },
+        "label_support": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      },
+      "additionalProperties": false
+    },
+    "BenchmarkDatasetPreparation": {
+      "$ref": "#/$defs/BenchmarkExportedRecord",
+      "properties": {
+        "record": { "if": { "type": "object" }, "then": {
+          "required": ["dataset_revision", "label_schema_version", "class_ids", "splits", "preprocessing"],
+          "properties": {
+            "dataset_revision": { "type": "string", "minLength": 1 },
+            "label_schema_version": { "type": "integer", "minimum": 1 },
+            "class_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "splits": {
+              "type": "object",
+              "required": ["train", "validation", "test"],
+              "propertyNames": { "enum": ["train", "validation", "test"] },
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkDatasetSplit" }
+            },
+            "preprocessing": {
+              "type": "object",
+              "required": ["feature_schema_version", "feature_names", "fit_split_id", "preprocessor_sha256"],
+              "properties": {
+                "feature_schema_version": { "type": "integer", "minimum": 1 },
+                "feature_names": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                "fit_split_id": { "type": "string", "minLength": 1 },
+                "preprocessor_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              },
+              "additionalProperties": false
+            },
+            "label_verification": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "cleaning": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "duplicate_grouping": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "training_subset": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "context_reasons": {
+              "type": "object",
+              "propertyNames": { "enum": ["label_verification", "cleaning", "duplicate_grouping", "training_subset"] },
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" }
+            }
+          },
+          "additionalProperties": false
+        } }
+      }
+    },
+    "BenchmarkHeldOutStatus": {
+      "type": "object",
+      "required": ["status", "reason"],
+      "properties": {
+        "status": { "enum": ["current", "historical", "unavailable"] },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadinessReason",
+              "properties": {
+                "code": { "enum": [
+                  "HELD_OUT_UNAVAILABLE", "HELD_OUT_IDENTITY_MISMATCH", "HELD_OUT_CLASS_ORDER_MISMATCH",
+                  "HELD_OUT_DETAIL_UNAVAILABLE", "HELD_OUT_INCOMPARABLE"
+                ] }
+              }
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "current" } } },
+          "then": { "properties": { "reason": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "historical" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "const": "HELD_OUT_IDENTITY_MISMATCH" } } }
+          } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "enum": [
+              "HELD_OUT_UNAVAILABLE", "HELD_OUT_CLASS_ORDER_MISMATCH", "HELD_OUT_DETAIL_UNAVAILABLE", "HELD_OUT_INCOMPARABLE"
+            ] } } }
+          } }
+        }
+      ]
+    },
+    "BenchmarkHeldOutModel": {
+      "$ref": "#/$defs/BenchmarkHeldOutStatus",
+      "unevaluatedProperties": false,
+      "required": ["result"],
+      "properties": {
+        "result": { "anyOf": [{ "$ref": "#/$defs/BenchmarkHeldOutResult" }, { "type": "null" }] }
+      }
+    },
+    "BenchmarkHeldOutSummary": {
+      "type": "object",
+      "required": [
+        "dataset_revision", "split_id", "sample_count", "model_version", "protocol", "metrics", "metric_reasons"
+      ],
+      "properties": {
+        "dataset_revision": { "type": ["string", "null"], "minLength": 1 },
+        "split_id": { "type": ["string", "null"], "minLength": 1 },
+        "sample_count": { "type": ["integer", "null"], "minimum": 0 },
+        "model_version": { "type": ["string", "null"], "minLength": 1 },
+        "protocol": {
+          "anyOf": [{ "$ref": "#/$defs/BenchmarkHeldOutProtocol" }, { "type": "null" }]
+        },
+        "metrics": {
+          "type": "object",
+          "required": [
+            "accuracy", "precision", "recall", "f1", "macro_f1", "weighted_f1",
+            "attack_false_positive_rate", "attack_false_negative_rate"
+          ],
+          "maxProperties": 8,
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkRate" }
+        },
+        "metric_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": [
+            "accuracy", "precision", "recall", "f1", "macro_f1", "weighted_f1",
+            "attack_false_positive_rate", "attack_false_negative_rate"
+          ] },
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkHeldOutMetricReason" }
+        }
+      }
+    },
+    "BenchmarkHeldOutResult": {
+      "$ref": "#/$defs/BenchmarkHeldOutSummary",
+      "unevaluatedProperties": false,
+      "required": ["per_class", "confusion_matrix", "detail_reasons"],
+      "properties": {
+        "per_class": {
+          "type": ["array", "null"], "minItems": 2,
+          "items": { "$ref": "#/$defs/BenchmarkHeldOutClassResult" }
+        },
+        "confusion_matrix": {
+          "anyOf": [{ "$ref": "#/$defs/BenchmarkConfusionMatrix" }, { "type": "null" }]
+        },
+        "detail_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": ["per_class", "confusion_matrix", "reference_support"] },
+          "additionalProperties": {
+            "$ref": "#/$defs/ReadinessReason",
+            "properties": { "code": { "const": "HELD_OUT_DETAIL_UNAVAILABLE" } }
+          }
+        }
+      }
+    },
+    "BenchmarkHeldOutProtocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "class_ids", "averaging", "undefined_class"],
+      "properties": {
+        "id": { "type": ["string", "null"], "minLength": 1 },
+        "class_ids": { "type": ["array", "null"], "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "averaging": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["precision", "recall", "f1", "macro_f1", "weighted_f1"],
+          "properties": {
+            "precision": { "enum": ["micro", "macro", "weighted", null] },
+            "recall": { "enum": ["micro", "macro", "weighted", null] },
+            "f1": { "enum": ["micro", "macro", "weighted", null] },
+            "macro_f1": { "enum": ["macro", null] },
+            "weighted_f1": { "enum": ["weighted", null] }
+          }
+        },
+        "undefined_class": { "enum": ["zero", "exclude", "undefined", null] }
+      }
+    },
+    "BenchmarkRate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "BenchmarkHeldOutMetricReason": {
+      "$ref": "#/$defs/ReadinessReason",
+      "properties": {
+        "code": { "enum": [
+          "UNDEFINED_METRIC", "METRIC_UNAVAILABLE", "INVALID_METRIC", "NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES"
+        ] }
+      }
+    },
+    "BenchmarkHeldOutClassResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class_id", "support", "metrics", "metric_reasons"],
+      "properties": {
+        "class_id": { "type": "string", "minLength": 1 },
+        "support": { "type": "integer", "minimum": 0 },
+        "metrics": {
+          "type": "object",
+          "required": ["precision", "recall", "f1"],
+          "maxProperties": 3,
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkRate" }
+        },
+        "metric_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": ["precision", "recall", "f1"] },
+          "additionalProperties": { "$ref": "#/$defs/BenchmarkHeldOutMetricReason" }
+        }
+      }
+    },
+    "BenchmarkConfusionMatrix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class_ids", "counts", "row_shares", "row_share_reasons"],
+      "properties": {
+        "class_ids": {
+          "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        },
+        "counts": {
+          "type": "array", "minItems": 2,
+          "items": { "type": "array", "minItems": 2, "items": { "type": "integer", "minimum": 0 } }
+        },
+        "row_shares": {
+          "type": "array", "minItems": 2,
+          "items": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/BenchmarkRate" } }
+        },
+        "row_share_reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ReadinessReason",
+            "properties": { "code": { "const": "ZERO_REFERENCE_SUPPORT" } }
+          }
+        }
+      }
+    },
+    "BenchmarkValidationMeasurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataset_revision", "split_id", "sample_count", "model_version", "protocol", "measurement_conditions",
+        "macro_f1", "false_positive_rate", "attack_recall", "inference_latency_ms", "metric_reasons"
+      ],
+      "properties": {
+        "dataset_revision": { "type": "string", "minLength": 1 },
+        "split_id": { "type": ["string", "null"], "minLength": 1 },
+        "sample_count": { "type": "integer", "minimum": 1 },
+        "model_version": { "type": ["string", "null"], "minLength": 1 },
+        "protocol": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["class_ids", "averaging", "undefined_class"],
+          "properties": {
+            "class_ids": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "averaging": { "type": "string", "minLength": 1 },
+            "undefined_class": { "type": "string", "minLength": 1 }
+          }
+        },
+        "measurement_conditions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hardware", "software_versions", "timing_protocol", "timing_sample_count"],
+          "properties": {
+            "hardware": { "type": "string", "minLength": 1 },
+            "software_versions": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "minLength": 1 } },
+            "timing_protocol": { "type": "string", "minLength": 1 },
+            "timing_sample_count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "macro_f1": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "false_positive_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "attack_recall": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "inference_latency_ms": { "type": ["number", "null"], "minimum": 0 },
+        "metric_reasons": {
+          "type": "object",
+          "propertyNames": { "enum": ["macro_f1", "false_positive_rate", "attack_recall", "inference_latency_ms"] },
+          "additionalProperties": {
+            "$ref": "#/$defs/ReadinessReason",
+            "properties": { "code": { "enum": ["NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES", "NO_TIMING_SAMPLES", "UNDEFINED_METRIC"] } }
+          }
+        }
+      }
+    },
+    "BenchmarkClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "class_id", "display_label", "source_labels"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "class_id": { "type": "string", "minLength": 1 },
+        "display_label": { "type": "string", "minLength": 1 },
+        "source_labels": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "BenchmarkModelStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_version", "source", "installed_revision", "evidence_revision", "evidence_is_current"],
+      "properties": {
+        "model_version": { "type": ["string", "null"], "minLength": 1 },
+        "source": { "enum": ["trained", null] },
+        "installed_revision": { "type": ["string", "null"], "minLength": 1 },
+        "evidence_revision": { "type": ["string", "null"], "minLength": 1 },
+        "evidence_is_current": { "type": "boolean" }
+      }
+    },
+    "OverviewResponse": {
+      "type": "object",
+      "required": ["scope", "as_of_commit_seq", "read_at", "activity", "recent_alerts", "readiness", "benchmark"],
+      "additionalProperties": false,
+      "properties": {
+        "scope": { "anyOf": [{ "$ref": "#/$defs/SavedRecordScope" }, { "type": "null" }] },
+        "as_of_commit_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "read_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "activity": {
+          "$ref": "#/$defs/OverviewSection",
+          "properties": { "data": { "anyOf": [{ "$ref": "#/$defs/OverviewActivity" }, { "type": "null" }] } }
+        },
+        "recent_alerts": {
+          "$ref": "#/$defs/OverviewSection",
+          "properties": { "data": { "anyOf": [{ "$ref": "#/$defs/OverviewRecentAlerts" }, { "type": "null" }] } }
+        },
+        "readiness": {
+          "$ref": "#/$defs/OverviewSection",
+          "properties": { "data": { "anyOf": [{ "$ref": "#/$defs/ReadinessResponse" }, { "type": "null" }] } }
+        },
+        "benchmark": {
+          "type": "object",
+          "required": ["status", "reason", "data", "selected_model_id", "model", "evidence_readiness"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "enum": ["available", "unavailable"] },
+            "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+            "data": { "type": ["object", "null"] },
+            "selected_model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
+            "model": { "anyOf": [{ "$ref": "#/$defs/ModelReadinessEntry" }, { "type": "null" }] },
+            "evidence_readiness": { "anyOf": [{ "$ref": "#/$defs/BenchmarkEvidenceReadiness" }, { "type": "null" }] }
+          },
+          "if": { "properties": { "status": { "const": "available" } } },
+          "then": { "properties": {
+            "reason": { "type": "null" },
+            "selected_model_id": { "$ref": "#/$defs/ModelId" },
+            "model": { "type": "object", "properties": { "status": { "const": "ready" }, "source": { "const": "trained" } } },
+            "evidence_readiness": { "type": "object" },
+            "data": {
+              "$ref": "#/$defs/BenchmarkHeldOutSummary",
+              "unevaluatedProperties": false,
+              "properties": {
+                "dataset_revision": { "type": "string" },
+                "split_id": { "type": "string" },
+                "sample_count": { "type": "integer", "minimum": 1 },
+                "model_version": { "type": "string" },
+                "protocol": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "class_ids": { "type": "array" },
+                    "averaging": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "undefined_class": { "type": "string" }
+                  }
+                }
+              }
+            }
+          } },
+          "else": { "properties": {
+            "data": { "type": "null" },
+            "reason": { "type": "object", "properties": { "code": { "enum": [
+              "MODEL_NOT_SELECTED", "MODEL_UNAVAILABLE", "EVIDENCE_UNAVAILABLE",
+              "BENCHMARK_SCORES_UNAVAILABLE", "BENCHMARK_UNAVAILABLE"
+            ] } } }
+          } }
+        }
+      },
+      "if": { "properties": { "scope": { "type": "null" } } },
+      "then": { "properties": {
+        "as_of_commit_seq": { "type": "null" },
+        "activity": { "properties": { "status": { "const": "unavailable" } } },
+        "recent_alerts": { "properties": { "status": { "const": "unavailable" } } }
+      } },
+      "else": { "properties": { "as_of_commit_seq": { "$ref": "#/$defs/SavedCommitSequence" } } }
+    },
+    "OverviewSection": {
+      "type": "object",
+      "required": ["status", "reason", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["available", "unavailable"] },
+        "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
+        "data": { "type": ["object", "null"] }
+      },
+      "if": { "properties": { "status": { "const": "available" } } },
+      "then": { "properties": { "reason": { "type": "null" }, "data": { "type": "object" } } },
+      "else": { "properties": { "reason": { "$ref": "#/$defs/ReadinessReason" }, "data": { "type": "null" } } }
+    },
+    "OverviewScopeFilter": {
+      "$ref": "#/$defs/SavedScopeQuery",
+      "required": ["provider", "as_of_commit_seq"],
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }
+      },
+      "unevaluatedProperties": false
+    },
+    "OverviewRecentAlerts": {
+      "type": "object",
+      "required": ["alert_filter", "rows"],
+      "additionalProperties": false,
+      "properties": {
+        "alert_filter": { "$ref": "#/$defs/OverviewScopeFilter" },
+        "rows": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/SavedAlertRow" } }
+      }
+    },
+    "OverviewActivity": {
+      "type": "object",
+      "required": [
+        "has_saved_traffic", "history_filter", "total_predictions", "normal_predictions", "malicious_predictions",
+        "malicious_share", "mean_inference_time_ms", "mean_inference_sample_count", "categories", "timeline"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "has_saved_traffic": { "type": "boolean" },
+        "history_filter": { "$ref": "#/$defs/OverviewScopeFilter" },
+        "total_predictions": { "type": "integer", "minimum": 0 },
+        "normal_predictions": { "type": "integer", "minimum": 0 },
+        "malicious_predictions": { "type": "integer", "minimum": 0 },
+        "malicious_share": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "mean_inference_time_ms": { "type": ["number", "null"], "minimum": 0 },
+        "mean_inference_sample_count": { "type": "integer", "minimum": 0 },
+        "categories": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SavedCategoryBucket" }
+        },
+        "timeline": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "interval_minutes", "zone", "bins"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "interval_minutes": { "type": ["integer", "null"], "minimum": 1 },
+            "zone": { "const": "UTC" },
+            "bins": {
+              "type": "array",
+              "maxItems": 120,
+              "items": {
+                "type": "object",
+                "required": ["from_ts", "to_ts", "count", "history_filter"],
+                "additionalProperties": false,
+                "properties": {
+                  "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+                  "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+                  "count": { "type": "integer", "minimum": 0 },
+                  "history_filter": { "$ref": "#/$defs/OverviewScopeFilter" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "SavedCategoryBucket": {
+      "type": "object",
+      "required": ["category", "category_label", "count", "alert_filter"],
+      "additionalProperties": false,
+      "properties": {
+        "category": { "type": "string" },
+        "category_label": { "type": ["string", "null"] },
+        "count": { "type": "integer", "minimum": 1 },
+        "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+      }
+    },
+    "ThreatSummary": {
+      "type": "object",
+      "required": [
+        "scope", "as_of_commit_seq", "read_at", "has_saved_traffic", "alert_filter", "total_alerts",
+        "distinct_categories", "unknown_endpoint_count", "unknown_endpoint_filter", "timeline", "categories", "known_endpoints"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "provider", "run_id", "category", "endpoint", "include_unknown_endpoint"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "provider": { "enum": ["trained", "mock", "all"] },
+            "run_id": { "type": ["string", "null"] },
+            "category": { "type": ["string", "null"] },
+            "endpoint": { "type": ["string", "null"] },
+            "include_unknown_endpoint": { "type": ["boolean", "null"] }
+          }
+        },
+        "as_of_commit_seq": { "type": "integer", "minimum": 0 },
+        "read_at": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "has_saved_traffic": { "type": "boolean" },
+        "alert_filter": { "$ref": "#/$defs/AlertDrillDown" },
+        "total_alerts": { "type": "integer", "minimum": 0 },
+        "distinct_categories": { "type": "integer", "minimum": 0 },
+        "unknown_endpoint_count": { "type": "integer", "minimum": 0 },
+        "unknown_endpoint_filter": { "anyOf": [{ "$ref": "#/$defs/AlertDrillDown" }, { "type": "null" }] },
+        "timeline": {
+          "type": "object",
+          "required": ["from_ts", "to_ts", "interval_minutes", "zone", "bins"],
+          "additionalProperties": false,
+          "properties": {
+            "from_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+            "interval_minutes": { "type": ["integer", "null"], "minimum": 1 },
+            "zone": { "const": "UTC" },
+            "bins": {
+              "type": "array",
+              "maxItems": 120,
+              "items": {
+                "type": "object",
+                "required": ["from_ts", "to_ts", "count", "alert_filter"],
+                "additionalProperties": false,
+                "properties": {
+                  "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+                  "to_ts": { "$ref": "#/$defs/SavedAlertScopeBound" },
+                  "count": { "type": "integer", "minimum": 0 },
+                  "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+                }
+              }
+            }
+          }
+        },
+        "categories": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SavedCategoryBucket" }
+        },
+        "known_endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["endpoint", "endpoint_filter", "count", "alert_filter"],
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": { "type": "string" },
+              "endpoint_filter": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+              "count": { "type": "integer", "minimum": 1 },
+              "alert_filter": { "$ref": "#/$defs/AlertDrillDown" }
+            }
+          }
+        }
+      }
+    },
+    "AlertDrillDown": {
+      "$ref": "#/$defs/AlertScopeQuery",
+      "required": ["provider", "as_of_commit_seq"],
+      "properties": {
+        "from_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 },
+        "to_ts": { "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }
+      },
+      "unevaluatedProperties": false
+    },
+    "SavedAlertScopeBound": {
+      "description": "A normalized UTC query bound with exactly three fractional digits, or null.",
+      "anyOf": [{ "$ref": "#/$defs/SavedAlertUtcTimestamp", "maxLength": 24 }, { "type": "null" }]
+    },
+    "SavedAlertUtcTimestamp": {
+      "type": "string",
+      "description": "Normalized UTC with three fractional digits, or six when a saved timestamp includes submillisecond precision. The server validates leap-second instants.",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)\\.[0-9]{3}((?!000Z)[0-9]{3})?Z(?![\\s\\S])"
+    },
+    "B6ApiError": {
+      "type": "object",
+      "required": ["error"],
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "code": { "enum": [
+              "INVALID_HOST", "ORIGIN_FORBIDDEN", "UNSUPPORTED_MEDIA_TYPE", "INVALID_JSON", "INVALID_INPUT",
+              "RECORD_NOT_FOUND", "UNKNOWN_MODEL", "STORAGE_FAILED", "INTERNAL_ERROR", "METHOD_NOT_ALLOWED", "HTTP_ERROR"
+            ] },
+            "message": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "ApiError": {
+      "type": "object",
+      "required": ["error"],
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "code": { "type": "string" },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
