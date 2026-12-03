@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 import hashlib
 import json
 import math
@@ -79,6 +79,15 @@ def _code_identity(*sources: tuple[str, str]) -> dict[str, Any]:
     }
 
 
+def _model_revision(params: inference.ANNParams | logistic_regression.LogisticRegressionParams) -> str:
+    digest = hashlib.sha256()
+    for field in fields(params):
+        array = np.asarray(getattr(params, field.name), dtype="<f8")
+        digest.update(json.dumps([field.name, array.shape], separators=(",", ":")).encode("utf-8"))
+        digest.update(array.tobytes(order="C"))
+    return f"sha256:{digest.hexdigest()}"
+
+
 def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path) -> None:
     """Checkpoint both losses together for each completed epoch in an isolated fit."""
     points: list[dict[str, Any]] = []
@@ -116,7 +125,7 @@ def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path)
             [(order[actual], order[predicted]) for actual, predicted in zip(validation[1], predictions, strict=True)],
             order, include_unrepresented=True,
         )
-        result.update(status="complete", validation={
+        result.update(status="complete", model_revision=_model_revision(fitted.params), validation={
             "macro_f1": scores.macro_f1,
             "confusion_matrix": confusion.tolist(),
         })
@@ -362,8 +371,13 @@ def _plot_optimizers(output: Path, report: dict[str, Any]) -> None:
 
 
 def _publish_l2_results(output: Path, report: dict[str, Any]) -> None:
-    for comparison in report["comparisons"].values():
-        zero, positive = (report["variants"][comparison["variants"][level]] for level in ("zero", "positive"))
+    variants = report["variants"]
+    pairs = {
+        model: tuple(variants[comparison["variants"][level]] for level in ("zero", "positive"))
+        for model, comparison in report["comparisons"].items()
+    }
+    for model, comparison in report["comparisons"].items():
+        zero, positive = pairs[model]
         if zero["status"] == positive["status"] == "complete":
             final = {}
             for level, variant in (("zero", zero), ("positive", positive)):
@@ -376,7 +390,7 @@ def _publish_l2_results(output: Path, report: dict[str, Any]) -> None:
             comparison["final"] = {"epoch": zero["epochs"][-1]["epoch"], **final, "positive_minus_zero": delta}
 
     for model, comparison in report["comparisons"].items():
-        pair = [report["variants"][name] for name in comparison["variants"].values()]
+        pair = pairs[model]
         if not any(variant["epochs"] for variant in pair):
             continue
         plot = f"{model}-loss.svg"

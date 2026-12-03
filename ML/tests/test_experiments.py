@@ -102,11 +102,14 @@ class ExperimentCLITests(unittest.TestCase):
             self.assertEqual(control["settings"]["l2"], 0.0)
             self.assertEqual(regularized["settings"], {**control["settings"], "l2": 1.0})
             self.assertEqual(control["optimizer_settings"], regularized["optimizer_settings"])
+            self.assertNotEqual(control["model_revision"], regularized["model_revision"])
             gaps, scores = {}, {}
             for level, name in comparison["variants"].items():
                 variant, rerun = report["variants"][name], replay["variants"][name]
                 self.assertEqual(variant["status"], "complete")
                 self.assertEqual(rerun["status"], "complete")
+                self.assertRegex(variant["model_revision"], r"^sha256:[0-9a-f]{64}$")
+                self.assertEqual(rerun["model_revision"], variant["model_revision"])
                 self.assertEqual(rerun["settings"], variant["settings"])
                 self.assertEqual(rerun["optimizer_settings"], variant["optimizer_settings"])
                 self.assertEqual([point["epoch"] for point in variant["epochs"]], [1, 2, 3, 4, 5])
