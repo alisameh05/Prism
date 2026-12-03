@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.api.routes_alerts import router as alerts_router
+from backend.api.routes_benchmark import router as benchmark_router
 from backend.api.routes_bulk import router as bulk_router
 from backend.api.routes_bulk_runs import router as bulk_runs_router
 from backend.api.routes_models import router as models_router
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(models_router)
+    app.include_router(benchmark_router)
     app.include_router(overview_router)
     app.include_router(simulation_router)
     app.include_router(bulk_router)
