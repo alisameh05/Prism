@@ -340,11 +340,8 @@ Track B can start immediately after Phase 0 using deterministic development mock
 
 - **Goal:** Serve `GET /api/v1/benchmark` with strict revision matching against installed models and `GET /api/v1/evidence/files/{file_id}` with path-confined file downloads.
 - **Requirements covered:** [AD-4](ARCHITECTURE.md#ad-4--versioned-bundle-and-independent-readiness-adopted), [AD-8](ARCHITECTURE.md#ad-8--keep-observed-activity-label-based-evaluation-and-evidence-distinct-adopted), [TR-PLAT-04](TRD.md#runtime-platform), [TR-EVAL-06](TRD.md#evaluation-and-evidence), [TR-UI-06](TRD.md#dashboard-and-accessibility).
-- **Implementation tasks:**
-  1. In `backend/services/evidence.py`, load `artifacts/bundle_v1/benchmark.json` and compare its `bundle_id`, `feature_schema_version`, `label_schema_version`, and per-model `model_version` against the currently installed bundle from `registry.py`.
-  2. Compute `evidence_is_current` per model and `current_recommendation_available` (true only when all three models have matching installed revisions and comparable validation macro F1 on the same validation split). If mismatched or missing, withhold the current recommendation while preserving readable historical evidence with its own provenance ([TR-EVAL-06](TRD.md#evaluation-and-evidence)).
-  3. Implement `GET /api/v1/evidence/files/{file_id}`: look up `file_id` in the installed evidence index, resolve `(evidence_root / entry.relative_path).resolve()`, verify `resolved_path.is_relative_to(evidence_root.resolve())`, and return `404 EVIDENCE_FILE_UNAVAILABLE` for any unindexed, missing, or out-of-root path ([TR-PLAT-04](TRD.md#runtime-platform)).
-- **Verification gate:** Install a `benchmark.json` with a stale `model_version` and confirm `current_recommendation_available` is `false`; attempt path traversal or unindexed file access on `/api/v1/evidence/files/...` and confirm `404` rejection.
+- **Backend contract:** Verify installed benchmark identity, preserve readable historical evidence, require comparable current validation results for a recommendation, and serve local attachments by indexed ID. Overview exposes the selected model's current held-out summary independently of the combined comparison. [Benchmark routes](API.md#benchmark-and-evidence-access) · [Overview](API.md#read-overview)
+- **Verification gate:** Use the [B7 handoff](PHASE_B7_HANDOFF.md) to reproduce the synthetic Bundle v1 and check current, tied, historical, partial, identity-only and unavailable scenarios, including attachment bytes and safe file errors.
 
 ---
 

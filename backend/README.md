@@ -90,3 +90,4 @@ python -m unittest discover -s backend/tests -v
 The [B4 backend handoff](../docs/PHASE_B4_HANDOFF.md) records the simulation behavior and the laptop and dashboard-origin verification steps.
 The [B5 backend handoff](../docs/PHASE_B5_HANDOFF.md) records the Bulk Analysis acceptance checks and integration gates.
 The [B6 backend handoff](../docs/PHASE_B6_HANDOFF.md) records the saved-record API acceptance checks and I2 interaction examples.
+The [B7 backend handoff](../docs/PHASE_B7_HANDOFF.md) provides the reproducible synthetic bundle and checked Benchmark, Overview and indexed attachment responses.
