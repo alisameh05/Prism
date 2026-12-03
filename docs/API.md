@@ -1202,7 +1202,6 @@ Use the application error envelope for new application errors. [Errors and readi
 | Required distinction | Decision |
 | --- | --- |
 | Dashboard adapter behavior for an unreachable upstream | I2, D10 |
-| Missing or unindexed evidence files and unavailable measurement sections | D7, D10 |
 
 ## Model bundle v1
 
@@ -1262,7 +1261,7 @@ The optional `benchmark` member of bundle `manifest.json` is a component referen
 
 #### D7 Benchmark Artifact v1 export (B7)
 
-Exporters can validate `benchmark.json` and `manifest.json`'s `benchmark` member against the [Benchmark Artifact v1 schema](schemas/benchmark-artifact-v1.schema.json) and its `#/$defs/ComponentReference`. Install the UTF-8 artifact and record the lowercase SHA-256 of its exact bytes. At startup FastAPI checks path containment, digest, and identity before serving it. The schema checks shape. The loader also checks installed revision and class order, split and cohort relationships, support totals and matrix dimensions, and attachment availability. Readable parts of degraded exports are retained under the documented response states.
+Exporters can validate `benchmark.json` and `manifest.json`'s `benchmark` member against the [Benchmark Artifact v1 schema](schemas/benchmark-artifact-v1.schema.json) and its `#/$defs/ComponentReference`. Install the UTF-8 artifact and record the lowercase SHA-256 of its exact bytes. Write integer fields with integer JSON literals such as `1`. The loader distinguishes integer tokens from decimals such as `1.0`. At startup FastAPI checks path containment, digest, and identity before serving the artifact. The schema checks shape. The runtime also checks installed revision and class order, split and cohort relationships, support totals and matrix dimensions, and attachment availability. Readable parts of degraded exports are retained under the documented response states.
 
 The file may include `validation`, an object keyed by supported model IDs. Each readable entry requires `dataset_revision`, `sample_count`, and `measurement_conditions`. Supply `model_version`, `split_id`, `protocol`, and the four metric fields for a complete result. Use JSON `null` for undefined metrics. The artifact's optional `metric_reasons` maps metric names to code strings. The API converts recognized codes to `{code, message}` reasons. For comparable macro F1, export all installed class IDs in label index order, `averaging: "macro"`, and `undefined_class: "zero"` when an undefined class contributes zero or `"exclude"` when the eligible classes alone contribute to the mean. Export rates as fractions and latency in milliseconds.
 

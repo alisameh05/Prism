@@ -73,20 +73,19 @@ def measure(bundle: LoadedBundle, model_id: str, split: str, cohort: list[tuple[
     }
 
 
-def measurements(bundle_dir: Path, scenario: str) -> dict:
+def measurements(bundle_dir: Path) -> dict:
     bundle = load_bundle(bundle_dir)
     manifest = bundle.manifest
     assert manifest is not None
-    validation_rows = VALIDATION if scenario != "tied" else VALIDATION[:-1] + [("POST", 1)]
     validation = {}
     held_out = {}
     computational = {}
     for model_id, model in bundle.models.items():
         provenance = {"model_version": model.model_version, "dataset_revision": manifest.dataset_revision}
-        scored_validation = measure(bundle, model_id, "validation", validation_rows)["metrics"]
+        scored_validation = measure(bundle, model_id, "validation", VALIDATION)["metrics"]
         validation[model_id] = {
             **provenance,
-            "split_id": manifest.split_ids["validation"], "sample_count": len(validation_rows),
+            "split_id": manifest.split_ids["validation"], "sample_count": len(VALIDATION),
             "protocol": {"class_ids": CLASS_IDS, "averaging": "macro", "undefined_class": "zero"},
             "measurement_conditions": {**TIMING, "timing_sample_count": 0},
             "macro_f1": scored_validation["macro_f1"],
@@ -125,12 +124,19 @@ def cohort(split_ids, split, rows):
 def install_bundle(bundle_dir: Path, scenario: str = "current") -> Path:
     weights = np.zeros((len(FEATURE_NAMES), 2), dtype=np.float64)
     weights[FEATURE_NAMES.index("method_get"), 0] = 1
+    tied = scenario == "tied"
+    tree_feature = "method_get" if tied else "method_post"
+    tree = default_decision_tree_arrays(FEATURE_NAMES.index(tree_feature))
+    if tied:
+        # Match Logistic Regression's partition on the same frozen validation cohort.
+        tree["class_counts"] = tree["class_counts"][:, ::-1].copy()
     manifest = build_valid_bundle(
         bundle_dir,
-        bundle_id="b7-synthetic-v1",
-        model_version="b7-lr-v1", tree_version="b7-tree-v1", ann_version="b7-ann-v1",
+        bundle_id="b7-synthetic-tied-v1" if tied else "b7-synthetic-v1",
+        model_version="b7-lr-v1", tree_version="b7-tree-tied-v1" if tied else "b7-tree-v1",
+        ann_version="b7-ann-v1",
         weights=weights, bias=np.zeros(2),
-        decision_tree=default_decision_tree_arrays(FEATURE_NAMES.index("method_post")), ann=default_ann_arrays(),
+        decision_tree=tree, ann=default_ann_arrays(),
         classes=[{"index": index, "class_id": class_id, "display_label": label, "source_labels": [label]}
                  for index, (class_id, label) in enumerate(zip(CLASS_IDS, ("Normal", "Synthetic attack"), strict=True))],
         training_requests=requests("train", TRAIN),
@@ -138,7 +144,7 @@ def install_bundle(bundle_dir: Path, scenario: str = "current") -> Path:
     if scenario == "identity-only":
         return write_valid_benchmark_evidence(bundle_dir, manifest)
 
-    export = measurements(bundle_dir, scenario)
+    export = measurements(bundle_dir)
     split_ids = manifest["split_ids"]
     export["dataset_preparation"] = {
         "dataset_revision": manifest["dataset_revision"], "label_schema_version": 1, "class_ids": CLASS_IDS,

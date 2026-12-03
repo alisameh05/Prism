@@ -56,6 +56,18 @@
     "Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
     "ModelId": { "enum": ["logistic_regression", "decision_tree", "ann"] },
     "EvidenceId": { "type": "string", "minLength": 1, "maxLength": 128, "not": { "pattern": "[^A-Za-z0-9_-]" } },
+    "ExportedObject": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/Text" },
+      "additionalProperties": { "$ref": "#/$defs/ExportedValue" }
+    },
+    "ExportedValue": {
+      "anyOf": [
+        { "type": ["string", "number", "boolean", "null"] },
+        { "type": "array", "items": { "$ref": "#/$defs/ExportedValue" } },
+        { "$ref": "#/$defs/ExportedObject" }
+      ]
+    },
     "BundleRelativePath": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))[^\\\\:\\u0000]+$" },
     "ComponentReference": {
       "type": "object",
@@ -306,7 +318,7 @@
       "additionalProperties": false,
       "required": ["value"],
       "properties": {
-        "value": {},
+        "value": { "$ref": "#/$defs/ExportedValue" },
         "reason": { "$ref": "#/$defs/ExportReason" },
         "unit": { "anyOf": [{ "$ref": "#/$defs/Text" }, { "type": "null" }] },
         "cohort": { "$ref": "#/$defs/Cohort" }
@@ -321,7 +333,7 @@
         "model_id": { "$ref": "#/$defs/ModelId" },
         "model_version": { "$ref": "#/$defs/Text" },
         "dataset_revision": { "$ref": "#/$defs/Text" },
-        "configuration": { "type": "object" },
+        "configuration": { "$ref": "#/$defs/ExportedObject" },
         "seed": { "$ref": "#/$defs/Count" },
         "changed_variable": { "$ref": "#/$defs/Text" },
         "cohort": { "$ref": "#/$defs/Cohort", "type": "object" },
@@ -373,10 +385,10 @@
             "preprocessor_sha256": { "$ref": "#/$defs/Sha256" }
           }
         },
-        "label_verification": { "type": ["object", "null"] },
-        "cleaning": { "type": ["object", "null"] },
-        "duplicate_grouping": { "type": ["object", "null"] },
-        "training_subset": { "type": ["object", "null"] }
+        "label_verification": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] },
+        "cleaning": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] },
+        "duplicate_grouping": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] },
+        "training_subset": { "anyOf": [{ "$ref": "#/$defs/ExportedObject" }, { "type": "null" }] }
       }
     },
     "InstalledFile": {

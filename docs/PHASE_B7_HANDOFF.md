@@ -31,7 +31,7 @@ Pass `--scenario <name>` to the generator with a fresh bundle directory for any 
 | Scenario | Checked behavior |
 | --- | --- |
 | `current` | Logistic Regression leads validation. Decision Tree leads the separate held-out comparison and its Overview selection shows the matching summary. Both the CSV attachment and the fallback media type are checked for exact bytes and headers. |
-| `tied` | Logistic Regression and Decision Tree tie for the highest validation macro F1 and appear in stable model ID order. |
+| `tied` | A separate Decision Tree revision ties Logistic Regression on the same validation cohort. Both highest scorers appear in stable model ID order. |
 | `historical` | A stale Decision Tree revision with comparable held-out provenance yields a historical comparison and withholds the recommendation. Its Overview selection is unavailable. ANN's matching Overview selection remains available with bundle-wide evidence readiness unavailable. |
 | `partial` | An absent Decision Tree confusion matrix makes the combined comparison unavailable while leaving its Overview summary and the validation recommendation available. The missing notes attachment is listed as unavailable and returns `404 EVIDENCE_FILE_UNAVAILABLE`. |
 | `identity-only` | The B2.6 artifact verifies with ready evidence identity. Benchmark returns `200` and distinguishes missing measurements, records and attachments. Overview reports `BENCHMARK_SCORES_UNAVAILABLE`. |

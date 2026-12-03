@@ -134,7 +134,7 @@
             { "contains": { "properties": { "model_id": { "const": "ann" } } } }
           ]
         },
-        "benchmark_evidence": { "$ref": "#/$defs/ComponentReadiness" },
+        "benchmark_evidence": { "$ref": "#/$defs/BenchmarkEvidenceReadiness" },
         "active_simulation": {
           "anyOf": [
             {
@@ -926,6 +926,34 @@
       "$ref": "#/$defs/ApiError",
       "properties": { "error": { "properties": { "code": { "const": "EVIDENCE_FILE_UNAVAILABLE" } } } }
     },
+    "BenchmarkEvidenceReadiness": {
+      "$ref": "#/$defs/ComponentReadiness",
+      "properties": {
+        "reason": { "properties": { "code": { "const": "EVIDENCE_UNAVAILABLE" } } }
+      }
+    },
+    "BenchmarkInvalidRecordReason": {
+      "$ref": "#/$defs/ReadinessReason",
+      "properties": { "code": { "const": "EVIDENCE_RECORD_INVALID" } }
+    },
+    "BenchmarkUndefinedObservationReason": {
+      "$ref": "#/$defs/ReadinessReason",
+      "properties": { "code": { "enum": [
+        "UNDEFINED_METRIC", "NO_TIMING_SAMPLES", "NO_NORMAL_SAMPLES", "NO_ATTACK_SAMPLES", "ZERO_REFERENCE_SUPPORT"
+      ] } }
+    },
+    "BenchmarkExportedObject": {
+      "type": "object",
+      "propertyNames": { "pattern": "\\S" },
+      "additionalProperties": { "$ref": "#/$defs/BenchmarkExportedValue" }
+    },
+    "BenchmarkExportedValue": {
+      "anyOf": [
+        { "type": ["string", "number", "boolean", "null"] },
+        { "type": "array", "items": { "$ref": "#/$defs/BenchmarkExportedValue" } },
+        { "$ref": "#/$defs/BenchmarkExportedObject" }
+      ]
+    },
     "BenchmarkExportedRecord": {
       "type": "object",
       "required": ["status", "reason", "record"],
@@ -972,7 +1000,11 @@
       "required": ["value"],
       "properties": {
         "value": { "type": ["number", "null"], "minimum": 0 },
-        "reason": { "$ref": "#/$defs/ReadinessReason" }
+        "reason": { "anyOf": [
+          { "$ref": "#/$defs/BenchmarkUndefinedObservationReason" },
+          { "$ref": "#/$defs/BenchmarkInvalidRecordReason" },
+          { "$ref": "#/$defs/ReadinessReason", "properties": { "code": { "const": "EVIDENCE_RECORD_MISSING" } } }
+        ] }
       },
       "if": { "properties": { "value": { "type": "null" } } },
       "then": { "required": ["reason"] },
@@ -990,9 +1022,14 @@
             "scope": { "type": ["string", "null"], "minLength": 1 },
             "aggregates": {
               "type": "object",
-              "additionalProperties": { "$ref": "#/$defs/BenchmarkExportedObservation", "unevaluatedProperties": false }
+              "propertyNames": { "pattern": "\\S" },
+              "additionalProperties": {
+                "$ref": "#/$defs/BenchmarkExportedObservation",
+                "properties": { "reason": { "not": { "properties": { "code": { "const": "EVIDENCE_RECORD_MISSING" } } } } },
+                "unevaluatedProperties": false
+              }
             },
-            "aggregates_reason": { "$ref": "#/$defs/ReadinessReason" }
+            "aggregates_reason": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" }
           },
           "unevaluatedProperties": false
         } }
@@ -1047,10 +1084,10 @@
         "record": { "if": { "type": "object" }, "then": {
           "required": ["value"],
           "properties": {
-            "value": {},
+            "value": { "$ref": "#/$defs/BenchmarkExportedValue" },
             "unit": { "type": ["string", "null"], "minLength": 1 },
             "cohort": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedCohort" }, { "type": "null" }] },
-            "reason": { "$ref": "#/$defs/ReadinessReason" }
+            "reason": { "$ref": "#/$defs/BenchmarkUndefinedObservationReason" }
           },
           "if": { "properties": { "value": { "type": "null" } } },
           "then": { "required": ["reason"] },
@@ -1071,7 +1108,7 @@
             "model_id": { "$ref": "#/$defs/ModelId" },
             "model_version": { "type": "string", "minLength": 1 },
             "dataset_revision": { "type": "string", "minLength": 1 },
-            "configuration": { "type": "object" },
+            "configuration": { "$ref": "#/$defs/BenchmarkExportedObject" },
             "seed": { "type": "integer", "minimum": 0 },
             "changed_variable": { "type": "string", "minLength": 1 },
             "cohort": { "$ref": "#/$defs/BenchmarkExportedCohort" },
@@ -1085,10 +1122,13 @@
               },
               "additionalProperties": false
             },
-            "results": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentResult" } },
-            "results_reason": { "$ref": "#/$defs/ReadinessReason" },
-            "evidence_file_ids": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" } },
-            "evidence_file_ids_reason": { "$ref": "#/$defs/ReadinessReason" }
+            "results": {
+              "type": "object", "minProperties": 1, "propertyNames": { "pattern": "\\S" },
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentResult" }
+            },
+            "results_reason": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" },
+            "evidence_file_ids": { "type": "array", "items": { "$ref": "#/$defs/EvidenceFileId" } },
+            "evidence_file_ids_reason": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" }
           },
           "additionalProperties": false
         } }
@@ -1102,13 +1142,29 @@
         "reason": { "anyOf": [{ "$ref": "#/$defs/ReadinessReason" }, { "type": "null" }] },
         "records": {
           "type": "object",
-          "propertyNames": { "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+          "propertyNames": { "$ref": "#/$defs/EvidenceFileId" },
           "additionalProperties": { "$ref": "#/$defs/BenchmarkExperimentRecord" }
         }
       },
-      "if": { "properties": { "status": { "const": "current" } } },
-      "then": { "properties": { "reason": { "type": "null" }, "records": { "minProperties": 1 } } },
-      "else": { "properties": { "reason": { "type": "object" } } },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "current" } } },
+          "then": { "properties": { "reason": { "type": "null" }, "records": { "minProperties": 1 } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "historical" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "const": "EVIDENCE_PROVENANCE_MISMATCH" } } },
+            "records": { "minProperties": 1 }
+          } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "enum": ["EVIDENCE_RECORD_MISSING", "EVIDENCE_RECORD_INVALID"] } } }
+          } }
+        }
+      ],
       "additionalProperties": false
     },
     "BenchmarkDatasetSplit": {
@@ -1147,11 +1203,15 @@
               },
               "additionalProperties": false
             },
-            "label_verification": { "type": ["object", "null"] },
-            "cleaning": { "type": ["object", "null"] },
-            "duplicate_grouping": { "type": ["object", "null"] },
-            "training_subset": { "type": ["object", "null"] },
-            "context_reasons": { "type": "object", "additionalProperties": { "$ref": "#/$defs/ReadinessReason" } }
+            "label_verification": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "cleaning": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "duplicate_grouping": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "training_subset": { "anyOf": [{ "$ref": "#/$defs/BenchmarkExportedObject" }, { "type": "null" }] },
+            "context_reasons": {
+              "type": "object",
+              "propertyNames": { "enum": ["label_verification", "cleaning", "duplicate_grouping", "training_subset"] },
+              "additionalProperties": { "$ref": "#/$defs/BenchmarkInvalidRecordReason" }
+            }
           },
           "additionalProperties": false
         } }
@@ -1177,9 +1237,26 @@
           ]
         }
       },
-      "if": { "properties": { "status": { "const": "current" } } },
-      "then": { "properties": { "reason": { "type": "null" } } },
-      "else": { "properties": { "reason": { "type": "object" } } }
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "current" } } },
+          "then": { "properties": { "reason": { "type": "null" } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "historical" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "const": "HELD_OUT_IDENTITY_MISMATCH" } } }
+          } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "unavailable" } } },
+          "then": { "properties": {
+            "reason": { "type": "object", "properties": { "code": { "enum": [
+              "HELD_OUT_UNAVAILABLE", "HELD_OUT_CLASS_ORDER_MISMATCH", "HELD_OUT_DETAIL_UNAVAILABLE", "HELD_OUT_INCOMPARABLE"
+            ] } } }
+          } }
+        }
+      ]
     },
     "BenchmarkHeldOutModel": {
       "$ref": "#/$defs/BenchmarkHeldOutStatus",
@@ -1419,7 +1496,7 @@
             "data": { "type": ["object", "null"] },
             "selected_model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
             "model": { "anyOf": [{ "$ref": "#/$defs/ModelReadinessEntry" }, { "type": "null" }] },
-            "evidence_readiness": { "anyOf": [{ "$ref": "#/$defs/ComponentReadiness" }, { "type": "null" }] }
+            "evidence_readiness": { "anyOf": [{ "$ref": "#/$defs/BenchmarkEvidenceReadiness" }, { "type": "null" }] }
           },
           "if": { "properties": { "status": { "const": "available" } } },
           "then": { "properties": {

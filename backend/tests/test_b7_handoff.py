@@ -29,6 +29,18 @@ EXPECTED_READS = {
 
 
 class B7HandoffTests(unittest.TestCase):
+    def test_schemas_reject_blank_export_keys_and_unknown_record_reasons(self):
+        artifact_schema = json.loads((DOCS / "schemas" / "benchmark-artifact-v1.schema.json").read_bytes())
+        artifact = json.loads((DOCS / "examples" / "b7-benchmark-artifact-v1.json").read_bytes())
+        artifact["experiments"]["ann_curve"]["configuration"]["options"] = {" ": 1}
+        self.assertFalse(Draft202012Validator(artifact_schema).is_valid(artifact))
+
+        examples = json.loads((DOCS / "examples" / "b7-api-v1.json").read_bytes())
+        response = examples["current"][0]["body"]
+        record = response["experiments"]["records"]["ann_curve"]["record"]
+        record["results_reason"] = {"code": "UNKNOWN_REASON", "message": "Fixture reason"}
+        self.assertFalse(published_api_validator("BenchmarkResponse").is_valid(response))
+
     def test_published_examples_match_lifespan_reads(self):
         artifact_schema = json.loads((DOCS / "schemas" / "benchmark-artifact-v1.schema.json").read_bytes())
         Draft202012Validator.check_schema(artifact_schema)
