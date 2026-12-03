@@ -32,7 +32,7 @@ Keep the archive, database, and JSONL files local. Use the aggregate views for p
 | M1 | Three available lessons listed above |
 | M2 | Pending — splits, pilot budget and shared preprocessing |
 | M3 | Pending — binary learning milestone |
-| M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent](m4/03_multiclass_ann.ipynb) |
+| M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent and Adam](m4/03_multiclass_ann.ipynb) |
 | M5 | Pending — optimizer, regularization and tree-depth experiments |
 | M6 | Pending — validation selection and held-out benchmarking |
 | M7 | Pending — bundle export, sample pack and parity fixtures |

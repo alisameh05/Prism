@@ -1,5 +1,6 @@
 """Numerical and bundle checks for the multiclass ANN trainer."""
 
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -76,16 +77,63 @@ class ANNMathTests(unittest.TestCase):
         self.assertEqual(len(model.training_loss), 1)
         self.assertEqual(model.validation_loss, ())
 
+    def test_first_two_adam_updates_match_worked_values(self):
+        features = np.array([[-1.0], [1.0]])
+        labels = np.array([0, 2], dtype=np.int64)
+        class_order = ("normal", "missing", "other")
+        # Use the same initialization and L2 as the gradient-descent example.
+        # For W1, g1=-0.34945477549308035 and g2=-0.17715015783629667.
+        # After step 2, its bias-corrected moments are -0.25876813462108894
+        # and 0.07672771380501706. Apply the update to each weight and bias.
+        expected = (
+            ANNParams(
+                np.array([[-0.8163772729017781]]), np.array([-0.0999999961212807]),
+                np.array([[0.13234494309725237, 0.8650861450312364, -1.575500356893138]]),
+                np.array([0.09999999481537662, -0.09999999798729886, 0.09999999671016618]),
+            ),
+            ANNParams(
+                np.array([[-0.7229583941475622]]), np.array([-0.18869104717888915]),
+                np.array([[0.22903844849995192, 0.767818758248477, -1.4763242878786755]]),
+                np.array([0.19764216019310715, -0.19893113169112367, 0.1994690031801336]),
+            ),
+        )
+        for step, params in enumerate(expected, start=1):
+            with self.subTest(step=step):
+                model = fit(features, labels, class_order, ANNSettings(
+                    hidden_width=1, epochs=step, learning_rate=0.1, l2=0.2, seed=116, optimizer="adam",
+                ))
+                for name, values in vars(params).items():
+                    np.testing.assert_allclose(getattr(model.params, name), values, rtol=0, atol=1e-14)
+
 
 class ANNFitTests(unittest.TestCase):
+    def test_optimizers_start_with_identical_seeded_parameters(self):
+        # Zero features and balanced binary labels give exactly zero gradients
+        # at initialization, so the fitted arrays still hold the initial values.
+        features = np.zeros((2, 3))
+        labels = np.array([0, 1], dtype=np.int64)
+        class_order = ("normal", "fixture")
+        settings = ANNSettings(hidden_width=6, epochs=1, learning_rate=0.1, l2=0.0, seed=116)
+        descent = fit(features, labels, class_order, settings)
+        adam = fit(features, labels, class_order, replace(settings, optimizer="adam"))
+        self.assertEqual(descent.settings.optimizer, "gradient_descent")
+        self.assertEqual(adam.settings.optimizer, "adam")
+        for name, initial in vars(descent.params).items():
+            self.assertEqual(initial.tobytes(), getattr(adam.params, name).tobytes())
+
     def test_seeded_minibatches_learn_and_record_full_epoch_losses(self):
+        settings = ANNSettings(hidden_width=6, epochs=60, batch_size=2, learning_rate=0.1, l2=0.02, seed=116)
+        for run in (settings, replace(settings, optimizer="adam")):
+            with self.subTest(optimizer=run.optimizer):
+                self._check_seeded_minibatch_fit(run)
+
+    def _check_seeded_minibatch_fit(self, settings: ANNSettings):
         features = np.array([[-2.0, -2.0], [-1.8, -2.2], [2.0, -2.0], [2.1, -1.8], [0.0, 2.0]])
         labels = np.array([0, 0, 1, 1, 2], dtype=np.int64)
         validation = (np.array([[0.1, 1.8], [-2.1, -1.9], [2.2, -2.1]]), np.array([2, 0, 1], dtype=np.int64))
         features.setflags(write=False)
         labels.setflags(write=False)
         class_order = ("normal", "zebra_fixture", "alpha_fixture")
-        settings = ANNSettings(hidden_width=6, epochs=60, batch_size=2, learning_rate=0.1, l2=0.02, seed=116)
         model = fit(features, labels, class_order, settings, validation=validation)
         repeat = fit(features, labels, class_order, settings, validation=validation)
         train_only = fit(features, labels, class_order, settings)
@@ -114,12 +162,17 @@ class ANNFitTests(unittest.TestCase):
         self.assertAlmostEqual(model.validation_loss[-1], validation_loss)
 
     def test_bundle_v1_reload_preserves_score_bits_and_class_order(self):
+        settings = ANNSettings(hidden_width=6, epochs=100, batch_size=2, learning_rate=0.1, l2=0.01, seed=116)
+        for run in (settings, replace(settings, optimizer="adam")):
+            with self.subTest(optimizer=run.optimizer):
+                self._check_bundle_v1_reload(run)
+
+    def _check_bundle_v1_reload(self, settings: ANNSettings):
         class_order = ("normal", "zebra_fixture", "alpha_fixture")
         requests = ["GET /a HTTP/1.1", "POST /aaaa HTTP/1.1", "PUT /aaaaaa HTTP/1.1"]
         preprocessor = Preprocessor.fit(requests)
         features = preprocessor.transform(requests)
         labels = np.arange(len(class_order), dtype=np.int64)
-        settings = ANNSettings(hidden_width=6, epochs=100, batch_size=2, learning_rate=0.1, l2=0.01, seed=116)
         model = fit(features, labels, class_order, settings)
         label_map = LabelMap(1, tuple(
             ClassDefinition(index, class_id, class_id, (class_id,))
