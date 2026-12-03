@@ -152,33 +152,42 @@ class BaselineMeasurementTests(unittest.TestCase):
         self.assertNotIn("/held/", json.dumps(report))
         self.assertNotIn(fit.row_ids[0], json.dumps(report))
 
-    def test_cli_runs_the_real_logistic_regression_baseline_in_a_worker(self):
+    def test_cli_runs_real_logistic_regression_and_decision_tree_baselines_in_workers(self):
         before = {path: path.read_bytes() for directory in (self.split, self.candidate) for path in directory.iterdir()}
         self.invoke(*self.measure_args, expected=None)
         report = self.report()
-        logistic = report["fits"][0]
+        logistic, tree = report["fits"][:2]
         self.assertEqual(report["method"]["mode"], "os_process_peak")
         self.assertEqual(report["candidate"]["split_ids"], self.pilot["split_ids"])
-        self.assertEqual(logistic["model_id"], "logistic_regression")
-        self.assertEqual(logistic["status"], "passed", logistic)
-        self.assertNotEqual(logistic["worker_pid"], os.getpid())
-        self.assertGreater(logistic["fit_wall_seconds"], 0)
-        self.assertGreater(logistic["peak_ram_bytes"], 0)
-        self.assertEqual(logistic["seed"], 116)
-        self.assertEqual(logistic["imbalance_treatment"], "unweighted")
+        for measured, model_id in ((logistic, "logistic_regression"), (tree, "decision_tree")):
+            self.assertEqual(measured["model_id"], model_id)
+            self.assertEqual(measured["status"], "passed", measured)
+            self.assertNotEqual(measured["worker_pid"], os.getpid())
+            self.assertGreater(measured["fit_wall_seconds"], 0)
+            self.assertGreater(measured["peak_ram_bytes"], 0)
+            self.assertEqual(measured["seed"], 116)
+            self.assertEqual(measured["imbalance_treatment"], "unweighted")
+        self.assertNotEqual(logistic["worker_pid"], tree["worker_pid"])
         self.assertEqual(logistic["settings"], {
             "optimizer": "gradient_descent", "epochs": 100, "learning_rate": 0.1, "l2": 0.01,
         })
+        self.assertEqual(tree["settings"], {
+            "criterion": "entropy", "max_depth": 8, "min_samples_split": 10, "min_samples_leaf": 5,
+        })
         self.assertEqual({path: path.read_bytes() for path in before}, before)
 
-    def test_logistic_regression_adapter_propagates_an_invalid_training_label(self):
+    def test_real_adapters_propagate_an_invalid_training_label(self):
+        from prism_ml.baseline_trainers import fit_decision_tree
+
         features = np.array([[1.0]])
         labels = np.array([2], dtype=np.int64)
         features.setflags(write=False)
         labels.setflags(write=False)
         inputs = FitInput("fixture", "fixture", ("row",), ("feature",), ("normal", "fixture"), features, labels)
-        with self.assertRaisesRegex(ValueError, "outside the ordered label map"):
-            fit_logistic_regression(inputs, BASELINES[0])
+        for trainer, baseline in zip((fit_logistic_regression, fit_decision_tree), BASELINES):
+            with self.subTest(model=baseline.model_id):
+                with self.assertRaisesRegex(ValueError, "outside the ordered label map"):
+                    trainer(inputs, baseline)
 
     def test_cli_records_inclusive_limits_and_missing_measurements(self):
         runtime = MeasurementRuntime(complete_fit, FixtureClock((10.0, 11.25, 20.0, 1820.0)), limits_and_missing_peak)
