@@ -490,6 +490,16 @@ The command installs the three frozen models, fitted preprocessing, class map an
 
 Set `PRISM_BUNDLE_DIR` to its absolute path and `PRISM_ALLOW_MOCKS=false` before starting the backend. Use `GET /api/v1/readiness` for model and evidence status and `GET /api/v1/benchmark` for the current recommendation, held-out comparison and indexed download URLs. Each M5 record carries the actual study variant revision. A variant with a different revision appears as historical evidence. Both M5 options can be omitted when installing the M6 benchmark alone.
 
+## Verify training-to-runtime parity offline
+
+`export-bundle` writes `evidence/parity_fixtures.json` inside the bundle and verifies it against the staged installation before publishing. To verify the installed copy later, run from `ML/`.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml verify-parity --bundle-dir runs/m7-bundle-v1
+```
+
+I1 can read this versioned JSON directly. The root records the bundle ID, feature order and class order. Each entry in `fixtures` preserves its synthetic `request_text` and ordered `feature_vector`. Its `models` map records each family's ordered `probabilities`, `class_id`, `class_label`, `classification`, `confidence` and frozen `model_version`. The verifier reopens the bundle and compares vectors and probabilities with relative and absolute tolerances of `1e-6`, confidence with absolute tolerance `1e-6`, and the class fields and revision exactly.
+
 ## Export and verify held-out demo samples
 
 From `ML/`, use the installed bundle and the original M1 handoff and M2 split used to benchmark it. Choose a fresh samples directory.

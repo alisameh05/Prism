@@ -1,0 +1,143 @@
+"""Export frozen training expectations and verify them with installed model handles."""
+
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from core.bundle_loader import load_bundle, load_shared_artifacts, resolve_contained_file
+from core.contracts import MODEL_IDS, PARITY_ATOL, PARITY_RTOL, ComponentRef
+
+from .benchmark_verification import _read_object, _same_json
+from .data_prep.wamm import PreparationError
+from .held_out import _load_winner
+from .measure_baselines import save_evidence
+
+PARITY_FIXTURES = "evidence/parity_fixtures.json"
+SCHEMA_VERSION = 1
+STAGE = "verify_parity"
+
+# Whole synthetic requests keep dataset records and credentials out of the fixtures.
+# Keep these paired with the schema version so the verifier can require full coverage.
+SANITIZED_REQUESTS = {
+    "get-status": "GET /status?format=json HTTP/1.1\r\nHost: example.invalid\r\n\r\n",
+    "post-note": (
+        "POST /notes HTTP/1.1\r\nHost: example.invalid\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+        'Café, "sample note"\n'
+    ),
+}
+
+
+def write_parity_fixtures(handoff: Path, staged: Path, bundle_id: str, freeze: dict[str, Any]) -> None:
+    """Generate expectations from the verified M6 handoff for the staged export."""
+    inputs = freeze["inputs"]
+    shared = inputs["shared"]
+    preprocessor, labels = load_shared_artifacts(
+        handoff / "shared", ComponentRef(**shared["preprocessor"]), ComponentRef(**shared["labels"]),
+        feature_schema_version=inputs["feature_schema_version"], label_schema_version=inputs["label_schema_version"],
+    )
+    feature_order = list(preprocessor.feature_names)
+    class_order = [label.class_id for label in labels.classes]
+    if feature_order != inputs["feature_order"] or class_order != inputs["class_order"]:
+        raise PreparationError("export_bundle", "shared_state_mismatch", "Cannot verify the frozen preprocessing and classes.")
+
+    vectors = preprocessor.transform(list(SANITIZED_REQUESTS.values()))
+    winners = {
+        winner["family"]: (
+            winner["model_revision"],
+            _load_winner(
+                handoff / "selection", winner, len(feature_order), len(class_order), stage="export_bundle",
+            ).predict(vectors),
+        )
+        for winner in freeze["winners"]
+    }
+    fixtures = {}
+    for row_index, (fixture_id, request_text) in enumerate(SANITIZED_REQUESTS.items()):
+        vector = vectors[row_index]
+        predictions = {}
+        for model_id, (revision, scores) in winners.items():
+            probabilities = scores[row_index]
+            class_index = int(probabilities.argmax())
+            label = labels.by_index(class_index)
+            predictions[model_id] = {
+                "probabilities": probabilities.tolist(),
+                "class_id": label.class_id,
+                "class_label": label.display_label,
+                "classification": labels.classification_for(label.class_id),
+                "confidence": float(probabilities[class_index]),
+                "model_version": revision,
+            }
+        fixtures[fixture_id] = {"request_text": request_text, "feature_vector": vector.tolist(), "models": predictions}
+
+    path = staged / PARITY_FIXTURES
+    path.parent.mkdir(exist_ok=True)
+    save_evidence(path, {
+        "schema_version": SCHEMA_VERSION, "bundle_id": bundle_id,
+        "feature_order": feature_order, "class_order": class_order, "fixtures": fixtures,
+    })
+
+
+def _vector_matches(actual: np.ndarray, expected: Any) -> bool:
+    return (
+        isinstance(expected, list)
+        and all(type(value) in (int, float) for value in expected)
+        and actual.shape == (len(expected),)
+        and np.allclose(actual, expected, rtol=PARITY_RTOL, atol=PARITY_ATOL)
+    )
+
+
+def verify_parity_fixtures(bundle_dir: Path) -> None:
+    """Reopen the installation and reject drift against its recorded training expectations."""
+    try:
+        root = bundle_dir.resolve(strict=True)
+        path = resolve_contained_file(root, PARITY_FIXTURES, missing_code="PARITY_FIXTURES_MISSING")
+        report = _read_object(path.read_bytes())
+        bundle = load_bundle(root)
+        manifest, preprocessor, labels = bundle.manifest, bundle.preprocessor, bundle.label_map
+        if manifest is None or preprocessor is None or labels is None:
+            raise PreparationError(STAGE, "bundle_invalid", "Cannot reopen the installed bundle and its shared artifacts.")
+
+        fixtures = report["fixtures"]
+        if (
+            not _same_json(report["schema_version"], SCHEMA_VERSION)
+            or report["bundle_id"] != manifest.bundle_id
+            or report["feature_order"] != list(preprocessor.feature_names)
+            or report["class_order"] != [label.class_id for label in labels.classes]
+            or fixtures.keys() != SANITIZED_REQUESTS.keys()
+        ):
+            raise PreparationError(STAGE, "fixture_identity_mismatch", "Parity fixture coverage or bundle identity differs.")
+
+        for fixture_id, request_text in SANITIZED_REQUESTS.items():
+            fixture = fixtures[fixture_id]
+            if fixture["request_text"] != request_text or fixture["models"].keys() != set(MODEL_IDS):
+                raise PreparationError(STAGE, "fixture_identity_mismatch", f"Input or model coverage differs for {fixture_id}.")
+            vector = preprocessor.transform_one(request_text)
+            if not _vector_matches(vector, fixture["feature_vector"]):
+                raise PreparationError(STAGE, "feature_mismatch", f"Ordered feature vector differs for {fixture_id}.")
+
+            for model_id in MODEL_IDS:
+                model = bundle.models[model_id]
+                handle = model.handle
+                if model.status != "ready" or model.source != "trained" or handle is None:
+                    raise PreparationError(STAGE, "model_unavailable", f"Cannot reopen trained model {model_id}.")
+                expected = fixture["models"][model_id]
+                context = f"{fixture_id} / {model_id}"
+                if not _vector_matches(handle.predict_proba(vector), expected["probabilities"]):
+                    raise PreparationError(STAGE, "probability_mismatch", f"Ordered probabilities differ for {context}.")
+                class_index, confidence = handle.predict(vector)
+                label = labels.by_index(class_index)
+                if (
+                    label.class_id != expected["class_id"] or label.display_label != expected["class_label"]
+                    or labels.classification_for(label.class_id) != expected["classification"]
+                    or handle.model_version != expected["model_version"]
+                ):
+                    raise PreparationError(STAGE, "prediction_mismatch", f"Class or model revision differs for {context}.")
+                if type(expected["confidence"]) not in (int, float) or not math.isclose(
+                    confidence, expected["confidence"], rel_tol=0.0, abs_tol=PARITY_ATOL,
+                ):
+                    raise PreparationError(STAGE, "confidence_mismatch", f"Confidence differs for {context}.")
+    except PreparationError:
+        raise
+    except (AttributeError, IndexError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+        raise PreparationError(STAGE, "invalid_fixtures", "Cannot read or evaluate the installed parity fixtures.") from None

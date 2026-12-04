@@ -26,6 +26,7 @@ from .experiments import (
 )
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
+from .parity_fixtures import verify_parity_fixtures
 from .sample_export import export_samples, verify_samples
 from .split_allocation import DEFAULT_SEED
 from .trainers.train_ann import ANNSettings
@@ -103,6 +104,9 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--m5-qualification-id", help="Recorded SHA-256 of the M5 qualification.json.")
     bundle.add_argument("--dataset-handoff-dir", type=Path, help="Original M1 handoff for cleaning and grouping evidence.")
     bundle.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
+    parity = subparsers.add_parser("verify-parity", help="Verify training expectations against an installed Bundle v1 offline.")
+    parity.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory with parity fixtures.")
+
     sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
     sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
     for samples in (sample_export, sample_check):
@@ -302,6 +306,10 @@ def main(
                 dataset_dir=args.dataset_handoff_dir, budget_dir=args.training_budget_dir, source=source,
             )
             print("Bundle v1 installed with three trained models.")
+            return 0
+        elif args.command == "verify-parity":
+            verify_parity_fixtures(args.bundle_dir)
+            print("Training-to-runtime parity verified for all three trained models.")
             return 0
         elif args.command == "export-samples":
             pack_id = export_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.output_dir, source=source)

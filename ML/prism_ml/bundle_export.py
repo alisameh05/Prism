@@ -16,8 +16,9 @@ from .benchmark_verification import BENCHMARK, VERIFICATION, _read_object, _same
 from .bundle_evidence import EvidenceInputs, install_benchmark_evidence
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
-from .held_out import SCORING_REPORT, _load_winner, _read_freeze
+from .held_out import SCORING_REPORT, _read_freeze
 from .measure_baselines import save_evidence
+from .parity_fixtures import verify_parity_fixtures, write_parity_fixtures
 from .validation_selection import FREEZE_REPORT, SELECTION_REPORT, _sha256
 
 STAGE = "export_bundle"
@@ -117,10 +118,6 @@ def _stage_bundle(
         }):
             raise PreparationError(STAGE, "winner_mismatch", "The handoff model differs from the validation winner.")
         ref = _install_component(handoff, files, source, staged / f"{family}.npz", expected_digest=artifact["sha256"])
-        _load_winner(
-            staged, {**winner, "artifact": {**artifact, **ref}},
-            len(inputs["feature_order"]), len(inputs["class_order"]), stage=STAGE,
-        )
         models[family] = {**ref, "model_version": version}
 
     benchmark = _install_component(handoff, files, BENCHMARK, staged / BENCHMARK)
@@ -143,7 +140,9 @@ def _stage_bundle(
         "shared": shared, "models": models, "benchmark": benchmark,
     }
     save_evidence(staged / "manifest.json", manifest)
+    write_parity_fixtures(handoff, staged, manifest["bundle_id"], freeze)
     _verify_installation(staged, manifest, inputs, attachments)
+    verify_parity_fixtures(staged)
 
 
 def _verify_installation(
