@@ -483,3 +483,21 @@ From `ML/`, supply the verified handoff directory and the `verification.json` SH
 ```
 
 The command verifies the receipt against the frozen selection, then copies the original numeric archives, fitted preprocessing, class map and verified M6 benchmark. It writes `manifest.json` with the digests of the installed bytes and publishes the directory after all three models load through the runtime reader. Use a fresh output directory for each installation. Set `PRISM_BUNDLE_DIR` to its absolute path and `PRISM_ALLOW_MOCKS=false` before starting the backend. `GET /api/v1/readiness` reports the status, source and installed revision for each model.
+
+## Export and verify held-out demo samples
+
+From `ML/`, use the installed bundle and the original M1 handoff and M2 split used to benchmark it. Choose a fresh samples directory.
+
+```powershell
+$sampleInputs = @(
+    '--bundle-dir', 'runs/m7-bundle-v1',
+    '--handoff-dir', 'data/processed/m1-88-a',
+    '--split-dir', 'runs/m2-115-split-a'
+)
+..\.venv\Scripts\python.exe -m prism_ml export-samples @sampleInputs --output-dir runs/m7-samples
+..\.venv\Scripts\python.exe -m prism_ml verify-samples @sampleInputs --samples-dir runs/m7-samples
+```
+
+The exporter takes the first eligible frozen test row per available class in M1 source order, then emits the samples in installed class order. It requires normal and malicious references. It publishes `sample-pack.json` and `demo_bulk.csv` together after both production readers accept them and every row matches the frozen test data. Repeating the export with the same inputs yields the same bytes and [D2 sample pack ID](../docs/API.md#d2-sample-pack-readiness-b25).
+
+Set `PRISM_SAMPLES_DIR` to the absolute output path for simulation. Upload `demo_bulk.csv` in the Testing Lab for bulk analysis. Its `Label` column contains installed class IDs. Keep both files local under the ignored `ML/runs/` directory because they contain original request text.
