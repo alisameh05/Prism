@@ -48,6 +48,7 @@ DEFAULT_ANN_SETTINGS = ANNSettings(
     l2=float(_ANN_BASELINE.settings["l2"]),
     seed=_ANN_BASELINE.seed,
 )
+DEFAULT_ANN_WIDTHS = (DEFAULT_ANN_SETTINGS.hidden_width // 2, DEFAULT_ANN_SETTINGS.hidden_width)
 DEFAULT_LR_SETTINGS = LogisticRegressionSettings(
     epochs=int(_LR_BASELINE.settings["epochs"]),
     learning_rate=float(_LR_BASELINE.settings["learning_rate"]),
@@ -88,7 +89,7 @@ def _model_revision(params: inference.ANNParams | logistic_regression.LogisticRe
     return f"sha256:{digest.hexdigest()}"
 
 
-def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path) -> None:
+def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path, batch_order_seed: int | None) -> None:
     """Checkpoint both losses together for each completed epoch in an isolated fit."""
     points: list[dict[str, Any]] = []
     result: dict[str, Any] = {
@@ -111,7 +112,7 @@ def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path)
         started = time.perf_counter()
         if isinstance(settings, ANNSettings):
             fitted: train_ann.ANNFit | train_lr.LogisticRegressionFit = train_ann.fit(
-                *train, order, settings, validation=validation, on_epoch=record_epoch,
+                *train, order, settings, validation=validation, on_epoch=record_epoch, batch_order_seed=batch_order_seed,
             )
         else:
             fitted = train_lr.fit(*train, order, settings, validation=validation, on_epoch=record_epoch)
@@ -156,9 +157,11 @@ def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path)
 
 
 def _run_variant(
-    inputs: ExperimentInputs, settings: FitSettings, journal: Path,
+    inputs: ExperimentInputs, settings: FitSettings, journal: Path, batch_order_seed: int | None,
 ) -> tuple[dict[str, Any], bool]:
-    worker = multiprocessing.get_context("spawn").Process(target=_fit_variant, args=(inputs, settings, journal))
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_fit_variant, args=(inputs, settings, journal, batch_order_seed),
+    )
     stop_reason = None
     with closing(worker):
         try:
@@ -337,6 +340,62 @@ def run_l2_study(
     return _publish_study(inputs, output, report, variants, _publish_l2_results)
 
 
+def run_ann_width_study(
+    inputs_dir: Path, inputs_id: str, output: Path, widths: Sequence[int], epochs: int, batch_size: int,
+    command: Sequence[str],
+) -> dict[str, Any]:
+    """Compare two declared ANN widths using the same epoch budget and batch order."""
+    if len(widths) != 2 or len(set(widths)) != 2 or any(type(width) is not int or width < 1 for width in widths):
+        raise PreparationError("experiment", "invalid_widths", "Supply two distinct positive hidden widths.")
+    try:
+        base = replace(
+            DEFAULT_ANN_SETTINGS, epochs=epochs, batch_size=batch_size, optimizer=str(_ANN_BASELINE.settings["optimizer"]),
+        )
+    except ValueError as exc:
+        raise PreparationError("experiment", "invalid_settings", str(exc)) from None
+    variants = {f"width-{width}": replace(base, hidden_width=width) for width in widths}
+    inputs = open_experiment_inputs(inputs_dir, inputs_id)
+    train_rows = inputs.manifest["cohorts"]["train"]["rows"]
+    fixed = asdict(base)
+    del fixed["hidden_width"]
+    fixed.update(
+        effective_batch_size=min(base.batch_size or train_rows, train_rows),
+        hidden_activation="relu",
+        batch_order_seed=base.seed,
+    )
+    report: dict[str, Any] = {
+        **_study_context(inputs, command),
+        "study": "ann-widths",
+        "model_id": "ann",
+        "code": _code_identity(),
+        "changed_variable": "hidden_width",
+        "fixed_settings": fixed,
+        "protocol": {
+            "hidden_widths": list(widths),
+            "initialization": "Same NumPy PCG64 seed and initialization rule for each shape. "
+                              "Normal weights with He hidden and fan-in output scaling, zero biases.",
+            "batch_order": "Source order for full batches. For mini-batches, identical per-epoch permutations from "
+                           "a separate NumPy PCG64 stream using batch_order_seed with SeedSequence spawn key [0].",
+            "stopping": "Run each width for the declared number of epochs with no early stopping.",
+            "loss": LOSS_CONVENTION,
+            **SCORING_PROTOCOL,
+        },
+        "variants": {
+            name: {
+                "status": "pending",
+                "settings": {**fixed, "hidden_width": settings.hidden_width},
+                "optimizer_settings": train_ann.optimizer_settings(settings.optimizer),
+                "checkpoint": f"{name}.json",
+                "epochs": [],
+            }
+            for name, settings in variants.items()
+        },
+        "plot": None,
+    }
+    report["measurement"]["method"]["trainer_module"] = train_ann.__name__
+    return _publish_study(inputs, output, report, variants, _plot_ann_widths, batch_order_seed=base.seed)
+
+
 def _study_context(inputs: ExperimentInputs, command: Sequence[str]) -> dict[str, Any]:
     conditions = measurement_context(None)
     conditions["method"].update(
@@ -366,6 +425,16 @@ def _plot_optimizers(output: Path, report: dict[str, Any]) -> None:
          ("Adam", report["variants"]["adam"]["epochs"])],
         title=_title("ANN optimizer comparison", report["status"] == "complete"),
         planned_epochs=report["fixed_settings"]["epochs"], target=report["protocol"]["convergence"]["target"],
+    )
+    report["plot"] = PLOT
+
+
+def _plot_ann_widths(output: Path, report: dict[str, Any]) -> None:
+    _plot_losses(
+        output / PLOT,
+        [(f"Width {variant['settings']['hidden_width']}", variant["epochs"]) for variant in report["variants"].values()],
+        title=_title("ANN loss by hidden width", report["status"] == "complete"),
+        planned_epochs=report["fixed_settings"]["epochs"],
     )
     report["plot"] = PLOT
 
@@ -405,7 +474,8 @@ def _publish_l2_results(output: Path, report: dict[str, Any]) -> None:
 
 def _publish_study(
     inputs: ExperimentInputs, output: Path, report: dict[str, Any], settings: Mapping[str, FitSettings],
-    publish_results: Callable[[Path, dict[str, Any]], None], *, convergence_target: float | None = None,
+    publish_results: Callable[[Path, dict[str, Any]], None], *,
+    convergence_target: float | None = None, batch_order_seed: int | None = None,
 ) -> dict[str, Any]:
     for name in COHORTS:
         inputs.load_cohort(name)
@@ -429,7 +499,7 @@ def _publish_study(
             variant["status"] = "running"
             save_evidence(output / REPORT, report)
             journal = output / variant["checkpoint"]
-            result, interrupted = _run_variant(inputs, settings[name], journal)
+            result, interrupted = _run_variant(inputs, settings[name], journal, batch_order_seed)
             if convergence_target is not None:
                 result["convergence"] = _convergence(result["epochs"], settings[name].epochs, convergence_target)
             variant.update(result)

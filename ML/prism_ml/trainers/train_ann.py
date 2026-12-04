@@ -190,11 +190,14 @@ def fit(
     *,
     validation: TrainingData | None = None,
     on_epoch: Callable[[int, float, float | None], None] | None = None,
+    batch_order_seed: int | None = None,
 ) -> ANNFit:
     """Fit with seeded initialization and record losses after each epoch.
 
     Full-batch training uses the input order. Mini-batches are reshuffled each
-    epoch. Batch and validation cross-entropy are means over their own rows.
+    epoch. A batch-order seed gives shuffling its own child random stream so
+    changes to the initializer's draw count cannot change the permutations.
+    Batch and validation cross-entropy are means over their own rows.
     The weight penalty always uses the number of training rows.
     """
     class_order = tuple(class_order)
@@ -209,6 +212,9 @@ def fit(
             raise ValueError("Validation and training feature widths must match.")
 
     rng = np.random.default_rng(settings.seed)
+    shuffle_rng = rng if batch_order_seed is None else np.random.default_rng(
+        np.random.SeedSequence(batch_order_seed, spawn_key=(0,))
+    )
     hidden_width = settings.hidden_width
     class_count = len(class_order)
     params = ANNParams(
@@ -225,7 +231,7 @@ def fit(
     validation_loss: list[float] = []
     with np.errstate(over="raise", invalid="raise", under="ignore"):
         for epoch in range(1, settings.epochs + 1):
-            order = rng.permutation(row_count) if batch_size < row_count else None
+            order = shuffle_rng.permutation(row_count) if batch_size < row_count else None
             for start in range(0, row_count, batch_size):
                 batch = training
                 if order is not None:

@@ -18,7 +18,10 @@ from .binary_milestone import (
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .experiment_inputs import prepare_experiment_inputs
-from .experiments import DEFAULT_ANN_SETTINGS, DEFAULT_LR_SETTINGS, REPORT, run_ann_optimizer_study, run_l2_study
+from .experiments import (
+    DEFAULT_ANN_SETTINGS, DEFAULT_ANN_WIDTHS, DEFAULT_LR_SETTINGS, REPORT,
+    run_ann_optimizer_study, run_ann_width_study, run_l2_study,
+)
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
 from .split_allocation import DEFAULT_SEED
@@ -67,7 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     studies = experiment.add_subparsers(dest="study", required=True)
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
     regularization = studies.add_parser("l2-regularization", help="Compare weight-only L2 for Logistic Regression and ANN.")
-    for study in (optimizers, regularization):
+    widths = studies.add_parser("ann-widths", help="Compare ANN learning curves across two hidden widths.")
+    for study in (optimizers, regularization, widths):
         study.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
         study.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
         study.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for experiment evidence.")
@@ -81,6 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
     regularization.add_argument("--positive-l2", type=float, required=True, help="Predeclared positive coefficient for both pairs.")
     regularization.add_argument("--lr-epochs", type=int, default=DEFAULT_LR_SETTINGS.epochs)
     regularization.add_argument("--ann-epochs", type=int, default=DEFAULT_ANN_SETTINGS.epochs)
+    widths.add_argument(
+        "--hidden-widths", type=int, nargs=2, metavar="WIDTH", default=DEFAULT_ANN_WIDTHS,
+        help=f"Two distinct positive widths (default {DEFAULT_ANN_WIDTHS[0]} {DEFAULT_ANN_WIDTHS[1]}).",
+    )
+    widths.add_argument("--epochs", type=int, default=DEFAULT_ANN_SETTINGS.epochs)
+    widths.add_argument("--batch-size", type=int, default=DEFAULT_ANN_SETTINGS.batch_size)
     for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary, experiment_inputs):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
@@ -214,6 +224,13 @@ def main(
                 [sys.executable, "-m", "prism_ml", *arguments],
             )
             print(f"L2 regularization comparison {report['status']}. Evidence: {REPORT}")
+            return 0 if report["status"] == "complete" else 1
+        elif args.command == "experiment" and args.study == "ann-widths":
+            report = run_ann_width_study(
+                args.inputs_dir, args.inputs_id, args.output_dir, args.hidden_widths, args.epochs, args.batch_size,
+                [sys.executable, "-m", "prism_ml", *arguments],
+            )
+            print(f"ANN hidden-width comparison {report['status']}. Evidence: {REPORT}")
             return 0 if report["status"] == "complete" else 1
         else:
             if args.command == "pilot":
