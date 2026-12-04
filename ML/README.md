@@ -537,9 +537,15 @@ The command starts the production FastAPI app in process with mocks disabled and
 storage. It opens the active generation read-only, matches its identity and fixture digest to the
 receipt, and checks the three trained revisions through `GET /api/v1/models`. [M7 receipt](evidence/m7/qualification.json)
 
-Success reports the installation and fixture identities, the three served revisions, and the size of
-the validated fixture matrix as JSON. The qualified WAMM receipt yields two fixtures and six expected
-prediction comparisons. The command exits with status 1 and a safe diagnostic if a check fails.
+The verifier compares each ordered, finite feature vector with the frozen training vector using relative
+and absolute tolerances of `1e-6`. It sends the exact fixture text in a fresh JSON POST to
+`/api/v1/predictions` for each model. Each response must return HTTP 200, match the trained model and
+class fields exactly, and report numeric confidence in `[0, 1]` within `1e-6` absolute error.
+
+The JSON report includes installation and fixture identities, served revisions, feature checks, and
+expected, attempted and passing prediction counts with one outcome per pair. The qualified WAMM receipt
+requires two feature checks and six prediction comparisons. Any mismatch or incomplete matrix exits
+with status 1. Comparisons name failed fields without including request text or feature values.
 Bundle IDs that contain free-form text are reported by digest in `bundle_id_sha256`.
 
 ## Export and verify held-out demo samples

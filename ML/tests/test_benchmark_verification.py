@@ -10,10 +10,13 @@ import re
 import unittest
 from unittest.mock import patch
 
+from httpx import Response
 import jsonschema
 import numpy as np
 from fastapi.testclient import TestClient
+from starlette.responses import RedirectResponse
 
+from backend.api.routes_models import create_prediction
 from backend.config import load_settings
 from backend.main import create_app
 from backend.tests.test_bundle_and_readiness import make_client
@@ -331,12 +334,35 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
     def test_served_installation_verifies_the_receipt_against_the_running_app(self):
         root, bundle, receipt = self.prepare_served_installation()
         qualification = json.loads(receipt.read_bytes())
+        fixtures = json.loads((bundle / "evidence/parity_fixtures.json").read_bytes())["fixtures"]
+        expected_requests = [
+            (model_id, fixture["request_text"])
+            for fixture in fixtures.values() for model_id in fixture["models"]
+        ]
         files_before = {path.relative_to(root): self.digest(path) for path in root.rglob("*") if path.is_file()}
         operator_db = self.root / "operator.sqlite3"
         command = ("verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt)
-        with patch.dict(os.environ, {"PRISM_DB_PATH": str(operator_db), "PRISM_ALLOW_MOCKS": "true"}):
+        sent, saved = [], []
+        send = TestClient.send
+
+        def record_predictions(client, request, **kwargs):
+            response = send(client, request, **kwargs)
+            if request.method == "POST" and request.url.path == "/api/v1/predictions":
+                body = json.loads(request.content)
+                sent.append((body["model_id"], body["request_text"]))
+                self.assertEqual(request.headers["content-type"], "application/json")
+                saved.append(response.json()["save_receipt"]["request_id"])
+            return response
+
+        with (
+            patch.dict(os.environ, {"PRISM_DB_PATH": str(operator_db), "PRISM_ALLOW_MOCKS": "true"}),
+            patch.object(TestClient, "send", record_predictions),
+        ):
             output = self.invoke(*command)
 
+        self.assertCountEqual(sent, expected_requests)
+        self.assertEqual(len(set(saved)), len(expected_requests))
+        self.assertNotIn(None, saved)
         result = json.loads(output)
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["generation_id"], bundle.parent.name)
@@ -344,11 +370,103 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         self.assertEqual(result["fixture_sha256"], qualification["inspection"]["sha256"]["parity_fixtures"])
         self.assertEqual(result["fixture_count"], 2)
         self.assertEqual(result["expected_comparisons"], 6)
+        self.assertEqual(result["attempted_comparisons"], 6)
+        self.assertEqual(result["passing_comparisons"], 6)
+        self.assertCountEqual(result["feature_checks"], [
+            {"fixture_id": fixture_id, "status": "passed"} for fixture_id in fixtures
+        ])
+        self.assertCountEqual(result["comparisons"], [
+            {"fixture_id": fixture_id, "model_id": model_id, "status": "passed", "failed_fields": []}
+            for fixture_id, fixture in fixtures.items() for model_id in fixture["models"]
+        ])
         self.assertCountEqual(result["models"], qualification["inspection"]["trained_readiness"])
         self.assertFalse(operator_db.exists())
         self.assertEqual(
             {path.relative_to(root): self.digest(path) for path in root.rglob("*") if path.is_file()}, files_before,
         )
+
+    def test_served_installation_checks_each_http_prediction_field(self):
+        root, bundle, receipt = self.prepare_served_installation()
+        fixture_id, model_id = "post-note", "ann"
+        fixtures = json.loads((bundle / "evidence/parity_fixtures.json").read_bytes())["fixtures"]
+        request_text = fixtures[fixture_id]["request_text"]
+        confidence = fixtures[fixture_id]["models"][model_id]["confidence"]
+        marker = "synthetic response data that should never be printed"
+        send = TestClient.send
+
+        for field, value, passing in (
+            ("model_id", "decision_tree", False),
+            ("model_version", "sha256:" + "f" * 64, False),
+            ("source", "mock", False),
+            ("class_id", marker, False),
+            ("class_label", marker, False),
+            ("classification", marker, False),
+            ("confidence", confidence - 0.75e-6, True),
+            ("confidence", confidence - 1.25e-6, False),
+            ("confidence", str(confidence), False),
+            ("confidence", "1e309", False),
+            ("confidence", True, False),
+            ("confidence", -0.1, False),
+            ("confidence", 1.1, False),
+            ("confidence", None, False),
+            ("http_status", 201, False),
+            ("response_json", marker, False),
+        ):
+            with self.subTest(field=field, value=value):
+                def change_prediction(client, request, **kwargs):
+                    response = send(client, request, **kwargs)
+                    if request.method != "POST" or request.url.path != "/api/v1/predictions":
+                        return response
+                    submitted = json.loads(request.content)
+                    if (submitted["model_id"], submitted["request_text"]) != (model_id, request_text):
+                        return response
+                    self.assertEqual(response.status_code, 200)
+                    if field == "http_status":
+                        return Response(value, content=response.content)
+                    if field == "response_json":
+                        return Response(200, text=value)
+                    body = {**response.json(), field: value}
+                    if value == "1e309":
+                        return Response(200, content=json.dumps(body).replace('"1e309"', "1e309"))
+                    return Response(200, json=body)
+
+                with patch.object(TestClient, "send", change_prediction):
+                    output = self.invoke(
+                        "verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt,
+                        expected=0 if passing else 1,
+                    )
+                self.assertNotIn(marker, output)
+                self.assertNotIn("Caf", output)
+                result = json.loads(output)
+                self.assertEqual(result["status"], "verified" if passing else "failed")
+                self.assertEqual(result["expected_comparisons"], 6)
+                self.assertEqual(result["attempted_comparisons"], 6)
+                self.assertEqual(result["passing_comparisons"], 6 if passing else 5)
+                self.assertEqual([pair for pair in result["comparisons"] if pair["status"] != "passed"], [] if passing else [
+                    {"fixture_id": fixture_id, "model_id": model_id, "status": "failed", "failed_fields": [field]},
+                ])
+
+        def app_with_redirected_prediction(settings):
+            app = create_app(settings)
+            path = "/api/v1/predictions"
+            app.add_api_route(path + "/", create_prediction, methods=["POST"])
+
+            @app.middleware("http")
+            async def redirect_prediction(request, call_next):
+                if request.url.path == path:
+                    return RedirectResponse(path + "/")
+                return await call_next(request)
+
+            return app
+
+        with patch("prism_ml.served_installation.create_app", app_with_redirected_prediction):
+            output = self.invoke(
+                "verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt, expected=1,
+            )
+        result = json.loads(output)
+        self.assertEqual(result["attempted_comparisons"], 6)
+        self.assertEqual(result["passing_comparisons"], 0)
+        self.assertTrue(all(pair["failed_fields"] == ["http_status"] for pair in result["comparisons"]))
 
     def test_served_installation_reports_safe_identity_and_contract_failures(self):
         bundle_id = "fixture bundle"
@@ -367,6 +485,13 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             self.assertIn(f"[verify-served-installation] {reason}:", output)
             self.assertNotIn(str(self.root), output)
             self.assertNotIn(private_marker, output)
+            result, _ = json.JSONDecoder().raw_decode(output)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["expected_comparisons"], 6)
+            self.assertEqual(result["attempted_comparisons"], 0)
+            self.assertEqual(result["passing_comparisons"], 0)
+            self.assertEqual(len(result["comparisons"]), 6)
+            self.assertTrue(all(pair["status"] == "not_attempted" for pair in result["comparisons"]))
             return output
 
         def check_fixture_fails(fixture, reason):
@@ -402,7 +527,7 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
 
         for field, value, reason in (
             ("schema_version", True, "fixture_schema_mismatch"),
-            ("feature_order", [], "fixture_feature_order_mismatch"),
+            ("feature_order", json.loads(original_fixture)["feature_order"][::-1], "fixture_feature_order_mismatch"),
             ("class_order", ["malicious", "normal"], "fixture_class_order_mismatch"),
             ("fixtures", {}, "fixture_identity_mismatch"),
         ):
@@ -410,6 +535,43 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                 fixture = json.loads(original_fixture)
                 fixture[field] = value
                 check_fixture_fails(fixture, reason)
+
+        with self.subTest("missing model expectation"):
+            fixture = json.loads(original_fixture)
+            del fixture["fixtures"]["get-status"]["models"]["ann"]
+            output = check_fixture_fails(fixture, "fixture_model_coverage_mismatch")
+            self.assertIn("get-status / ann", output)
+
+        with self.subTest("missing fixture"):
+            fixture = json.loads(original_fixture)
+            del fixture["fixtures"]["post-note"]
+            output = check_fixture_fails(fixture, "fixture_identity_mismatch")
+            self.assertIn("post-note / logistic_regression, decision_tree, ann", output)
+
+        with self.subTest("feature vector drift"):
+            fixture = json.loads(original_fixture)
+            vector = fixture["fixtures"]["get-status"]["feature_vector"]
+            vector[0] += 0.125
+            fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
+            qualification = json.loads(original_receipt)
+            qualification["inspection"]["sha256"]["parity_fixtures"] = self.digest(fixture_path)
+            receipt.write_text(json.dumps(qualification), encoding="utf-8")
+            output = self.invoke(
+                "verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt, expected=1,
+            )
+            result = json.loads(output)
+            self.assertEqual(result["attempted_comparisons"], 6)
+            self.assertEqual(result["passing_comparisons"], 3)
+            self.assertCountEqual(result["feature_checks"], [
+                {"fixture_id": "get-status", "status": "failed"},
+                {"fixture_id": "post-note", "status": "passed"},
+            ])
+            failed = [pair for pair in result["comparisons"] if pair["status"] == "failed"]
+            self.assertCountEqual(failed, [
+                {"fixture_id": "get-status", "model_id": family, "status": "failed", "failed_fields": ["feature_vector"]}
+                for family in fixture["fixtures"]["get-status"]["models"]
+            ])
+            self.assertNotIn("feature_vector\":", output)
 
         for field, value, reason in (
             ("request_text", private_marker, "fixture_identity_mismatch"),

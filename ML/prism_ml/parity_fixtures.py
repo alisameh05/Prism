@@ -82,6 +82,15 @@ def _finite_vector(value: Any, length: int) -> bool:
     )
 
 
+def _confidence_matches(confidence: object, expected: float) -> bool:
+    return (
+        isinstance(confidence, (int, float))
+        and not isinstance(confidence, bool)
+        and 0 <= confidence <= 1
+        and math.isclose(confidence, expected, rel_tol=0, abs_tol=PARITY_ATOL)
+    )
+
+
 def read_parity_fixtures(
     bundle_dir: Path, bundle_id: str, feature_order: Sequence[str], labels: LabelMap,
     *, expected_sha256: str | None = None,
@@ -105,7 +114,13 @@ def read_parity_fixtures(
 
         fixtures = report.get("fixtures")
         if not isinstance(fixtures, dict) or fixtures.keys() != SANITIZED_REQUESTS.keys():
-            raise PreparationError(STAGE, "fixture_identity_mismatch", "Parity fixture membership differs.")
+            available = fixtures if isinstance(fixtures, dict) else {}
+            missing = [fixture_id for fixture_id in SANITIZED_REQUESTS if fixture_id not in available]
+            message = (
+                f"Missing fixtures and their model expectations for {', '.join(missing)} / {', '.join(MODEL_IDS)}."
+                if missing else "Parity fixture membership differs."
+            )
+            raise PreparationError(STAGE, "fixture_identity_mismatch", message)
         for fixture_id, request_text in SANITIZED_REQUESTS.items():
             fixture = fixtures[fixture_id]
             if not isinstance(fixture, dict) or fixture.get("request_text") != request_text:
@@ -114,7 +129,13 @@ def read_parity_fixtures(
                 raise PreparationError(STAGE, "feature_mismatch", f"Invalid expected feature vector for {fixture_id}.")
             models = fixture.get("models")
             if not isinstance(models, dict) or models.keys() != set(MODEL_IDS):
-                raise PreparationError(STAGE, "fixture_model_coverage_mismatch", f"Model coverage differs for {fixture_id}.")
+                available = models if isinstance(models, dict) else {}
+                missing = [model_id for model_id in MODEL_IDS if model_id not in available]
+                message = (
+                    f"Missing model expectations for {fixture_id} / {', '.join(missing)}."
+                    if missing else f"Model coverage differs for {fixture_id}."
+                )
+                raise PreparationError(STAGE, "fixture_model_coverage_mismatch", message)
             for model_id in MODEL_IDS:
                 expected = models[model_id]
                 context = f"{fixture_id} / {model_id}"
@@ -137,12 +158,7 @@ def read_parity_fixtures(
                     or not isinstance(expected.get("model_version"), str) or not expected["model_version"].strip()
                 ):
                     raise PreparationError(STAGE, "invalid_model_expectation", f"Invalid class or model revision for {context}.")
-                confidence = expected.get("confidence")
-                if (
-                    not isinstance(confidence, (int, float)) or isinstance(confidence, bool)
-                    or not 0 <= confidence <= 1
-                    or not math.isclose(confidence, winning_probability, rel_tol=0, abs_tol=PARITY_ATOL)
-                ):
+                if not _confidence_matches(expected.get("confidence"), winning_probability):
                     raise PreparationError(STAGE, "confidence_mismatch", f"Invalid expected confidence for {context}.")
         return fixtures
     except ArtifactValidationError as exc:
