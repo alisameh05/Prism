@@ -3,7 +3,11 @@
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { Activity, ArrowDown, ArrowLeft, ArrowUp, ChevronLeft, ChevronRight, Clock3, ExternalLink, Pause, Play, Radio, Search, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { ErrorState, LoadingState, StatusIndicator, UnavailableState } from '@/components/prism/status-indicator'
+import { EmptyState, ErrorState, LoadingState, StatusIndicator, UnavailableState } from '@/components/prism/status-indicator'
+import { SimulationTrafficNav } from '@/components/prism/simulation-traffic'
+import { useLiveStream } from '@/lib/prism/live-stream'
+import { modelFamilies } from '@/lib/prism/model-discovery'
+import { simulationControlsHref } from '@/lib/prism/simulation'
 import { getTrafficRequest, getTrafficRequests, type TrafficMode, type TrafficRequest, type TrafficVerdict } from '@/lib/prism/traffic-service'
 import { getThreatAlert, getThreatAlertForRequest } from '@/lib/prism/threat-service'
 
@@ -22,19 +26,24 @@ function Verdict({ verdict }: { verdict: TrafficVerdict }) {
   return <span className={`traffic-verdict ${malicious ? 'is-malicious' : 'is-legitimate'}`}>{malicious ? <ShieldAlert aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}{malicious ? 'Malicious' : 'Legitimate'}</span>
 }
 
-function RequestTable({ rows, compact = false }: { rows: TrafficRequest[]; compact?: boolean }) {
+type TableRow = Pick<TrafficRequest, 'id' | 'timestamp' | 'method' | 'endpoint' | 'host' | 'verdict' | 'category' | 'confidence' | 'inferenceMs' | 'mode' | 'model'>
+
+function RequestTable({ rows, live = false }: { rows: TableRow[]; live?: boolean }) {
   return <div className="traffic-table-scroll" tabIndex={0} aria-label="Scrollable request records">
     <table className="traffic-table">
-      <caption className="sr-only">Mock request records with prediction verdicts and provenance</caption>
-      <thead><tr><th scope="col">Time</th><th scope="col">Request</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Mode · model</th>{!compact && <th scope="col">Latency</th>}</tr></thead>
-      <tbody>{rows.map((row) => <tr key={row.id}>
-        <td className="traffic-time-cell"><time dateTime={row.timestamp}>{formatTimestamp(row.timestamp)}</time><span>{row.id}</span></td>
-        <td><Link className="traffic-request-link" href={`/traffic/requests/${encodeURIComponent(row.id)}`}><span className={`traffic-method method-${row.method.toLowerCase()}`}>{row.method}</span><span className="traffic-endpoint"><strong>{row.endpoint}</strong><small>{row.host}</small></span></Link></td>
-        <td><Verdict verdict={row.verdict} />{row.category && <small className="traffic-category">{row.category}</small>}</td>
-        <td className="traffic-numeric">{(row.confidence * 100).toFixed(1)}%</td>
-        <td><span className="traffic-model-cell">{modeLabel[row.mode]}<small>{row.model}</small></span></td>
-        {!compact && <td className="traffic-numeric">{row.inferenceMs.toFixed(1)} ms</td>}
-      </tr>)}</tbody>
+      <caption className="sr-only">{live ? 'Saved simulation predictions' : 'Mock request records with prediction verdicts and provenance'}</caption>
+      <thead><tr><th scope="col">Time</th><th scope="col">Request</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Mode · model</th><th scope="col">Inference duration</th></tr></thead>
+      <tbody>{rows.map((row) => {
+        const request = <><span className={`traffic-method method-${row.method.toLowerCase()}`}>{row.method}</span><span className="traffic-endpoint"><strong>{row.endpoint || 'Unknown endpoint'}</strong>{row.host && <small>{row.host}</small>}</span></>
+        return <tr key={row.id} tabIndex={live ? 0 : undefined}>
+          <td className="traffic-time-cell"><time dateTime={row.timestamp}>{formatTimestamp(row.timestamp)}</time><span>{row.id}</span></td>
+          <td>{live ? <span className="traffic-request-link">{request}</span> : <Link className="traffic-request-link" href={`/traffic/requests/${encodeURIComponent(row.id)}`}>{request}</Link>}</td>
+          <td><Verdict verdict={row.verdict} />{row.category && <small className="traffic-category">{row.category}</small>}</td>
+          <td className="traffic-numeric">{(row.confidence * 100).toFixed(1)}%</td>
+          <td><span className="traffic-model-cell">{modeLabel[row.mode]}<small>{row.model}</small></span></td>
+          <td className="traffic-numeric">{row.inferenceMs.toFixed(1)} ms</td>
+        </tr>
+      })}</tbody>
     </table>
   </div>
 }
@@ -46,10 +55,57 @@ function PanelState({ kind, onRetry }: { kind: 'loading' | 'empty' | 'error' | '
   return <div className="traffic-state"><Activity aria-hidden="true" /><strong>No requests match these filters</strong><span>Try a broader search or clear one or more filters.</span></div>
 }
 
-export function TrafficDashboard() {
+function LiveStreamPanel({ live, scoped, showHistory }: { live: ReturnType<typeof useLiveStream>; scoped: boolean; showHistory: () => void }) {
+  const { stream, paused, failed, togglePause, retry } = live
+  const rows = useMemo(() => (stream?.rows ?? []).map<TableRow>((row) => ({
+    id: row.request_id,
+    timestamp: row.analyzed_at,
+    method: row.method,
+    endpoint: row.endpoint ?? '',
+    host: '',
+    verdict: row.verdict === 'normal' ? 'legitimate' : 'malicious',
+    category: row.verdict === 'malicious' ? row.class_label ?? row.class_id : null,
+    confidence: row.confidence,
+    inferenceMs: row.inference_time_ms,
+    mode: 'simulation',
+    model: `${row.model_name} · ${row.model_version}${row.source === 'mock' ? ' · Mock' : ''}`,
+  })), [stream?.rows])
+  const model = modelFamilies.find((family) => family.id === stream?.model_id)?.label ?? stream?.model_id
+
+  return <section id="traffic-panel-stream" role={scoped ? undefined : 'tabpanel'} aria-labelledby={scoped ? 'traffic-stream-link' : 'traffic-tab-stream'} className="traffic-panel">
+    <div className="traffic-panel-heading">
+      <div>
+        <div className="traffic-title-line"><span className="traffic-live-dot" aria-hidden="true" /><h2>Simulation stream</h2></div>
+        {stream && <p><code>{stream.run_id}</code> · {model} · {stream.model_version} · {stream.source === 'mock' ? 'Development mock' : 'Trained'}</p>}
+      </div>
+      {stream && <div className="traffic-stream-actions">
+        <span className="traffic-run-state">Simulation {stream.state}</span>
+        <button type="button" className="traffic-pause-button" onClick={togglePause}>{paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}{paused ? 'Resume display' : 'Pause display'}</button>
+      </div>}
+    </div>
+    {stream && <div className="traffic-display-note" role="status">
+      <strong>{paused ? 'Display paused' : failed ? 'Display updates unavailable' : stream.has_more ? 'Catching up' : 'Display live'}</strong>
+      {paused && <span>{stream.remainingCount} new {stream.remainingCount === 1 ? 'prediction' : 'predictions'} waiting</span>}
+    </div>}
+    {failed && <div className="traffic-state"><ErrorState title="Live Stream could not be loaded" detail={stream ? `Last updated ${formatTimestamp(new Date(stream.refreshedAt).toISOString())}. Retry to check for updates.` : 'Check that the local API is available and retry.'} action={<button className="traffic-text-button" type="button" onClick={retry}>Retry</button>} /></div>}
+    {!failed && stream === undefined && <div className="traffic-state"><LoadingState label="Loading simulation stream" /></div>}
+    {!failed && stream === null && <div className="traffic-state"><EmptyState title="No simulation yet" action={<Link className="traffic-text-button" href={simulationControlsHref}>Open simulation controls</Link>} /></div>}
+    {stream && (rows.length ? <RequestTable rows={rows} live /> : !failed && <div className="traffic-state"><Activity aria-hidden="true" /><strong>{stream.state === 'running' ? 'Waiting for first prediction' : 'No saved predictions for this run'}</strong></div>)}
+    {stream && <div className="traffic-panel-footer"><span>Showing {rows.length} saved {rows.length === 1 ? 'prediction' : 'predictions'}</span>{!scoped && <button className="traffic-text-button" type="button" onClick={showHistory}>Browse request history <ChevronRight aria-hidden="true" /></button>}</div>}
+  </section>
+}
+
+function preserveStreamFocus() {
+  if (document.activeElement?.closest('#traffic-panel-stream .traffic-table-scroll')) {
+    document.getElementById('traffic-tab-stream')?.focus()
+  }
+}
+
+export function TrafficDashboard({ runId }: { runId?: string }) {
   const requests = useMemo(() => getTrafficRequests(), [])
-  const [view, setView] = useState<View>('stream')
-  const [displayPaused, setDisplayPaused] = useState(false)
+  const [activeTab, setView] = useState<View>('stream')
+  const view = runId ? 'stream' : activeTab
+  const live = useLiveStream(runId, view === 'stream', preserveStreamFocus)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState('all')
   const [verdict, setVerdict] = useState('all')
@@ -79,7 +135,6 @@ export function TrafficDashboard() {
   }, [requests, query, mode, verdict, category, range, sort, ascending])
   const pages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   const visibleRows = filteredRows.slice(page * pageSize, (page + 1) * pageSize)
-  const streamRows = requests.filter((row) => row.mode === 'simulation' && row.runId === 'run_demo_01').slice(0, 5)
 
   function resetPage(update: () => void) {
     update()
@@ -102,12 +157,13 @@ export function TrafficDashboard() {
   return <div className="page-stack traffic-page">
     <header className="page-heading traffic-heading">
       <div><p className="eyebrow">PRISM WORKSPACE · LOCAL DEMONSTRATION</p><h1 tabIndex={-1}>Live Traffic &amp; Request History</h1><p className="traffic-lede">Inspect saved predictions, follow simulation activity, and trace each result to its request.</p></div>
-      <StatusIndicator status="warning" label="Development mock data" />
+      {runId && <Link className="lab-button" href={simulationControlsHref}>Simulation controls</Link>}
+      {view === 'history' && <StatusIndicator status="warning" label="Development mock data" />}
     </header>
 
-    <div className="traffic-source-note" role="note"><span className="traffic-source-mark" aria-hidden="true">i</span><p><strong>Mock fixtures · not connected to local request history.</strong> Predictions, confidence values, model revisions and request bodies below are illustrative UI fixtures—not trained-model evidence.</p></div>
+    {view === 'history' && <div className="traffic-source-note" role="note"><span className="traffic-source-mark" aria-hidden="true">i</span><p><strong>Request History uses mock fixtures.</strong> Its predictions, confidence values, model revisions and request bodies are illustrative.</p></div>}
 
-    <div className="traffic-tabs" role="tablist" aria-label="Traffic views" onKeyDown={(event) => {
+    {runId ? <SimulationTrafficNav view="stream" runId={runId} /> : <div className="traffic-tabs" role="tablist" aria-label="Traffic views" onKeyDown={(event) => {
       const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
       const activeIndex = tabs.indexOf(document.activeElement as HTMLButtonElement)
       const nextIndex = event.key === 'ArrowRight' ? (activeIndex + 1) % tabs.length : event.key === 'ArrowLeft' ? (activeIndex - 1 + tabs.length) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1
@@ -117,16 +173,14 @@ export function TrafficDashboard() {
         setView(nextIndex === 0 ? 'stream' : 'history')
       }
     }}>
-      <button type="button" role="tab" id="traffic-tab-stream" aria-controls="traffic-panel-stream" aria-selected={view === 'stream'} tabIndex={view === 'stream' ? 0 : -1} onClick={() => setView('stream')}><Radio aria-hidden="true" />Live Stream<span className="traffic-tab-count">{streamRows.length}</span></button>
+      <button type="button" role="tab" id="traffic-tab-stream" aria-controls="traffic-panel-stream" aria-selected={view === 'stream'} tabIndex={view === 'stream' ? 0 : -1} onClick={() => setView('stream')}><Radio aria-hidden="true" />Live Stream</button>
       <button type="button" role="tab" id="traffic-tab-history" aria-controls="traffic-panel-history" aria-selected={view === 'history'} tabIndex={view === 'history' ? 0 : -1} onClick={() => setView('history')}><Clock3 aria-hidden="true" />Request History<span className="traffic-tab-count">{requests.length}</span></button>
-    </div>
+    </div>}
 
-    {view === 'stream' ? <section id="traffic-panel-stream" role="tabpanel" aria-labelledby="traffic-tab-stream" className="traffic-panel">
-      <div className="traffic-panel-heading"><div><div className="traffic-title-line"><span className="traffic-live-dot" aria-hidden="true" /><h2>Simulation stream</h2></div><p>Recent committed mock predictions for <code>run_demo_01</code>, newest first.</p></div><div className="traffic-stream-actions"><span className="traffic-run-state"><span aria-hidden="true" />Simulation state unavailable</span><button type="button" className="traffic-pause-button" aria-pressed={displayPaused} onClick={() => setDisplayPaused(!displayPaused)}>{displayPaused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}{displayPaused ? 'Resume display' : 'Pause display'}</button></div></div>
-      <div className="traffic-display-note" role="status"><strong>{displayPaused ? 'Display paused' : 'Display live'}</strong><span>{displayPaused ? 'The view is frozen; the simulation run state is not changed.' : 'Display polling is illustrative only. Simulation run controls are not connected.'}</span></div>
-      {readState === 'loading' ? <PanelState kind="loading" onRetry={retry} /> : readState === 'error' ? <PanelState kind="error" onRetry={retry} /> : readState === 'unavailable' ? <PanelState kind="unavailable" onRetry={() => setReadState('ready')} /> : streamRows.length ? <RequestTable rows={streamRows} compact /> : <PanelState kind="empty" onRetry={retry} />}
-      <div className="traffic-panel-footer"><span>Showing {streamRows.length} simulation records · fixture source</span><button className="traffic-text-button" type="button" onClick={() => setView('history')}>Browse all request history <ChevronRight aria-hidden="true" /></button></div>
-    </section> : <section id="traffic-panel-history" role="tabpanel" aria-labelledby="traffic-tab-history" className="traffic-panel">
+    {view === 'stream' ? <LiveStreamPanel live={live} scoped={Boolean(runId)} showHistory={() => {
+      setView('history')
+      document.getElementById('traffic-tab-history')?.focus()
+    }} /> : <section id="traffic-panel-history" role="tabpanel" aria-labelledby="traffic-tab-history" className="traffic-panel">
       <div className="traffic-panel-heading history-heading"><div><h2>Request history</h2><p>Search request text and endpoint. Search terms stay in this page and are not added to the URL.</p></div><button className="traffic-refresh-button" type="button" onClick={retry}><Activity aria-hidden="true" />Refresh fixtures</button></div>
       <div className="traffic-filter-bar">
         <label className="traffic-search"><Search aria-hidden="true" /><span className="sr-only">Search request text or endpoint</span><input type="search" value={query} onChange={(event) => resetPage(() => setQuery(event.target.value))} placeholder="Search request text or endpoint" /></label>
@@ -139,7 +193,6 @@ export function TrafficDashboard() {
       {readState === 'loading' ? <PanelState kind="loading" onRetry={retry} /> : readState === 'error' ? <PanelState kind="error" onRetry={retry} /> : readState === 'unavailable' ? <PanelState kind="unavailable" onRetry={() => setReadState('ready')} /> : visibleRows.length ? <RequestTable rows={visibleRows} /> : <PanelState kind="empty" onRetry={retry} />}
       <div className="traffic-pagination"><span>Page {page + 1} of {pages} · {filteredRows.length} results</span><div><button className="traffic-page-button" type="button" aria-label="Previous page" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft aria-hidden="true" />Previous</button><button className="traffic-page-button" type="button" aria-label="Next page" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next<ChevronRight aria-hidden="true" /></button></div></div>
     </section>}
-    <p className="traffic-contract-note">History filters, sorting and pagination are fixture-local. The application API read contracts (D4/D5) are still open; no endpoint, wire fields, or trained evidence are assumed.</p>
   </div>
 }
 
