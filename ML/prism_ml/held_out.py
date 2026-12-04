@@ -7,7 +7,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, NamedTuple
 from zipfile import BadZipFile
 
 import numpy as np
@@ -21,7 +21,7 @@ from core.models import ann, decision_tree, logistic_regression
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec
 from .experiments import _model_revision
-from .frozen_split import verify_split, verify_split_membership
+from .frozen_split import VerifiedSplit, verify_split, verify_split_membership
 from .measure_baselines import save_evidence
 from .validation_selection import (
     FAMILIES, FREEZE_REPORT, HELD_OUT_SCORING_PROTOCOL, SELECTION_REPORT, _pick_winners, _sha256,
@@ -39,7 +39,12 @@ WINNER_VALIDATORS: dict[str, Callable[[Mapping[str, np.ndarray], int, int], Winn
 }
 
 
-def _read_freeze(directory: Path, freeze_id: str) -> dict[str, Any]:
+class LoadedWinner(NamedTuple):
+    predict: Predict
+    serialized_bytes: int
+
+
+def _read_freeze(directory: Path, freeze_id: str, *, stage: str) -> dict[str, Any]:
     try:
         payload = read_verified_component(directory, ComponentRef(FREEZE_REPORT, freeze_id), missing_code="FREEZE_MISSING")
         freeze = json.loads(payload)
@@ -60,11 +65,11 @@ def _read_freeze(directory: Path, freeze_id: str) -> dict[str, Any]:
         ):
             raise ValueError
     except (ArtifactValidationError, KeyError, TypeError, ValueError, RecursionError):
-        raise PreparationError("held_out", "freeze_mismatch", "Cannot verify the completed validation freeze.") from None
+        raise PreparationError(stage, "freeze_mismatch", "Cannot verify the completed validation freeze.") from None
     return freeze
 
 
-def _load_winner(directory: Path, winner: dict[str, Any], features: int, classes: int) -> Predict:
+def _load_winner(directory: Path, winner: dict[str, Any], features: int, classes: int, *, stage: str) -> LoadedWinner:
     try:
         artifact = winner["artifact"]
         payload = read_verified_component(
@@ -81,15 +86,17 @@ def _load_winner(directory: Path, winner: dict[str, Any], features: int, classes
         if _model_revision(params) != winner["model_revision"]:
             raise ValueError
         if isinstance(params, logistic_regression.LogisticRegressionParams):
-            return partial(logistic_regression.predict_proba, params=params)
-        if isinstance(params, decision_tree.DecisionTreeParams):
-            return partial(decision_tree.predict_proba, params=params)
-        return partial(ann.predict_proba, params=params)
+            predict = partial(logistic_regression.predict_proba, params=params)
+        elif isinstance(params, decision_tree.DecisionTreeParams):
+            predict = partial(decision_tree.predict_proba, params=params)
+        else:
+            predict = partial(ann.predict_proba, params=params)
+        return LoadedWinner(predict, len(payload))
     except (ArtifactValidationError, OSError, KeyError, TypeError, ValueError, OverflowError, BadZipFile, EOFError):
-        raise PreparationError("held_out", "winner_mismatch", "Cannot verify the frozen model artifact.") from None
+        raise PreparationError(stage, "winner_mismatch", "Cannot verify the frozen model artifact.") from None
 
 
-def _load_preprocessor(directory: Path, inputs: dict[str, Any]) -> Preprocessor:
+def _load_preprocessor(directory: Path, inputs: dict[str, Any], *, stage: str) -> Preprocessor:
     try:
         shared = inputs["shared"]
         preprocessor, labels = load_shared_artifacts(
@@ -103,8 +110,25 @@ def _load_preprocessor(directory: Path, inputs: dict[str, Any]) -> Preprocessor:
         ):
             raise ValueError
     except (ArtifactValidationError, KeyError, TypeError, ValueError):
-        raise PreparationError("held_out", "shared_state_mismatch", "Cannot verify the frozen preprocessing and classes.") from None
+        raise PreparationError(stage, "shared_state_mismatch", "Cannot verify the frozen preprocessing and classes.") from None
     return preprocessor
+
+
+def _verify_evaluation_split(
+    split_dir: Path, handoff_dir: Path, inputs: dict[str, Any], source: SourceSpec, *, stage: str,
+) -> VerifiedSplit:
+    split_manifest, _ = verify_split_membership(split_dir, inputs["split_run_id"])
+    if (
+        split_manifest["membership"] != inputs["split_membership"]
+        or split_manifest["source_identity"] != inputs["source_identity"]
+        or split_manifest["classes"] != inputs["class_order"]
+        or {name: entry["split_id"] for name, entry in split_manifest["partitions"].items()} != inputs["split_ids"]
+    ):
+        raise PreparationError(stage, "split_mismatch", "The evaluation split differs from the validation freeze.")
+    split = verify_split(split_dir, handoff_dir, source=source)
+    if split.manifest != split_manifest:
+        raise PreparationError(stage, "split_mismatch", "The evaluation split changed during verification.")
+    return split
 
 
 def held_out_record(
@@ -177,27 +201,17 @@ def score_held_out(
             raise PreparationError(stage, "output_inside_input", "Keep held-out evidence outside the frozen inputs.")
 
         freeze_dir = freeze_dir.resolve(strict=True)
-        freeze = _read_freeze(freeze_dir, freeze_id)
+        freeze = _read_freeze(freeze_dir, freeze_id, stage=stage)
         inputs = freeze["inputs"]
         class_ids = inputs["class_order"]
-        preprocessor = _load_preprocessor(selected_dir.resolve(strict=True), inputs)
+        preprocessor = _load_preprocessor(selected_dir.resolve(strict=True), inputs, stage=stage)
         predictors = [
-            _load_winner(freeze_dir, winner, len(preprocessor.feature_names), len(class_ids))
+            _load_winner(freeze_dir, winner, len(preprocessor.feature_names), len(class_ids), stage=stage).predict
             for winner in freeze["winners"]
         ]
-        split_manifest, _ = verify_split_membership(split_dir, inputs["split_run_id"])
-        if (
-            split_manifest["membership"] != inputs["split_membership"]
-            or split_manifest["source_identity"] != inputs["source_identity"]
-            or split_manifest["classes"] != class_ids
-            or {name: entry["split_id"] for name, entry in split_manifest["partitions"].items()} != inputs["split_ids"]
-        ):
-            raise PreparationError(stage, "split_mismatch", "The held-out split differs from the validation freeze.")
-        split = verify_split(split_dir, handoff_dir, source=source)
-        if split.manifest != split_manifest:
-            raise PreparationError(stage, "split_mismatch", "The held-out split changed during verification.")
+        split = _verify_evaluation_split(split_dir, handoff_dir, inputs, source, stage=stage)
         rows = split.read_test_rows()
-        if len(rows.row_ids) != split_manifest["partitions"]["test"]["rows"] or len(set(rows.row_ids)) != len(rows.row_ids):
+        if len(rows.row_ids) != split.manifest["partitions"]["test"]["rows"] or len(set(rows.row_ids)) != len(rows.row_ids):
             raise PreparationError(stage, "test_membership_mismatch", "Cannot verify unique held-out cohort members.")
 
         features = preprocessor.transform(rows.request_texts)

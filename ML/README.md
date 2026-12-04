@@ -431,3 +431,23 @@ The command verifies the frozen selection, parameter fingerprints, archive diges
 New freezes declare the held-out protocol. Earlier v1 freezes use the same `m6-held-out-v1` protocol. Each macro aggregate gives equal weight to every frozen class and uses zero for an undefined class term. Individual undefined values stay null with a reason. Confusion rows are actual classes and columns are predicted classes. A class with no references has null row shares. The v1 benchmark reader attaches `ZERO_REFERENCE_SUPPORT` to that row from its support. Predicting the wrong attack subtype affects multiclass scores and still counts as attack detection. Held-out results preserve the validation selection as recorded.
 
 Replay the command in `scoring.json` from its `working_directory` with a fresh `--output-dir` and compare the ledger and held-out record digests. Run the [CLI and metric fixtures](tests/test_held_out.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_held_out`.
+
+## Measure the frozen winners
+
+From `ML/`, use the same recorded freeze digest and inputs as for held-out scoring. The command uses the verified winning fit journals and does not refit the models.
+
+```powershell
+& $prismPython -m prism_ml measure-winner-costs --freeze-dir $freezeDir --freeze-id $freezeId `
+    --handoff-dir data/processed/m1-88-a --split-dir runs/m2-115-split-a `
+    --selected-dir runs/m2-118-qualified-01/selected --output-dir runs/m6-winner-costs-01
+```
+
+| File | Contents |
+| --- | --- |
+| `validation.json` | The v1 `validation` section. Macro F1 at stored precision, grouped false-positive rate and grouped attack recall describe the full frozen validation split. Latency is the mean for the timed validation requests. The installed benchmark reader ranks these validation records when the model revisions and evaluation provenance match. |
+| `computational.json` | The v1 `computational` section. Fit wall time and peak training-job RAM come from the exact winning job. Measurement conditions identify the fit and inference environments separately. Serialized bytes are measured from the verified numeric archive. Test latency reports mean, median and p95 in ms. Batch throughput reports measured test requests per elapsed batch second. |
+| `winner_costs.json` | Freeze and split identities, the replay command, output digests, fit journals and fit conditions, artifact digests and sizes, and the ordered timing cohort for each split. Each warm-up or measured call records elapsed ns and request count. Timing conditions include CPU, physical RAM and its source, OS, Python, NumPy, and thread settings. `installed_ram_bytes` is null if the OS only reports visible physical RAM. |
+
+Timing uses up to 256 rows per split in the SHA-256 row-ID order frozen before test access. Each model processes that order twice for warm-up and five times for measurement. It uses one request per latency sample and batches of up to 64 for test throughput. The timing worker starts with the frozen single-thread environment. `perf_counter_ns` measures fitted preprocessing and prediction, including the class choice. Input loading, batch assembly, HTTP and storage are outside the interval. Aggregates use only measured intervals, and p95 uses NumPy's linear percentile method. Throughput uses the total measured request count divided by the sum of measured batch durations.
+
+Replay the recorded command from its `working_directory` with a fresh `--output-dir`. Check the preserved identities and derive the aggregates from the new raw samples. Elapsed times may vary across runs. Run the [winner cost CLI fixtures](tests/test_winner_costs.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_winner_costs`.

@@ -44,7 +44,7 @@ SCORING_PROTOCOL = {
     "ranking": "Highest eligible macro F1 at stored precision; first plan entry on exact ties.",
     "held_out": HELD_OUT_SCORING_PROTOCOL,
 }
-TIMING_PLAN = {
+TIMING_PLAN: dict[str, Any] = {
     "scope": "Fitted preprocessing and prediction, excluding input loading, HTTP and storage.",
     "cohort": {
         "splits": ["validation", "test"],
