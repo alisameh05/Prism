@@ -14,7 +14,9 @@ from httpx import Response
 import jsonschema
 import numpy as np
 from fastapi.testclient import TestClient
+from starlette.responses import RedirectResponse
 
+from backend.api.routes_models import create_prediction
 from backend.config import load_settings
 from backend.main import create_app
 from backend.tests.test_bundle_and_readiness import make_client
@@ -444,6 +446,28 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                     {"fixture_id": fixture_id, "model_id": model_id, "status": "failed", "failed_fields": [field]},
                 ])
 
+        def app_with_redirected_prediction(settings):
+            app = create_app(settings)
+            path = "/api/v1/predictions"
+            app.add_api_route(path + "/", create_prediction, methods=["POST"])
+
+            @app.middleware("http")
+            async def redirect_prediction(request, call_next):
+                if request.url.path == path:
+                    return RedirectResponse(path + "/")
+                return await call_next(request)
+
+            return app
+
+        with patch("prism_ml.served_installation.create_app", app_with_redirected_prediction):
+            output = self.invoke(
+                "verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt, expected=1,
+            )
+        result = json.loads(output)
+        self.assertEqual(result["attempted_comparisons"], 6)
+        self.assertEqual(result["passing_comparisons"], 0)
+        self.assertTrue(all(pair["failed_fields"] == ["http_status"] for pair in result["comparisons"]))
+
     def test_served_installation_reports_safe_identity_and_contract_failures(self):
         bundle_id = "fixture bundle"
         root, bundle, receipt = self.prepare_served_installation(bundle_id)
@@ -461,6 +485,13 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             self.assertIn(f"[verify-served-installation] {reason}:", output)
             self.assertNotIn(str(self.root), output)
             self.assertNotIn(private_marker, output)
+            result, _ = json.JSONDecoder().raw_decode(output)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["expected_comparisons"], 6)
+            self.assertEqual(result["attempted_comparisons"], 0)
+            self.assertEqual(result["passing_comparisons"], 0)
+            self.assertEqual(len(result["comparisons"]), 6)
+            self.assertTrue(all(pair["status"] == "not_attempted" for pair in result["comparisons"]))
             return output
 
         def check_fixture_fails(fixture, reason):
@@ -510,12 +541,12 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             del fixture["fixtures"]["get-status"]["models"]["ann"]
             output = check_fixture_fails(fixture, "fixture_model_coverage_mismatch")
             self.assertIn("get-status / ann", output)
-            result, _ = json.JSONDecoder().raw_decode(output)
-            self.assertEqual(result["expected_comparisons"], 6)
-            self.assertEqual(result["attempted_comparisons"], 0)
-            self.assertEqual(result["passing_comparisons"], 0)
-            self.assertEqual(len(result["comparisons"]), 6)
-            self.assertTrue(all(pair["status"] == "not_attempted" for pair in result["comparisons"]))
+
+        with self.subTest("missing fixture"):
+            fixture = json.loads(original_fixture)
+            del fixture["fixtures"]["post-note"]
+            output = check_fixture_fails(fixture, "fixture_identity_mismatch")
+            self.assertIn("post-note / logistic_regression, decision_tree, ann", output)
 
         with self.subTest("feature vector drift"):
             fixture = json.loads(original_fixture)
