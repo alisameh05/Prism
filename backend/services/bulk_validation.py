@@ -132,6 +132,7 @@ def _map_references(
     for row in rows:
         reference = (row["reference_label"] or "").strip().casefold()
         class_id = aliases.get(reference)
+        reason: Literal["absent_reference_label", "unrecognized_reference_label"] | None
         if not reference:
             coverage["absent_count"] += 1
             reason = "absent_reference_label"
@@ -152,16 +153,21 @@ def _map_references(
     return staged, coverage
 
 
-def validate_and_stage(
-    db_path: Path, content: bytearray, file_name: str, label_map: LabelMap | None,
-) -> ValidationResult:
+def parse_bulk_csv(
+    content: bytes | bytearray, file_name: str, label_map: LabelMap | None,
+    *, expected_header: tuple[str, ...] | None = None,
+) -> tuple[list[StagedRow], dict[str, str], ValidationSummary]:
+    """Read and map bulk records without creating a staging record."""
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise InvalidUpload("CSV must contain valid UTF-8 text.") from exc
 
     records = _csv_records(text)
-    header = [field.strip().casefold() for field in next(records, [])]
+    header_fields = next(records, [])
+    if expected_header is not None and tuple(header_fields) != expected_header:
+        raise InvalidUpload("CSV does not have the expected column names.")
+    header = [field.strip().casefold() for field in header_fields]
     request_columns = [index for index, field in enumerate(header) if field in _REQUEST_HEADERS]
     reference_columns = [index for index, field in enumerate(header) if field in _REFERENCE_HEADERS]
     if len(request_columns) != 1 or len(reference_columns) > 1:
@@ -206,6 +212,13 @@ def validate_and_stage(
         "rejections": rejections,
         "label_coverage": coverage,
     }
+    return staged_rows, rejected_reference_labels, validation
+
+
+def validate_and_stage(
+    db_path: Path, content: bytearray, file_name: str, label_map: LabelMap | None,
+) -> ValidationResult:
+    staged_rows, rejected_reference_labels, validation = parse_bulk_csv(content, file_name, label_map)
     staging_id = create_bulk_stage(
         db_path,
         input_identity=sha256(content).hexdigest(),
@@ -214,7 +227,8 @@ def validate_and_stage(
             "rejected_reference_labels": rejected_reference_labels,
             "validation": validation,
             "label_map_identity": (
-                label_map_identity(label_map) if label_map is not None and coverage["absent_count"] < len(rows) else None
+                label_map_identity(label_map)
+                if label_map is not None and validation["label_coverage"]["absent_count"] < len(staged_rows) else None
             ),
         },
     )

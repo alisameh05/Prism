@@ -26,6 +26,7 @@ from .experiments import (
 )
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
+from .sample_export import export_samples, verify_samples
 from .split_allocation import DEFAULT_SEED
 from .trainers.train_ann import ANNSettings
 from .training_budget import qualify_training_budget, verify_selected_subset
@@ -98,6 +99,14 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--handoff-dir", type=Path, required=True, help="Directory published by verify-m6-benchmark.")
     bundle.add_argument("--verification-id", required=True, help="Recorded SHA-256 of the verified verification.json.")
     bundle.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for the installed bundle.")
+    sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
+    sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
+    for samples in (sample_export, sample_check):
+        samples.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory.")
+        samples.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
+        samples.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split.")
+    sample_export.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for both samples files.")
+    sample_check.add_argument("--samples-dir", type=Path, required=True, help="Directory containing the two exported files.")
     experiment = subparsers.add_parser("experiment", help="Replay a controlled offline training comparison.")
     studies = experiment.add_subparsers(dest="study", required=True)
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
@@ -285,6 +294,14 @@ def main(
         elif args.command == "export-bundle":
             export_bundle(args.handoff_dir, args.verification_id, args.output_dir)
             print("Bundle v1 installed with three trained models.")
+            return 0
+        elif args.command == "export-samples":
+            pack_id = export_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.output_dir, source=source)
+            print(f"Held-out samples exported. Sample pack ID: {pack_id}")
+            return 0
+        elif args.command == "verify-samples":
+            pack_id = verify_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.samples_dir, source=source)
+            print(f"Held-out samples verified. Sample pack ID: {pack_id}")
             return 0
         elif args.command == "experiment" and args.study == "ann-optimizers":
             try:

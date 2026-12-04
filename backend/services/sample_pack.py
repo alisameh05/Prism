@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, TypeGuard
 
 from core.contracts import LabelMap, is_exact_int
 
@@ -138,7 +138,7 @@ def validate_sample_pack(
     if not has_normal or not has_malicious:
         return _unavailable_result()
     try:
-        expected_pack_id = _sample_pack_identity(payload)
+        expected_pack_id = sample_pack_identity(payload)
     except UnicodeEncodeError:
         return _unavailable_result()
     if payload["sample_pack_id"] != expected_pack_id:
@@ -154,11 +154,11 @@ def validate_sample_pack(
     return SamplePackValidationResult(readiness=ComponentReadiness(status="ready"), snapshot=snapshot)
 
 
-def _non_empty_string(value: Any) -> bool:
+def _non_empty_string(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _sample_pack_identity(payload: Mapping[str, Any]) -> str:
+def sample_pack_identity(payload: Mapping[str, Any]) -> str:
     """Bind the pack ID to its samples and declared held-out provenance."""
 
     identity_payload = {
