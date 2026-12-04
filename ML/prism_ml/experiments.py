@@ -1,5 +1,7 @@
 """Run and publish controlled comparisons through the offline ML CLI."""
 
+from __future__ import annotations
+
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import asdict, fields, replace
@@ -11,23 +13,29 @@ from pathlib import Path
 import subprocess
 from tempfile import NamedTemporaryFile
 import time
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
+from numpy.typing import NDArray
 
 from core import metrics
-from core.models import ann as inference, logistic_regression
+from core.models import ann as inference, decision_tree, logistic_regression
 
 from .baseline_jobs import BASELINES, process_peak_ram_bytes, resource_limit_exceeded
 from .data_prep.wamm import PreparationError
 from .experiment_inputs import COHORTS, ExperimentInputs, open_experiment_inputs
 from .measure_baselines import measurement_context, save_evidence
-from .trainers import train_ann, train_lr
+from .trainers import train_ann, train_lr, train_tree
 from .trainers.train_ann import ANNSettings
 from .trainers.train_lr import LogisticRegressionSettings
+from .trainers.train_tree import DecisionTreeSettings
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 REPORT = "experiment.json"
 PLOT = "loss.svg"
+TREE_PLOT = "complexity.svg"
 OPTIMIZERS = ("gradient_descent", "adam")
 REPLAY_TOLERANCE = {"absolute": 1e-12, "relative": 1e-10}
 LOSS_CONVENTION = "Mean cohort cross-entropy plus L2 times squared weight norm divided by twice the training row count."
@@ -37,9 +45,10 @@ SCORING_PROTOCOL = {
     "confusion_matrix": "Actual rows and predicted columns, both in class_order.",
     "replay_tolerance": REPLAY_TOLERANCE,
 }
-FitSettings = ANNSettings | LogisticRegressionSettings
+FitSettings = ANNSettings | LogisticRegressionSettings | DecisionTreeSettings
 _ANN_BASELINE = next(baseline for baseline in BASELINES if baseline.model_id == "ann")
 _LR_BASELINE = next(baseline for baseline in BASELINES if baseline.model_id == "logistic_regression")
+_TREE_BASELINE = next(baseline for baseline in BASELINES if baseline.model_id == "decision_tree")
 DEFAULT_ANN_SETTINGS = ANNSettings(
     hidden_width=int(_ANN_BASELINE.settings["hidden_units"]),
     epochs=int(_ANN_BASELINE.settings["epochs"]),
@@ -55,6 +64,14 @@ DEFAULT_LR_SETTINGS = LogisticRegressionSettings(
     l2=float(_LR_BASELINE.settings["l2"]),
     seed=_LR_BASELINE.seed,
 )
+DEFAULT_TREE_SETTINGS = DecisionTreeSettings(
+    max_depth=int(_TREE_BASELINE.settings["max_depth"]),
+    min_samples_split=int(_TREE_BASELINE.settings["min_samples_split"]),
+    min_samples_leaf=int(_TREE_BASELINE.settings["min_samples_leaf"]),
+    seed=_TREE_BASELINE.seed,
+)
+DEFAULT_TREE_DEPTHS = (4, DEFAULT_TREE_SETTINGS.max_depth, 12, 16, 20)
+DEFAULT_TREE_SPLITS = (DEFAULT_TREE_SETTINGS.min_samples_split, 25, 50, 100)
 
 
 def _code_identity(*sources: tuple[str, str]) -> dict[str, Any]:
@@ -80,25 +97,44 @@ def _code_identity(*sources: tuple[str, str]) -> dict[str, Any]:
     }
 
 
-def _model_revision(params: inference.ANNParams | logistic_regression.LogisticRegressionParams) -> str:
+def _model_revision(
+    params: inference.ANNParams | logistic_regression.LogisticRegressionParams | decision_tree.DecisionTreeParams,
+) -> str:
     digest = hashlib.sha256()
     for field in fields(params):
-        array = np.asarray(getattr(params, field.name), dtype="<f8")
+        values = np.asarray(getattr(params, field.name))
+        array = values.astype("<i8" if values.dtype.kind == "i" else "<f8", copy=False)
         digest.update(json.dumps([field.name, array.shape], separators=(",", ":")).encode("utf-8"))
         digest.update(array.tobytes(order="C"))
     return f"sha256:{digest.hexdigest()}"
 
 
+def _classification_scores(
+    probabilities: NDArray[np.float64], labels: NDArray[np.int64], order: tuple[str, ...],
+) -> dict[str, Any]:
+    predictions = probabilities.argmax(axis=1)
+    class_count = len(order)
+    confusion = np.bincount(class_count * labels + predictions, minlength=class_count**2).reshape(
+        class_count, class_count,
+    )
+    scores = metrics.classification_metrics(
+        [(order[actual], order[predicted]) for actual, predicted in zip(labels, predictions, strict=True)],
+        order, include_unrepresented=True,
+    )
+    return {"macro_f1": scores.macro_f1, "confusion_matrix": confusion.tolist()}
+
+
 def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path, batch_order_seed: int | None) -> None:
-    """Checkpoint both losses together for each completed epoch in an isolated fit."""
+    """Fit in isolation and checkpoint available measurements."""
     points: list[dict[str, Any]] = []
     result: dict[str, Any] = {
         "status": "failed",
         "reason": None,
-        "epochs": points,
         "validation": None,
         "resources": {"fit_wall_seconds": None, "peak_ram_bytes": None, "status": "unavailable"},
     }
+    if not isinstance(settings, DecisionTreeSettings):
+        result["epochs"] = points
     started = None
     fit_seconds = None
 
@@ -111,25 +147,26 @@ def _fit_variant(inputs: ExperimentInputs, settings: FitSettings, journal: Path,
         order = tuple(inputs.manifest["class_order"])
         started = time.perf_counter()
         if isinstance(settings, ANNSettings):
-            fitted: train_ann.ANNFit | train_lr.LogisticRegressionFit = train_ann.fit(
+            fitted: train_ann.ANNFit | train_lr.LogisticRegressionFit | train_tree.DecisionTreeFit = train_ann.fit(
                 *train, order, settings, validation=validation, on_epoch=record_epoch, batch_order_seed=batch_order_seed,
             )
-        else:
+        elif isinstance(settings, LogisticRegressionSettings):
             fitted = train_lr.fit(*train, order, settings, validation=validation, on_epoch=record_epoch)
+        else:
+            fitted = train_tree.fit(*train, order, settings)
         fit_seconds = time.perf_counter() - started
-        predictions = fitted.predict_proba(validation[0]).argmax(axis=1)
-        class_count = len(order)
-        confusion = np.bincount(
-            class_count * validation[1] + predictions, minlength=class_count**2,
-        ).reshape(class_count, class_count)
-        scores = metrics.classification_metrics(
-            [(order[actual], order[predicted]) for actual, predicted in zip(validation[1], predictions, strict=True)],
-            order, include_unrepresented=True,
+        validation_scores = _classification_scores(fitted.predict_proba(validation[0]), validation[1], order)
+        model_revision = _model_revision(fitted.params)
+        if isinstance(fitted, train_tree.DecisionTreeFit):
+            training_scores = _classification_scores(fitted.predict_proba(train[0]), train[1], order)
+            result.update(training=training_scores, structure={
+                "depth": fitted.depth,
+                "node_count": fitted.node_count,
+                "leaf_count": int(np.count_nonzero(fitted.params.left_child == -1)),
+            })
+        result.update(
+            status="complete", model_revision=model_revision, validation=validation_scores,
         )
-        result.update(status="complete", model_revision=_model_revision(fitted.params), validation={
-            "macro_f1": scores.macro_f1,
-            "confusion_matrix": confusion.tolist(),
-        })
     except KeyboardInterrupt:
         result.update(status="interrupted", reason="interrupted")
     except Exception:
@@ -177,7 +214,7 @@ def _run_variant(
             if worker.is_alive():
                 worker.terminate()
                 worker.join()
-    result = json.loads(journal.read_bytes()) if journal.is_file() else {"epochs": []}
+    result = json.loads(journal.read_bytes()) if journal.is_file() else {}
     # A coordinator interrupt can arrive after the child commits its result.
     # Keep the terminal journal and report the interruption at the study level.
     if result.get("status") in (None, "running"):
@@ -229,6 +266,10 @@ def _plot_losses(
     axes.xaxis.set_major_locator(MaxNLocator(integer=True))
     axes.grid(alpha=0.2)
     axes.legend(loc="upper left", bbox_to_anchor=(1.01, 1))
+    _save_svg(figure, output)
+
+
+def _save_svg(figure: Figure, output: Path) -> None:
     with NamedTemporaryFile(dir=output.parent, suffix=".svg", delete=False) as stream:
         temporary = Path(stream.name)
     try:
@@ -396,6 +437,70 @@ def run_ann_width_study(
     return _publish_study(inputs, output, report, variants, _plot_ann_widths, batch_order_seed=base.seed)
 
 
+def run_tree_complexity_study(
+    inputs_dir: Path, inputs_id: str, output: Path, depths: Sequence[int], split_sizes: Sequence[int],
+    command: Sequence[str],
+) -> dict[str, Any]:
+    """Vary one configured tree limit at a time from the M2 baseline."""
+    base = DEFAULT_TREE_SETTINGS
+    fixed = asdict(base)
+    sweeps = {}
+    variants: dict[str, DecisionTreeSettings] = {}
+    for field, prefix, candidates, minimum in (
+        ("max_depth", "depth", depths, 0),
+        ("min_samples_split", "split", split_sizes, 2),
+    ):
+        if (
+            len(candidates) < 2
+            or any(type(value) is not int or value < minimum for value in candidates)
+            or len(set(candidates)) != len(candidates)
+        ):
+            raise PreparationError(
+                "experiment", "invalid_tree_candidates",
+                f"Supply at least two distinct {field} integers >= {minimum}.",
+            )
+        del fixed[field]
+        names = [f"{prefix}-{value}" for value in candidates]
+        sweeps[field] = {
+            "candidates": list(candidates),
+            "fixed_limits": {"min_samples_split": base.min_samples_split} if field == "max_depth" else {
+                "max_depth": base.max_depth,
+            },
+            "variants": names,
+        }
+        for name, value in zip(names, candidates, strict=True):
+            variants[name] = (
+                replace(base, max_depth=value) if field == "max_depth" else replace(base, min_samples_split=value)
+            )
+
+    inputs = open_experiment_inputs(inputs_dir, inputs_id)
+    report: dict[str, Any] = {
+        **_study_context(inputs, command),
+        "study": "tree-complexity",
+        "model_id": "decision_tree",
+        "code": _code_identity(
+            (train_tree.__name__, train_tree.__file__), (decision_tree.__name__, decision_tree.__file__),
+        ),
+        "changed_variable": ["max_depth", "min_samples_split"],
+        "fixed_settings": fixed,
+        "sweeps": sweeps,
+        "protocol": {
+            "split_ties": "Equal positive information gain favors the lowest feature index, then lowest threshold.",
+            "depth": "Longest path from root to leaf in edges. A root-only tree has depth zero.",
+            "controls": "Use the same training features, labels and frozen validation cohort for every fit.",
+            "plot_x": "Realized node count. Coincident points represent separate variants.",
+            **SCORING_PROTOCOL,
+        },
+        "variants": {
+            name: {"status": "pending", "settings": asdict(settings), "checkpoint": f"{name}.json"}
+            for name, settings in variants.items()
+        },
+        "plot": None,
+    }
+    report["measurement"]["method"].update(trainer_module=train_tree.__name__, fit_time_includes="training only")
+    return _publish_study(inputs, output, report, variants, _plot_tree_complexity)
+
+
 def _study_context(inputs: ExperimentInputs, command: Sequence[str]) -> dict[str, Any]:
     conditions = measurement_context(None)
     conditions["method"].update(
@@ -437,6 +542,41 @@ def _plot_ann_widths(output: Path, report: dict[str, Any]) -> None:
         planned_epochs=report["fixed_settings"]["epochs"],
     )
     report["plot"] = PLOT
+
+
+def _plot_tree_complexity(output: Path, report: dict[str, Any]) -> None:
+    from matplotlib.backends.backend_svg import FigureCanvasSVG
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import MaxNLocator
+
+    figure = Figure(figsize=(10, 4.5), layout="constrained")
+    FigureCanvasSVG(figure)
+    figure.suptitle(_title("Decision Tree depth and complexity", report["status"] == "complete"))
+    for axes, field, title in zip(
+        figure.subplots(1, 2, sharey=True),
+        ("max_depth", "min_samples_split"),
+        ("Maximum depth sweep", "Minimum split size sweep"),
+        strict=True,
+    ):
+        sweep = report["sweeps"][field]
+        variants = [report["variants"][name] for name in sweep["variants"] if "structure" in report["variants"][name]]
+        nodes = [variant["structure"]["node_count"] for variant in variants]
+        for cohort, label, marker, color in (
+            ("training", "Training", "o", "#19558A"),
+            ("validation", "Validation", "x", "#A43D18"),
+        ):
+            axes.plot(
+                nodes, [variant[cohort]["macro_f1"] for variant in variants],
+                label=label, marker=marker, markerfacecolor="none", color=color, linestyle="none",
+                gid=f"{field}-{cohort}",
+            )
+        axes.set(title=title, xlabel="Realized node count", ylim=(-0.04, 1.04))
+        axes.xaxis.set_major_locator(MaxNLocator(integer=True))
+        axes.grid(alpha=0.2)
+        axes.legend()
+    figure.axes[0].set_ylabel("Macro F1")
+    _save_svg(figure, output / TREE_PLOT)
+    report["plot"] = TREE_PLOT
 
 
 def _publish_l2_results(output: Path, report: dict[str, Any]) -> None:
@@ -501,7 +641,8 @@ def _publish_study(
             journal = output / variant["checkpoint"]
             result, interrupted = _run_variant(inputs, settings[name], journal, batch_order_seed)
             if convergence_target is not None:
-                result["convergence"] = _convergence(result["epochs"], settings[name].epochs, convergence_target)
+                planned_epochs = report["fixed_settings"]["epochs"]
+                result["convergence"] = _convergence(result.get("epochs", []), planned_epochs, convergence_target)
             variant.update(result)
             save_evidence(journal, {key: value for key, value in variant.items() if key != "checkpoint"})
             save_evidence(output / REPORT, report)
@@ -513,7 +654,7 @@ def _publish_study(
         complete = not interrupted and all(variant["status"] == "complete" for variant in report["variants"].values())
         report["status"] = "complete" if complete else "incomplete"
         report["reason"] = "study_interrupted" if interrupted else None if complete else "variant_incomplete"
-        if any(variant["epochs"] for variant in report["variants"].values()):
+        if any(variant.get("epochs") or variant.get("structure") for variant in report["variants"].values()):
             try:
                 publish_results(output, report)
             except (OSError, RuntimeError, ValueError, KeyboardInterrupt):

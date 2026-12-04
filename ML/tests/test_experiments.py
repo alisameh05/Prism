@@ -11,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 from prism_ml.__main__ import main
 from prism_ml.baseline_jobs import MeasurementRuntime
@@ -75,6 +76,106 @@ class ExperimentCLITests(unittest.TestCase):
         completed = subprocess.run(command, cwd=report["working_directory"], capture_output=True, text=True, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return json.loads((output / "experiment.json").read_bytes())
+
+    def test_tree_complexity_cli_replays_both_sweeps_and_retains_identical_fits(self):
+        identity = self.snapshot()
+        output = self.root / "tree-complexity"
+        self.invoke(
+            "experiment", "tree-complexity", "--inputs-dir", self.bundle, "--inputs-id", identity,
+            "--output-dir", output, "--max-depths", 0, 1, 2, 8, "--min-samples-splits", 10, 17, 20,
+        )
+        report = json.loads((output / "experiment.json").read_bytes())
+        replay = self.replay(report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["inputs_id"], identity)
+        self.assertEqual(set(report["inputs"]["cohorts"]), {"train", "validation"})
+        for key in ("status", "inputs", "inputs_id", "fixed_settings", "sweeps", "code"):
+            self.assertEqual(report[key], replay[key], key)
+        self.assertEqual(report["fixed_settings"]["criterion"], "entropy")
+        self.assertEqual(report["fixed_settings"]["min_samples_leaf"], 5)
+
+        expected = {
+            # Configured depth, configured minimum split, realized depth, nodes, leaves.
+            "depth-0": (0, 10, 0, 1, 1),
+            "depth-1": (1, 10, 1, 3, 2),
+            "depth-2": (2, 10, 1, 3, 2),
+            "depth-8": (8, 10, 1, 3, 2),
+            "split-10": (8, 10, 1, 3, 2),
+            "split-17": (8, 17, 0, 1, 1),
+            "split-20": (8, 20, 0, 1, 1),
+        }
+        self.assertEqual(report["sweeps"]["max_depth"]["candidates"], [0, 1, 2, 8])
+        self.assertEqual(report["sweeps"]["min_samples_split"]["candidates"], [10, 17, 20])
+        self.assertEqual(set(report["variants"]), set(expected))
+        for name, (depth_limit, split_limit, depth, nodes, leaves) in expected.items():
+            variant = report["variants"][name]
+            self.assertEqual(variant["status"], "complete")
+            self.assertEqual(variant["settings"], {
+                **report["fixed_settings"], "max_depth": depth_limit, "min_samples_split": split_limit,
+            })
+            self.assertEqual(variant["structure"], {"depth": depth, "node_count": nodes, "leaf_count": leaves})
+            for cohort, per_class in (("training", 8), ("validation", 2)):
+                self.assertAlmostEqual(variant[cohort]["macro_f1"], 1.0 if depth else 1 / 3)
+                self.assertEqual(variant[cohort]["confusion_matrix"], [
+                    [per_class, 0], [0, per_class] if depth else [per_class, 0],
+                ])
+            for key in ("settings", "structure", "training", "validation", "model_revision"):
+                self.assertEqual(variant[key], replay["variants"][name][key], (name, key))
+            journal = json.loads((output / variant["checkpoint"]).read_bytes())
+            self.assertEqual(journal["structure"], variant["structure"])
+
+        variants = report["variants"]
+        self.assertEqual(variants["depth-1"]["model_revision"], variants["split-10"]["model_revision"])
+        self.assertEqual(variants["depth-0"]["model_revision"], variants["split-20"]["model_revision"])
+        self.assertNotEqual(variants["depth-0"]["model_revision"], variants["depth-1"]["model_revision"])
+        for evidence, path in ((report, output), (replay, self.root / "replay")):
+            self.assert_tree_plot_matches_report(evidence, path)
+
+    def assert_tree_plot_matches_report(self, report, output):
+        plot = (output / report["plot"]).read_text(encoding="utf-8")
+        for label in ("Realized node count", "Macro F1", "Training", "Validation"):
+            self.assertIn(label, plot)
+        namespace = {"svg": "http://www.w3.org/2000/svg"}
+        parser = ElementTree.XMLParser(target=ElementTree.TreeBuilder(insert_comments=True))
+        image = ElementTree.fromstring(plot, parser=parser)
+
+        def axis_coordinates(panel, coordinate):
+            ticks = {}
+            for tick in panel.findall(f".//svg:g", namespace):
+                if tick.get("id", "").startswith(f"{coordinate}tick_"):
+                    label = next(item.text for item in tick.iter() if item.tag is ElementTree.Comment)
+                    ticks[float(label)] = float(tick.find(".//svg:use", namespace).get(coordinate))
+            low, high = min(ticks), max(ticks)
+            return low, ticks[low], (ticks[high] - ticks[low]) / (high - low)
+
+        panels = [image.find(f".//svg:g[@id='axes_{number}']", namespace) for number in (1, 2)]
+        y_label, y_origin, y_scale = axis_coordinates(panels[0], "y")
+        for field, panel in zip(("max_depth", "min_samples_split"), panels, strict=True):
+            x_label, x_origin, x_scale = axis_coordinates(panel, "x")
+            names = report["sweeps"][field]["variants"]
+            for cohort in ("training", "validation"):
+                series = panel.find(f".//svg:g[@id='{field}-{cohort}']", namespace)
+                points = series.findall(".//svg:use", namespace)
+                self.assertEqual(len(points), len(names))
+                for marker, name in zip(points, names, strict=True):
+                    variant = report["variants"][name]
+                    nodes, score = variant["structure"]["node_count"], variant[cohort]["macro_f1"]
+                    self.assertAlmostEqual(float(marker.get("x")), x_origin + (nodes - x_label) * x_scale, places=4)
+                    self.assertAlmostEqual(float(marker.get("y")), y_origin + (score - y_label) * y_scale, places=4)
+
+    def test_tree_complexity_rejects_invalid_candidate_grids(self):
+        output = self.root / "rejected"
+        for flag, candidates in (
+            ("--max-depths", (4,)), ("--max-depths", (4, 4)), ("--max-depths", (0, -1)),
+            ("--min-samples-splits", (10,)), ("--min-samples-splits", (10, 10)), ("--min-samples-splits", (1, 10)),
+        ):
+            with self.subTest(flag=flag, candidates=candidates):
+                error = self.invoke(
+                    "experiment", "tree-complexity", "--inputs-dir", self.bundle, "--inputs-id", "0" * 64,
+                    "--output-dir", output, flag, *candidates, expected=1,
+                )
+                self.assertIn("invalid_tree_candidates", error)
+                self.assertFalse(output.exists())
 
     def test_ann_widths_cli_exports_and_replays_equal_epoch_curves(self):
         identity = self.snapshot()
