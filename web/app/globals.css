@@ -743,6 +743,7 @@ button.mobile-menu-trigger { display: none; }
 .traffic-pause-button, .traffic-refresh-button, .traffic-page-button { display: inline-flex; min-height: 38px; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--prism-color-hairline-strong); border-radius: 7px; background: var(--prism-color-surface); padding: 0 11px; color: var(--prism-color-body); font-size: 11px; cursor: pointer; }
 .traffic-pause-button:hover, .traffic-refresh-button:hover, .traffic-page-button:hover:not(:disabled) { border-color: var(--prism-color-muted); background: var(--prism-color-surface-high); color: var(--prism-color-ink); }
 .traffic-pause-button svg, .traffic-refresh-button svg, .traffic-page-button svg { width: 14px; height: 14px; }
+#traffic-panel-stream :is(.traffic-pause-button, .traffic-text-button) { min-width: 44px; min-height: 44px; }
 .traffic-display-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-bottom: 1px solid var(--prism-color-hairline); background: var(--prism-color-surface-tint); padding: 9px 22px; }
 .traffic-display-note strong { color: var(--prism-color-primary); font-size: 10px; font-weight: 590; }
 .traffic-display-note span { color: var(--prism-color-muted); font-size: 10px; }

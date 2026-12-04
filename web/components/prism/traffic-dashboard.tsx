@@ -24,13 +24,13 @@ function Verdict({ verdict }: { verdict: TrafficVerdict }) {
   return <span className={`traffic-verdict ${malicious ? 'is-malicious' : 'is-legitimate'}`}>{malicious ? <ShieldAlert aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}{malicious ? 'Malicious' : 'Legitimate'}</span>
 }
 
-type TableRow = Pick<TrafficRequest, 'id' | 'timestamp' | 'method' | 'endpoint' | 'host' | 'verdict' | 'category' | 'confidence' | 'mode' | 'model'> & { inferenceMs?: number }
+type TableRow = Pick<TrafficRequest, 'id' | 'timestamp' | 'method' | 'endpoint' | 'host' | 'verdict' | 'category' | 'confidence' | 'inferenceMs' | 'mode' | 'model'>
 
 function RequestTable({ rows, live = false }: { rows: TableRow[]; live?: boolean }) {
   return <div className="traffic-table-scroll" tabIndex={0} aria-label="Scrollable request records">
     <table className="traffic-table">
       <caption className="sr-only">{live ? 'Saved simulation predictions' : 'Mock request records with prediction verdicts and provenance'}</caption>
-      <thead><tr><th scope="col">Time</th><th scope="col">Request</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Mode · model</th>{!live && <th scope="col">Latency</th>}</tr></thead>
+      <thead><tr><th scope="col">Time</th><th scope="col">Request</th><th scope="col">Verdict</th><th scope="col">Confidence</th><th scope="col">Mode · model</th><th scope="col">Inference duration</th></tr></thead>
       <tbody>{rows.map((row) => {
         const request = <><span className={`traffic-method method-${row.method.toLowerCase()}`}>{row.method}</span><span className="traffic-endpoint"><strong>{row.endpoint || 'Unknown endpoint'}</strong>{row.host && <small>{row.host}</small>}</span></>
         return <tr key={row.id} tabIndex={live ? 0 : undefined}>
@@ -39,7 +39,7 @@ function RequestTable({ rows, live = false }: { rows: TableRow[]; live?: boolean
           <td><Verdict verdict={row.verdict} />{row.category && <small className="traffic-category">{row.category}</small>}</td>
           <td className="traffic-numeric">{(row.confidence * 100).toFixed(1)}%</td>
           <td><span className="traffic-model-cell">{modeLabel[row.mode]}<small>{row.model}</small></span></td>
-          {!live && <td className="traffic-numeric">{row.inferenceMs?.toFixed(1)} ms</td>}
+          <td className="traffic-numeric">{row.inferenceMs.toFixed(1)} ms</td>
         </tr>
       })}</tbody>
     </table>
@@ -64,6 +64,7 @@ function LiveStreamPanel({ live, showHistory }: { live: ReturnType<typeof useLiv
     verdict: row.verdict === 'normal' ? 'legitimate' : 'malicious',
     category: row.verdict === 'malicious' ? row.class_label ?? row.class_id : null,
     confidence: row.confidence,
+    inferenceMs: row.inference_time_ms,
     mode: 'simulation',
     model: `${row.model_name} · ${row.model_version}${row.source === 'mock' ? ' · Mock' : ''}`,
   })), [stream?.rows])
@@ -80,9 +81,9 @@ function LiveStreamPanel({ live, showHistory }: { live: ReturnType<typeof useLiv
         <button type="button" className="traffic-pause-button" onClick={togglePause}>{paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}{paused ? 'Resume display' : 'Pause display'}</button>
       </div>}
     </div>
-    {stream && <div className="traffic-display-note">
-      <strong role="status">{paused ? 'Display paused' : failed ? 'Display updates unavailable' : stream.has_more ? 'Catching up' : 'Display live'}</strong>
-      {paused && <span>{stream.waiting_count} new {stream.waiting_count === 1 ? 'prediction' : 'predictions'} waiting</span>}
+    {stream && <div className="traffic-display-note" role="status">
+      <strong>{paused ? 'Display paused' : failed ? 'Display updates unavailable' : stream.has_more ? 'Catching up' : 'Display live'}</strong>
+      {paused && <span>{stream.remainingCount} new {stream.remainingCount === 1 ? 'prediction' : 'predictions'} waiting</span>}
     </div>}
     {failed && <div className="traffic-state"><ErrorState title="Live Stream could not be loaded" detail={stream ? `Last updated ${formatTimestamp(new Date(stream.refreshedAt).toISOString())}. Retry to check for updates.` : 'Check that the local API is available and retry.'} action={<button className="traffic-text-button" type="button" onClick={retry}>Retry</button>} /></div>}
     {!failed && stream === undefined && <div className="traffic-state"><LoadingState label="Loading simulation stream" /></div>}
@@ -92,10 +93,16 @@ function LiveStreamPanel({ live, showHistory }: { live: ReturnType<typeof useLiv
   </section>
 }
 
+function preserveStreamFocus() {
+  if (document.activeElement?.closest('#traffic-panel-stream .traffic-table-scroll')) {
+    document.getElementById('traffic-tab-stream')?.focus()
+  }
+}
+
 export function TrafficDashboard({ runId }: { runId?: string }) {
   const requests = useMemo(() => getTrafficRequests(), [])
   const [view, setView] = useState<View>('stream')
-  const live = useLiveStream(runId, view === 'stream')
+  const live = useLiveStream(runId, view === 'stream', preserveStreamFocus)
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState('all')
   const [verdict, setVerdict] = useState('all')

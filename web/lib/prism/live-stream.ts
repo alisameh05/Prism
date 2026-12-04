@@ -11,6 +11,7 @@ type StreamRow = {
   class_id: string
   class_label: string | null
   confidence: number
+  inference_time_ms: number
   model_name: string
   model_version: string
   source: 'trained' | 'mock'
@@ -28,11 +29,12 @@ type LiveBatch = {
   has_more: boolean
 }
 
-type Stream = LiveBatch & { run_id: string; refreshedAt: number }
+type Stream = Omit<LiveBatch, 'run_id' | 'waiting_count'> & { run_id: string; remainingCount: number; refreshedAt: number }
 type StreamRead = { requestedRun: string | undefined; stream: Stream | null; failed: boolean }
 
 const terminalStates = new Set<RunState | null>(['stopped', 'completed', 'interrupted', 'failed'])
 const pollInterval = 1000
+const pausedPollInterval = 3000
 
 async function readLiveStream(runId: string | null, signal: AbortSignal, cursor?: string, countOnly = false): Promise<LiveBatch> {
   const query = new URLSearchParams()
@@ -50,7 +52,7 @@ async function readLiveStream(runId: string | null, signal: AbortSignal, cursor?
   })
 }
 
-export function useLiveStream(requestedRun: string | undefined, visible: boolean) {
+export function useLiveStream(requestedRun: string | undefined, visible: boolean, beforeRunChange: () => void) {
   const [read, setRead] = useState<StreamRead>()
   const [pausedRun, setPausedRun] = useState<string | null>(null)
   const [retryCount, setRetryCount] = useState(0)
@@ -77,32 +79,34 @@ export function useLiveStream(requestedRun: string | undefined, visible: boolean
 
       try {
         // Discover the next run only after the selected run has delivered its final page.
-        if (!stream || (!requestedRun && !paused && !stream.waiting_count && terminalStates.has(stream.state))) {
-          const bootstrap = await readLiveStream(requestedRun ?? null, signal)
+        if (!stream || (!requestedRun && !paused && !stream.has_more && terminalStates.has(stream.state))) {
+          const { waiting_count: remainingCount, ...bootstrap } = await readLiveStream(requestedRun ?? null, signal)
           if (signal.aborted) return
           const runId = bootstrap.run_id
+          if (selectedRun && selectedRun !== runId) beforeRunChange()
           if (!requestedRun) latestRun.current = runId
           if (!runId) {
             publish(null)
           } else {
             // A previously selected run keeps its rows and cursor from before the switch.
-            stream = runs.current.get(runId) ?? { ...bootstrap, run_id: runId, refreshedAt: Date.now() }
+            stream = runs.current.get(runId) ?? { ...bootstrap, run_id: runId, remainingCount, refreshedAt: Date.now() }
             runs.current.set(runId, stream)
             publish(stream)
           }
         } else {
           const runId = stream.run_id
           do {
-            const page = await readLiveStream(runId, signal, stream.next_commit_seq, paused)
+            const { waiting_count: waitingCount, ...page } = await readLiveStream(runId, signal, stream.next_commit_seq, paused)
             if (signal.aborted) return
             if (page.run_id !== runId) throw new Error('Live Stream changed runs during a scoped read.')
             stream = {
               ...page,
               run_id: runId,
-              // Each catch-up batch arrives oldest first. Prepend it newest first without moving existing rows.
-              rows: paused || page.rows.length === 0 ? stream.rows : [...page.rows.toReversed(), ...stream.rows],
+              // Preserve newest-first timestamps. Stable sorting keeps equal times in descending commit order.
+              rows: paused || page.rows.length === 0 ? stream.rows : [...page.rows.toReversed(), ...stream.rows]
+                .sort((left, right) => right.analyzed_at.localeCompare(left.analyzed_at)),
               next_commit_seq: paused ? stream.next_commit_seq : page.next_commit_seq,
-              waiting_count: paused ? page.waiting_count : page.waiting_count - page.rows.length,
+              remainingCount: paused ? waitingCount : waitingCount - page.rows.length,
               refreshedAt: Date.now(),
             }
             runs.current.set(runId, stream)
@@ -113,7 +117,7 @@ export function useLiveStream(requestedRun: string | undefined, visible: boolean
         if (!signal.aborted) publish(stream ?? null, true)
         return
       }
-      timer = setTimeout(refresh, pollInterval)
+      timer = setTimeout(refresh, paused ? pausedPollInterval : pollInterval)
     }
 
     void refresh()
@@ -121,7 +125,7 @@ export function useLiveStream(requestedRun: string | undefined, visible: boolean
       controller.abort()
       clearTimeout(timer)
     }
-  }, [requestedRun, visible, pausedRun, retryCount])
+  }, [requestedRun, visible, pausedRun, retryCount, beforeRunChange])
 
   const currentRead = read?.requestedRun === requestedRun ? read : undefined
   const stream = currentRead?.stream
