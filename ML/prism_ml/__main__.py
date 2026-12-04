@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 from typing import Sequence
@@ -116,6 +117,12 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
     parity = subparsers.add_parser("verify-parity", help="Verify training expectations against an installed Bundle v1 offline.")
     parity.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory with parity fixtures.")
+
+    served = subparsers.add_parser(
+        "verify-served-installation", help="Check the production API's installed models and parity fixtures against an M7 receipt.",
+    )
+    served.add_argument("--install-dir", type=Path, required=True, help="Offline installation root with a current generation.")
+    served.add_argument("--qualification-receipt", type=Path, required=True, help="M7 qualification.json for that generation.")
 
     sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
     sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
@@ -328,6 +335,11 @@ def main(
         elif args.command == "verify-parity":
             verify_parity_fixtures(args.bundle_dir)
             print("Training-to-runtime parity verified for all three trained models.")
+            return 0
+        elif args.command == "verify-served-installation":
+            from .served_installation import verify_served_installation
+
+            print(json.dumps(verify_served_installation(args.install_dir, args.qualification_receipt), indent=2))
             return 0
         elif args.command == "export-samples":
             pack_id = export_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.output_dir, source=source)

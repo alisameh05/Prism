@@ -524,6 +524,24 @@ Set `PRISM_BUNDLE_DIR` to its absolute path and `PRISM_ALLOW_MOCKS=false` before
 
 I1 can read this versioned JSON directly. The root records the bundle ID, feature order and class order. Each entry in `fixtures` preserves its synthetic `request_text` and ordered `feature_vector`. Its `models` map records each family's ordered `probabilities`, `class_id`, `class_label`, `classification`, `confidence` and frozen `model_version`. The verifier reopens the bundle and compares vectors and probabilities with relative and absolute tolerances of `1e-6`, confidence with absolute tolerance `1e-6`, and the class fields and revision exactly.
 
+## Verify the served installation against an M7 receipt
+
+Run this command from `ML/` with the project's `.[test]` dependencies installed and the repository
+root on `PYTHONPATH`. [Environment setup](#set-up-and-run-m1)
+
+```powershell
+python -m prism_ml verify-served-installation --install-dir runs/m7-200-wamm-install --qualification-receipt evidence/m7/qualification.json
+```
+
+The command starts the production FastAPI app in process with mocks disabled and temporary SQLite
+storage. It opens the active generation read-only, matches its identity and fixture digest to the
+receipt, and checks the three trained revisions through `GET /api/v1/models`. [M7 receipt](evidence/m7/qualification.json)
+
+Success reports the installation and fixture identities, the three served revisions, and the size of
+the validated fixture matrix as JSON. The qualified WAMM receipt yields two fixtures and six expected
+prediction comparisons. The command exits with status 1 and a safe diagnostic if a check fails.
+Bundle IDs that contain free-form text are reported by digest in `bundle_id_sha256`.
+
 ## Export and verify held-out demo samples
 
 From `ML/`, use the installed bundle and the original M1 handoff and M2 split used to benchmark it. Choose a fresh samples directory.
