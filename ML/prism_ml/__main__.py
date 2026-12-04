@@ -99,6 +99,10 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--handoff-dir", type=Path, required=True, help="Directory published by verify-m6-benchmark.")
     bundle.add_argument("--verification-id", required=True, help="Recorded SHA-256 of the verified verification.json.")
     bundle.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for the installed bundle.")
+    bundle.add_argument("--m5-evidence-dir", type=Path, help="M5 qualification directory containing the original study exports.")
+    bundle.add_argument("--m5-qualification-id", help="Recorded SHA-256 of the M5 qualification.json.")
+    bundle.add_argument("--dataset-handoff-dir", type=Path, help="Original M1 handoff for cleaning and grouping evidence.")
+    bundle.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
     sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
     sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
     for samples in (sample_export, sample_check):
@@ -292,7 +296,11 @@ def main(
             print(f"M6 benchmark verified. M7 handoff includes {BENCHMARK} and {VERIFICATION}.")
             return 0
         elif args.command == "export-bundle":
-            export_bundle(args.handoff_dir, args.verification_id, args.output_dir)
+            export_bundle(
+                args.handoff_dir, args.verification_id, args.output_dir,
+                m5_dir=args.m5_evidence_dir, m5_qualification_id=args.m5_qualification_id,
+                dataset_dir=args.dataset_handoff_dir, budget_dir=args.training_budget_dir, source=source,
+            )
             print("Bundle v1 installed with three trained models.")
             return 0
         elif args.command == "export-samples":

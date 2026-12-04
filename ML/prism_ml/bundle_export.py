@@ -1,18 +1,22 @@
 """Install the exact D9 artifacts from a verified M6 receipt."""
 
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from core.bundle_loader import load_bundle, read_verified_component
+from backend.config import Settings
+from backend.services.registry import build_registry
+from core.bundle_loader import read_verified_component
 from core.contracts import (
     SUPPORTED_BUNDLE_SCHEMA_VERSION, ArtifactValidationError, ComponentRef, require_sha256_hex,
 )
 
 from .benchmark_verification import BENCHMARK, VERIFICATION, _read_object, _same_json
+from .bundle_evidence import EvidenceInputs, install_benchmark_evidence
 from .data_prep.prepare import _publish
-from .data_prep.wamm import PreparationError
-from .held_out import _load_winner, _read_freeze
+from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
+from .held_out import SCORING_REPORT, _load_winner, _read_freeze
 from .measure_baselines import save_evidence
 from .validation_selection import FREEZE_REPORT, SELECTION_REPORT, _sha256
 
@@ -32,15 +36,26 @@ def _install_component(
     return {"path": destination.name, "sha256": installed_digest}
 
 
-def export_bundle(handoff_dir: Path, verification_id: str, output: Path) -> None:
+def export_bundle(
+    handoff_dir: Path, verification_id: str, output: Path, *,
+    m5_dir: Path | None = None, m5_qualification_id: str | None = None,
+    dataset_dir: Path | None = None, budget_dir: Path | None = None, source: SourceSpec = WAMM_SOURCE,
+) -> None:
     """Publish a fresh bundle only after verifying the receipt and loading the staged installation."""
     try:
         handoff = handoff_dir.resolve(strict=True)
         if output.exists() or output.is_symlink():
             raise PreparationError(STAGE, "output_dir_exists", "Supply a fresh bundle output directory.")
         output = output.resolve()
-        if output.is_relative_to(handoff):
-            raise PreparationError(STAGE, "output_inside_input", "Keep the bundle outside the M6 handoff directory.")
+        if (m5_dir is None) != (m5_qualification_id is None):
+            raise PreparationError(STAGE, "m5_input_required", "Supply both the M5 evidence directory and qualification SHA-256.")
+        if m5_dir is None and (dataset_dir is not None or budget_dir is not None):
+            raise PreparationError(STAGE, "m5_input_required", "Supply M5 evidence when installing dataset preparation records.")
+        evidence = None
+        if m5_dir is not None and m5_qualification_id is not None:
+            evidence = EvidenceInputs(m5_dir.resolve(strict=True), m5_qualification_id, dataset_dir, budget_dir, source)
+        if any(output.is_relative_to(directory.resolve()) for directory in (handoff, m5_dir, dataset_dir, budget_dir) if directory is not None):
+            raise PreparationError(STAGE, "output_inside_input", "Keep the bundle outside the input evidence directories.")
 
         digest = require_sha256_hex(verification_id, "VERIFICATION_ID_INVALID", "Invalid verification SHA-256.")
         receipt = _read_object(read_verified_component(
@@ -53,7 +68,7 @@ def export_bundle(handoff_dir: Path, verification_id: str, output: Path) -> None
         with TemporaryDirectory(prefix=".m7-bundle-", dir=output.parent) as scratch:
             staged = Path(scratch) / "bundle"
             staged.mkdir()
-            _stage_bundle(handoff, receipt, staged)
+            _stage_bundle(handoff, receipt, staged, evidence)
             _publish(staged, output, stage=STAGE)
     except ArtifactValidationError as exc:
         raise PreparationError(STAGE, exc.code.lower(), exc.safe_message) from None
@@ -66,7 +81,9 @@ def export_bundle(handoff_dir: Path, verification_id: str, output: Path) -> None
         raise PreparationError(STAGE, "invalid_handoff", "Could not verify the supplied M6 handoff.") from None
 
 
-def _stage_bundle(handoff: Path, receipt: dict[str, Any], staged: Path) -> None:
+def _stage_bundle(
+    handoff: Path, receipt: dict[str, Any], staged: Path, evidence: EvidenceInputs | None,
+) -> None:
     files = receipt["files"]
     selection = staged.parent / "selection"
     selection.mkdir()
@@ -107,6 +124,17 @@ def _stage_bundle(handoff: Path, receipt: dict[str, Any], staged: Path) -> None:
         models[family] = {**ref, "model_version": version}
 
     benchmark = _install_component(handoff, files, BENCHMARK, staged / BENCHMARK)
+    attachments = {}
+    if evidence is not None:
+        grouped_digest = None
+        if evidence.dataset_dir is not None:
+            scoring_ref = f"held-out/{SCORING_REPORT}"
+            scoring = _read_object(read_verified_component(
+                handoff, ComponentRef(scoring_ref, receipt["scoring_sha256"]), missing_code="EVIDENCE_MISSING",
+            ))
+            grouped_digest = scoring["grouped_rows_sha256"]
+        attachments = install_benchmark_evidence(staged, selection, freeze, evidence, grouped_digest)
+        benchmark["sha256"] = _sha256(staged / BENCHMARK)
     manifest = {
         "bundle_schema_version": SUPPORTED_BUNDLE_SCHEMA_VERSION,
         "bundle_id": receipt["bundle_id"], "dataset_revision": inputs["source_identity"]["wamm_revision"],
@@ -115,29 +143,38 @@ def _stage_bundle(handoff: Path, receipt: dict[str, Any], staged: Path) -> None:
         "shared": shared, "models": models, "benchmark": benchmark,
     }
     save_evidence(staged / "manifest.json", manifest)
-    _verify_installation(staged, manifest, inputs)
+    _verify_installation(staged, manifest, inputs, attachments)
 
 
-def _verify_installation(staged: Path, manifest: dict[str, Any], inputs: dict[str, Any]) -> None:
-    loaded = load_bundle(staged)
-    if loaded.preprocessor is None or loaded.label_map is None or any(
-        (model.status, model.source, model.model_version) != ("ready", "trained", manifest["models"][family]["model_version"])
-        for family, model in loaded.models.items()
-    ):
+def _verify_installation(
+    staged: Path, manifest: dict[str, Any], inputs: dict[str, Any], attachments: dict[str, str],
+) -> None:
+    registry = build_registry(Settings(bundle_dir=staged, samples_dir=staged / "samples"))
+    expected_revisions = {family: ref["model_version"] for family, ref in manifest["models"].items()}
+    if registry.trained_model_versions() != expected_revisions:
         raise PreparationError(STAGE, "bundle_invalid", "The staged bundle did not load all three trained winners.")
+    model = registry.get_model("logistic_regression")
     if (
-        list(loaded.preprocessor.feature_names) != inputs["feature_order"]
-        or [label.class_id for label in loaded.label_map.classes] != inputs["class_order"]
+        model.preprocessor is None or model.label_map is None
+        or list(model.preprocessor.feature_names) != inputs["feature_order"]
+        or [label.class_id for label in model.label_map.classes] != inputs["class_order"]
     ):
         raise PreparationError(STAGE, "shared_state_mismatch", "The installed feature or class order differs from training.")
 
-    evidence = _read_object((staged / BENCHMARK).read_bytes())
-    expected = {
-        "benchmark_schema_version": 1,
-        **{key: manifest[key] for key in ("bundle_id", "dataset_revision", "feature_schema_version", "label_schema_version")},
-        "feature_names": inputs["feature_order"], "classes": loaded.label_map.to_dict()["classes"],
-        "evaluation_split": "test", "split_id": manifest["split_ids"]["test"],
-        "models": {family: {"model_version": model.model_version, "source": "trained"} for family, model in loaded.models.items()},
-    }
-    if any(not _same_json(evidence[key], value) for key, value in expected.items()):
+    benchmark = registry.benchmark
+    if benchmark is None or not benchmark.evidence_is_current:
         raise PreparationError(STAGE, "benchmark_mismatch", "The benchmark identity differs from the staged bundle.")
+    if attachments:
+        reading = benchmark.to_dict()
+        if (
+            not reading["current_recommendation_available"]
+            or reading["held_out_comparison"] != {"status": "current", "reason": None}
+            or benchmark.dataset_preparation["status"] != "current"
+            or any(not isinstance(row, dict) or row["status"] != "current" for row in benchmark.computational.values())
+            or benchmark.experiments["status"] == "unavailable"
+        ):
+            raise PreparationError(STAGE, "benchmark_incomplete", "The installed reader could not verify all benchmark sections.")
+        for file_id, digest in attachments.items():
+            download = benchmark.file_index.download(file_id)
+            if download is None or sha256(download.content).hexdigest() != digest:
+                raise PreparationError(STAGE, "attachment_mismatch", "An indexed attachment did not resolve to the installed bytes.")

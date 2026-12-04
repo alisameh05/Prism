@@ -473,16 +473,22 @@ To replay verification, use the `replay.verify` command and its recorded working
 
 ## Install Bundle v1 from a verified M6 handoff
 
-From `ML/`, supply the verified handoff directory and the `verification.json` SHA-256 recorded when M6 completed. The example uses the recorded [WAMM qualification handoff](../docs/PHASE_M6_QUALIFICATION.md#verification-and-handoff).
+From `ML/`, supply the verified handoff directory and the `verification.json` SHA-256 recorded when M6 completed. For the reviewer bundle, also supply the M5 qualification directory and its `qualification.json` SHA-256. The example uses the retained [M6 WAMM benchmark](../docs/PHASE_M6_QUALIFICATION.md#verification-and-handoff) and [M5 WAMM study exports](../docs/PHASE_M5_QUALIFICATION.md#evidence-handoff).
 
 ```powershell
 ..\.venv\Scripts\python.exe -m prism_ml export-bundle `
     --handoff-dir runs/m6-187-wamm-qualified/verified `
     --verification-id 6e6c53d5d9d28e11d65991f851c762092fc62a2556f26b41cfa342231b67b6ed `
+    --m5-evidence-dir runs/m5-173-wamm `
+    --m5-qualification-id 745102b301c64eb03d52789331b5487c46abb349c568029fd78e88d674fceb76 `
+    --dataset-handoff-dir data/processed/m1-88-a `
+    --training-budget-dir runs/m2-118-qualified-01 `
     --output-dir runs/m7-bundle-v1
 ```
 
-The command verifies the receipt against the frozen selection, then copies the original numeric archives, fitted preprocessing, class map and verified M6 benchmark. It writes `manifest.json` with the digests of the installed bytes and publishes the directory after all three models load through the runtime reader. Use a fresh output directory for each installation. Set `PRISM_BUNDLE_DIR` to its absolute path and `PRISM_ALLOW_MOCKS=false` before starting the backend. `GET /api/v1/readiness` reports the status, source and installed revision for each model.
+The command installs the three frozen models, fitted preprocessing, class map and verified M6 benchmark. With the M5 inputs, it adds the dataset preparation record, qualified experiment records, all four original study reports and figures, the runnable notebook, Python experiment code, replay instructions and the M6 selection and freeze reports. The original M1 handoff and M2 budget run add verified cleaning, grouping and measured training-subset context when supplied. The M6 scores and measurements retain their original numeric precision. The manifest pins the completed benchmark bytes. Before publishing, the runtime readers confirm the benchmark matches the installed revisions and each download returns the indexed bytes. Use a fresh output directory for each installation.
+
+Set `PRISM_BUNDLE_DIR` to its absolute path and `PRISM_ALLOW_MOCKS=false` before starting the backend. Use `GET /api/v1/readiness` for model and evidence status and `GET /api/v1/benchmark` for the current recommendation, held-out comparison and indexed download URLs. Each M5 record carries the actual study variant revision. A variant with a different revision appears as historical evidence. Both M5 options can be omitted when installing the M6 benchmark alone.
 
 ## Export and verify held-out demo samples
 

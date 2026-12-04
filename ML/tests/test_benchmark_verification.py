@@ -1,8 +1,10 @@
 """Exercise the independent M6 verification and M7 handoff through the offline CLI."""
 
 import hashlib
+from decimal import Decimal
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import unittest
@@ -39,6 +41,15 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
     @staticmethod
     def digest(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    @staticmethod
+    def directory_link(link, target):
+        if os.name == "nt":
+            from _winapi import CreateJunction
+
+            CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
 
     def verify(self, output, *extra, expected=0):
         return self.invoke(
@@ -120,6 +131,183 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             held_out = body["measurements"]["held_out"][family]
             self.assertEqual(held_out["status"], "current")
             self.assertEqual(held_out["result"]["metrics"], evidence["held_out"][family]["metrics"])
+
+    def test_installs_m5_evidence_and_preserves_precision_through_benchmark_reader(self):
+        self.prepare_evidence()
+        handoff, installed, m5 = (self.root / name for name in ("verified", "installed", "m5"))
+        self.verify(handoff)
+        receipt_path = handoff / "verification.json"
+        receipt = json.loads(receipt_path.read_bytes())
+        benchmark_path = handoff / "benchmark.json"
+        benchmark = json.loads(benchmark_path.read_bytes())
+        lr, tree, ann = ("logistic_regression", "decision_tree", "ann")
+        for family, token in ((lr, "TIED"), (tree, "TIED"), (ann, "LOWER")):
+            benchmark["validation"][family]["macro_f1"] = token
+        benchmark_path.write_text(
+            json.dumps(benchmark).replace('"TIED"', "0.8123456789012345679").replace('"LOWER"', "0.8123456789012345678"),
+            encoding="utf-8",
+        )
+        receipt["files"]["benchmark.json"] = self.digest(benchmark_path)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        freeze = json.loads((handoff / "selection/freeze.json").read_bytes())
+        inputs = dict(freeze["inputs"])
+        revision = benchmark["dataset_revision"]
+        validation = {"split": "validation", "split_id": receipt["split_ids"]["validation"], "sample_count": inputs["cohorts"]["validation"]["rows"]}
+        report_path = "original/ann-widths/experiment.json"
+        figure_path = "original/ann-widths/loss.svg"
+        (m5 / report_path).parent.mkdir(parents=True)
+        m5_revision = "sha256:" + "a" * 64
+        (m5 / report_path).write_text(json.dumps({
+            "experiment_version": 1, "status": "complete", "study": "ann-widths", "model_id": ann,
+            "inputs_id": freeze["inputs_id"], "inputs": inputs, "plot": "loss.svg",
+            "measurement": {"method": {"scope": "fixture training and validation scoring"}},
+            "variants": {
+                "width-16": {
+                    "status": "complete", "model_revision": m5_revision, "validation": {"macro_f1": 0.375},
+                    "epochs": [{"epoch": 1, "training_loss": 0.125, "validation_loss": 0.25}],
+                },
+                "width-32": {
+                    "status": "complete", "model_revision": "sha256:" + "b" * 64,
+                    "validation": {"macro_f1": 0.25},
+                },
+            },
+        }), encoding="utf-8")
+        (m5 / figure_path).write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+        attachment_sources = {
+            "ann-widths-measurements": report_path,
+            "ann-widths-ann-figure": figure_path,
+        }
+        qualification = {
+            "inputs_id": freeze["inputs_id"], "inputs": inputs,
+            "studies": {"ann-widths": {
+                "status": "complete",
+                "original": {"path": report_path, "sha256": self.digest(m5 / report_path)},
+                "figures": [{"original": {"path": figure_path, "sha256": self.digest(m5 / figure_path)}}],
+            }},
+            "benchmark_contract_examples": {
+                "experiments": {"ann-widths-width-16": {
+                    "model_id": ann, "model_version": m5_revision, "dataset_revision": revision,
+                    "configuration": {"inputs_id": freeze["inputs_id"], "variant": "width-16"},
+                    "seed": 116, "changed_variable": "hidden_width", "cohort": validation, "protocol": "ann-widths",
+                    "measurement_conditions": {"hardware": "fixture CPU", "software_versions": {"python": "fixture"}},
+                    "results": {
+                        "validation_macro_f1": {"value": 0.375},
+                        "fit_wall_time": {"value": 1.5, "unit": "seconds"},
+                    },
+                    "evidence_file_ids": list(attachment_sources),
+                }},
+                "files": [
+                    {"file_id": file_id, "relative_path": path, "title": file_id}
+                    for file_id, path in attachment_sources.items()
+                ],
+            },
+        }
+        qualification_path = m5 / "qualification.json"
+        qualification_path.write_text(json.dumps(qualification), encoding="utf-8")
+        options = (
+            "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(qualification_path),
+            "--dataset-handoff-dir", self.handoff, "--training-budget-dir", self.root / "budget",
+        )
+
+        self.export(handoff, installed, *options)
+        completed = installed / "benchmark.json"
+        original = json.loads(benchmark_path.read_bytes(), parse_float=Decimal)
+        packaged = json.loads(completed.read_bytes(), parse_float=Decimal)
+        self.assertEqual({key: packaged[key] for key in original}, original)
+        self.assertEqual(json.loads((installed / "manifest.json").read_bytes())["benchmark"]["sha256"], self.digest(completed))
+        schema = Path(__file__).resolve().parents[2] / "docs/schemas/benchmark-artifact-v1.schema.json"
+        jsonschema.Draft202012Validator(json.loads(schema.read_bytes())).validate(json.loads(completed.read_bytes()))
+
+        with make_client(installed, allow_mocks="false") as client:
+            response = client.get("/api/v1/benchmark")
+            self.assertEqual(response.status_code, 200, response.text)
+            body = response.json()
+            self.assertTrue(body["evidence_is_current"])
+            self.assertEqual(body["recommendation"]["recommended_model_ids"], [lr, tree])
+            self.assertEqual(body["held_out_comparison"]["status"], "current")
+            self.assertEqual(body["dataset_preparation"]["status"], "current")
+            dataset = body["dataset_preparation"]["record"]
+            self.assertEqual(dataset["cleaning"]["retained_rows"], 24)
+            self.assertEqual(dataset["duplicate_grouping"]["grouped_rows"], 24)
+            self.assertEqual(dataset["training_subset"]["selected"]["candidate_id"], inputs["cohorts"]["train"]["candidate_id"])
+            self.assertTrue(dataset["training_subset"]["attempts"][0]["fits"])
+            splits = dataset["splits"]
+            self.assertEqual(splits["validation"]["label_support"], inputs["cohorts"]["validation"]["class_rows"])
+            self.assertEqual(splits["test"]["label_support"], {
+                row["class_id"]: row["support"] for row in benchmark["held_out"][ann]["per_class"]
+            })
+            experiment = body["experiments"]["records"]["ann-widths-width-16"]
+            self.assertEqual(experiment["status"], "historical")
+            self.assertEqual(experiment["record"]["model_version"], m5_revision)
+            self.assertEqual(experiment["record"]["cohort"], validation)
+            results = experiment["record"]["results"]
+            training = {
+                "split": "train", "split_id": receipt["split_ids"]["train"],
+                "sample_count": inputs["cohorts"]["train"]["rows"],
+            }
+            self.assertEqual(results["fit_wall_time"]["record"]["cohort"], training)
+            self.assertEqual(results["training_loss_curve"]["record"], {
+                "value": [{"epoch": 1, "loss": 0.125}], "cohort": training,
+            })
+            self.assertEqual(results["validation_loss_curve"]["record"], {
+                "value": [{"epoch": 1, "loss": 0.25}], "cohort": validation,
+            })
+            self.assertEqual(results["width_comparison"]["record"]["value"], {
+                "width-16": {"model_version": m5_revision, "validation_macro_f1": 0.375},
+                "width-32": {"model_version": "sha256:" + "b" * 64, "validation_macro_f1": 0.25},
+            })
+            for entry in body["files"]:
+                downloaded = client.get(entry["url"])
+                self.assertEqual(downloaded.status_code, 200, entry)
+                stored = next(file for file in packaged["files"] if file["file_id"] == entry["file_id"])
+                self.assertEqual(downloaded.content, (installed / "evidence" / stored["relative_path"]).read_bytes())
+                if entry["file_id"] in attachment_sources:
+                    self.assertEqual(downloaded.content, (m5 / attachment_sources[entry["file_id"]]).read_bytes())
+                if entry["file_id"] == "m6-validation-freeze":
+                    self.assertEqual(downloaded.content, (handoff / "selection/freeze.json").read_bytes())
+            self.assertEqual(set(entry["file_id"] for entry in body["files"]), {
+                *attachment_sources, "m5-qualification", "m5-notebook", "m5-python", "m5-instructions",
+                "m6-validation-freeze", "m6-validation-selection",
+            })
+            linked = installed / "evidence/m5/original"
+            outside = linked.rename(installed / "outside-evidence")
+            self.directory_link(linked, outside)
+            self.assertEqual(client.get("/api/v1/evidence/files/ann-widths-measurements").status_code, 404)
+
+        rejected = self.root / "rejected"
+        outside = self.root / "external-study"
+        outside.mkdir()
+        (outside / "experiment.json").write_bytes((m5 / report_path).read_bytes())
+        self.directory_link(m5 / "linked", outside)
+        for path in ("../external-study/experiment.json", "linked/experiment.json"):
+            with self.subTest(path=path):
+                modified = json.loads(json.dumps(qualification))
+                modified["studies"]["ann-widths"]["original"]["path"] = path
+                modified["benchmark_contract_examples"]["files"][0]["relative_path"] = path
+                qualification_path.write_text(json.dumps(modified), encoding="utf-8")
+                escaped = (
+                    "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(qualification_path),
+                )
+                self.assertIn("component_path_invalid", self.export(handoff, rejected, *escaped, expected=1))
+                self.assertFalse(rejected.exists())
+        malformed = json.loads(json.dumps(qualification))
+        malformed["benchmark_contract_examples"]["experiments"]["ann-widths-width-16"]["results"]["secondary"] = {
+            "unit": "seconds",
+        }
+        qualification_path.write_text(json.dumps(malformed), encoding="utf-8")
+        self.export(
+            handoff, rejected, "--m5-evidence-dir", m5,
+            "--m5-qualification-id", self.digest(qualification_path), expected=1,
+        )
+        self.assertFalse(rejected.exists())
+        qualification_path.write_text(json.dumps(qualification), encoding="utf-8")
+        invalid = json.loads(benchmark_path.read_bytes())
+        invalid["models"][ann]["model_version"] = "stale-ann"
+        benchmark_path.write_text(json.dumps(invalid), encoding="utf-8")
+        receipt["files"]["benchmark.json"] = self.digest(benchmark_path)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertIn("benchmark_mismatch", self.export(handoff, rejected, *options, expected=1))
+        self.assertFalse(rejected.exists())
 
     def test_export_rejects_substituted_winner_and_altered_shared_state(self):
         self.prepare_evidence()
