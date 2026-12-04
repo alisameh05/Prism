@@ -26,6 +26,7 @@ from .experiments import (
 )
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
+from .offline_installation import install_offline
 from .parity_fixtures import verify_parity_fixtures
 from .sample_export import export_samples, verify_samples
 from .split_allocation import DEFAULT_SEED
@@ -104,6 +105,15 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--m5-qualification-id", help="Recorded SHA-256 of the M5 qualification.json.")
     bundle.add_argument("--dataset-handoff-dir", type=Path, help="Original M1 handoff for cleaning and grouping evidence.")
     bundle.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
+    install = subparsers.add_parser("install-offline", help="Verify and publish a complete offline installation.")
+    install.add_argument("--install-dir", type=Path, required=True, help="Installation root to create or replace.")
+    install.add_argument("--m6-handoff-dir", type=Path, required=True, help="Directory published by verify-m6-benchmark.")
+    install.add_argument("--verification-id", required=True, help="Recorded SHA-256 of the verified verification.json.")
+    install.add_argument("--dataset-handoff-dir", type=Path, required=True, help="Original M1 handoff.")
+    install.add_argument("--split-dir", type=Path, required=True, help="Frozen M2 split for the held-out samples.")
+    install.add_argument("--m5-evidence-dir", type=Path, required=True, help="M5 qualification and original study exports.")
+    install.add_argument("--m5-qualification-id", required=True, help="Recorded SHA-256 of the M5 qualification.json.")
+    install.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
     parity = subparsers.add_parser("verify-parity", help="Verify training expectations against an installed Bundle v1 offline.")
     parity.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory with parity fixtures.")
 
@@ -306,6 +316,14 @@ def main(
                 dataset_dir=args.dataset_handoff_dir, budget_dir=args.training_budget_dir, source=source,
             )
             print("Bundle v1 installed with three trained models.")
+            return 0
+        elif args.command == "install-offline":
+            generation = install_offline(
+                args.install_dir, m6_dir=args.m6_handoff_dir, verification_id=args.verification_id,
+                dataset_dir=args.dataset_handoff_dir, split_dir=args.split_dir, m5_dir=args.m5_evidence_dir,
+                m5_qualification_id=args.m5_qualification_id, budget_dir=args.training_budget_dir, source=source,
+            )
+            print(f"Offline installation verified. Generation ID: {generation.name}")
             return 0
         elif args.command == "verify-parity":
             verify_parity_fixtures(args.bundle_dir)

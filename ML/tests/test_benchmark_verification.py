@@ -8,10 +8,14 @@ import os
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
 import jsonschema
 import numpy as np
+from fastapi.testclient import TestClient
 
+from backend.config import load_settings
+from backend.main import create_app
 from backend.tests.test_bundle_and_readiness import make_client
 from tests.test_experiments import ExperimentCLIFixture
 
@@ -189,30 +193,16 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         self.assertIn("get-status / logistic_regression", failure)
         self.assertNotIn(fixture["request_text"], failure)
 
-    def test_installs_m5_evidence_and_preserves_precision_through_benchmark_reader(self):
-        self.prepare_evidence()
-        handoff, installed, m5 = (self.root / name for name in ("verified", "installed", "m5"))
-        self.verify(handoff)
-        receipt_path = handoff / "verification.json"
-        receipt = json.loads(receipt_path.read_bytes())
-        benchmark_path = handoff / "benchmark.json"
-        benchmark = json.loads(benchmark_path.read_bytes())
-        lr, tree, ann = ("logistic_regression", "decision_tree", "ann")
-        for family, token in ((lr, "TIED"), (tree, "TIED"), (ann, "LOWER")):
-            benchmark["validation"][family]["macro_f1"] = token
-        benchmark_path.write_text(
-            json.dumps(benchmark).replace('"TIED"', "0.8123456789012345679").replace('"LOWER"', "0.8123456789012345678"),
-            encoding="utf-8",
-        )
-        receipt["files"]["benchmark.json"] = self.digest(benchmark_path)
-        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    def write_m5_evidence(self, handoff, m5, *, loss=0.125):
+        receipt = json.loads((handoff / "verification.json").read_bytes())
         freeze = json.loads((handoff / "selection/freeze.json").read_bytes())
         inputs = dict(freeze["inputs"])
-        revision = benchmark["dataset_revision"]
+        revision = receipt["source_identity"]["wamm_revision"]
+        ann = "ann"
         validation = {"split": "validation", "split_id": receipt["split_ids"]["validation"], "sample_count": inputs["cohorts"]["validation"]["rows"]}
         report_path = "original/ann-widths/experiment.json"
         figure_path = "original/ann-widths/loss.svg"
-        (m5 / report_path).parent.mkdir(parents=True)
+        (m5 / report_path).parent.mkdir(parents=True, exist_ok=True)
         m5_revision = "sha256:" + "a" * 64
         (m5 / report_path).write_text(json.dumps({
             "experiment_version": 1, "status": "complete", "study": "ann-widths", "model_id": ann,
@@ -221,7 +211,7 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             "variants": {
                 "width-16": {
                     "status": "complete", "model_revision": m5_revision, "validation": {"macro_f1": 0.375},
-                    "epochs": [{"epoch": 1, "training_loss": 0.125, "validation_loss": 0.25}],
+                    "epochs": [{"epoch": 1, "training_loss": loss, "validation_loss": 0.25}],
                 },
                 "width-32": {
                     "status": "complete", "model_revision": "sha256:" + "b" * 64,
@@ -261,8 +251,123 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         }
         qualification_path = m5 / "qualification.json"
         qualification_path.write_text(json.dumps(qualification), encoding="utf-8")
+        return attachment_sources
+
+    def install_offline(self, handoff, m5, root, *extra, expected=0):
+        return self.invoke(
+            "install-offline", "--m6-handoff-dir", handoff,
+            "--verification-id", self.digest(handoff / "verification.json"),
+            "--dataset-handoff-dir", self.handoff, "--split-dir", self.root / "split",
+            "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(m5 / "qualification.json"),
+            "--training-budget-dir", self.root / "budget", "--install-dir", root,
+            *extra, expected=expected,
+        )
+
+    def installation_settings(self, root):
+        return load_settings({
+            "PRISM_INSTALL_DIR": str(root), "PRISM_DB_PATH": str(self.root / "offline.sqlite3"),
+            "PRISM_ALLOW_MOCKS": "false",
+        })
+
+    def assert_complete_installation(self, settings, handoff, m5):
+        self.assertEqual(settings.bundle_dir.parent, settings.samples_dir.parent)
+        receipt = json.loads((handoff / "verification.json").read_bytes())
+        with TestClient(create_app(settings), base_url=f"http://{settings.host}:{settings.port}") as client:
+            response = client.get("/api/v1/readiness")
+            self.assertEqual(response.status_code, 200, response.text)
+            readiness = response.json()
+            self.assertEqual(readiness["sample_pack"]["status"], "ready")
+            self.assertEqual(readiness["benchmark_evidence"]["status"], "ready")
+            self.assertEqual(
+                {row["model_id"]: (row["status"], row["source"], row["model_version"]) for row in readiness["models"]},
+                {family: ("ready", "trained", model["model_version"]) for family, model in receipt["models"].items()},
+            )
+            benchmark = client.get("/api/v1/benchmark").json()
+            self.assertTrue(benchmark["evidence_is_current"])
+            self.assertEqual(benchmark["held_out_comparison"]["status"], "current")
+            download = client.get("/api/v1/evidence/files/ann-widths-measurements")
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download.content, (m5 / "original/ann-widths/experiment.json").read_bytes())
+            bulk = client.post(
+                "/api/v1/bulk/validate", headers={"Content-Type": "text/csv"},
+                content=(settings.samples_dir / "demo_bulk.csv").read_bytes(),
+            )
+            self.assertEqual(bulk.status_code, 200, bulk.text)
+            self.assertEqual(bulk.json()["rejected_records"], 0)
+            self.assertEqual(bulk.json()["usable_records"], 2)
+        self.invoke("verify-parity", "--bundle-dir", settings.bundle_dir)
+        self.invoke(
+            "verify-samples", "--bundle-dir", settings.bundle_dir, "--samples-dir", settings.samples_dir,
+            "--handoff-dir", self.handoff, "--split-dir", self.root / "split",
+        )
+
+    def test_offline_cli_publishes_a_complete_installation_from_an_empty_root(self):
+        self.prepare_evidence()
+        handoff, m5, root = (self.root / name for name in ("verified", "m5", "offline"))
+        self.verify(handoff)
+        self.write_m5_evidence(handoff, m5)
+        root.mkdir()
+
+        self.assertIn("Offline installation verified", self.install_offline(handoff, m5, root))
+        self.assert_complete_installation(self.installation_settings(root), handoff, m5)
+
+    def test_failed_replacement_keeps_active_installation_usable_and_retry_publishes(self):
+        self.prepare_evidence()
+        handoff, m5, previous_m5, root = (self.root / name for name in ("verified", "m5", "previous-m5", "offline"))
+        self.verify(handoff)
+        self.write_m5_evidence(handoff, previous_m5)
+        self.write_m5_evidence(handoff, m5, loss=0.5)
+        self.install_offline(handoff, previous_m5, root)
+        previous = self.installation_settings(root)
+        replace = os.replace
+
+        def interrupt_publication(source, target):
+            if target == root / "current":
+                self.assertEqual(self.installation_settings(root), previous)
+                raise OSError("private failure details")
+            return replace(source, target)
+
+        with patch("prism_ml.offline_installation.os.replace", side_effect=interrupt_publication):
+            failure = self.install_offline(handoff, m5, root, expected=1)
+        self.assertIn("[install_offline] filesystem_error", failure)
+        self.assertNotIn("private failure details", failure)
+        self.assertNotIn("Offline installation verified", failure)
+        self.assertEqual(self.installation_settings(root), previous)
+        self.assert_complete_installation(previous, handoff, previous_m5)
+
+        successful = self.install_offline(handoff, m5, root)
+        current = self.installation_settings(root)
+        self.assertNotEqual(current.bundle_dir, previous.bundle_dir)
+        self.assert_complete_installation(current, handoff, m5)
+        self.assert_complete_installation(previous, handoff, previous_m5)
+        self.assertEqual(self.install_offline(handoff, m5, root), successful)
+        self.assertEqual(self.installation_settings(root), current)
+        self.assertEqual(set((root / "generations").iterdir()), {previous.bundle_dir.parent, current.bundle_dir.parent})
+
+    def test_installs_m5_evidence_and_preserves_precision_through_benchmark_reader(self):
+        self.prepare_evidence()
+        handoff, installed, m5 = (self.root / name for name in ("verified", "installed", "m5"))
+        self.verify(handoff)
+        receipt_path = handoff / "verification.json"
+        receipt = json.loads(receipt_path.read_bytes())
+        benchmark_path = handoff / "benchmark.json"
+        benchmark = json.loads(benchmark_path.read_bytes())
+        lr, tree, ann = ("logistic_regression", "decision_tree", "ann")
+        for family, token in ((lr, "TIED"), (tree, "TIED"), (ann, "LOWER")):
+            benchmark["validation"][family]["macro_f1"] = token
+        benchmark_path.write_text(
+            json.dumps(benchmark).replace('"TIED"', "0.8123456789012345679").replace('"LOWER"', "0.8123456789012345678"),
+            encoding="utf-8",
+        )
+        receipt["files"]["benchmark.json"] = self.digest(benchmark_path)
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        attachment_sources = self.write_m5_evidence(handoff, m5)
+        inputs = json.loads((handoff / "selection/freeze.json").read_bytes())["inputs"]
+        validation = {"split": "validation", "split_id": receipt["split_ids"]["validation"], "sample_count": inputs["cohorts"]["validation"]["rows"]}
+        m5_revision = "sha256:" + "a" * 64
+        report_path = attachment_sources["ann-widths-measurements"]
         options = (
-            "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(qualification_path),
+            "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(m5 / "qualification.json"),
             "--dataset-handoff-dir", self.handoff, "--training-budget-dir", self.root / "budget",
         )
 
