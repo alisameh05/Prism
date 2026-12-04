@@ -28,6 +28,13 @@ from .trainers.train_lr import LogisticRegressionSettings
 
 SELECTION_REPORT = "selection.json"
 FREEZE_REPORT = "freeze.json"
+HELD_OUT_SCORING_PROTOCOL = {
+    "id": "m6-held-out-v1",
+    "averaging": {
+        "precision": "macro", "recall": "macro", "f1": "macro", "macro_f1": "macro", "weighted_f1": "weighted",
+    },
+    "undefined_class": "zero",
+}
 SCORING_PROTOCOL = {
     "score": "macro_f1",
     "reference": "frozen_validation_labels",
@@ -35,6 +42,7 @@ SCORING_PROTOCOL = {
     "prediction": "Argmax in class_order, with ties going to the first class.",
     "confusion_matrix": "Actual rows and predicted columns, both in class_order.",
     "ranking": "Highest eligible macro F1 at stored precision; first plan entry on exact ties.",
+    "held_out": HELD_OUT_SCORING_PROTOCOL,
 }
 TIMING_PLAN = {
     "scope": "Fitted preprocessing and prediction, excluding input loading, HTTP and storage.",
