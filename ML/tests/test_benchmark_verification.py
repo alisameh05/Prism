@@ -405,9 +405,12 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                     receipt_path.write_bytes(receipt_bytes)
 
         self.export(handoff, installed)
-        original_files = {path.name: self.digest(path) for path in installed.iterdir()}
+        def installed_files():
+            return {path.relative_to(installed): self.digest(path) for path in installed.rglob("*") if path.is_file()}
+
+        original_files = installed_files()
         self.assertIn("output_dir_exists", self.export(handoff, installed, expected=1))
-        self.assertEqual({path.name: self.digest(path) for path in installed.iterdir()}, original_files)
+        self.assertEqual(installed_files(), original_files)
 
     def test_export_requires_receipt_pin_and_matching_identities(self):
         self.prepare_evidence()

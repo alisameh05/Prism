@@ -6,12 +6,12 @@ from typing import Any
 
 import numpy as np
 
-from core.bundle_loader import load_bundle, load_shared_artifacts, resolve_contained_file
-from core.contracts import MODEL_IDS, PARITY_ATOL, PARITY_RTOL, ComponentRef
+from core.bundle_loader import load_bundle, resolve_contained_file
+from core.contracts import MODEL_IDS, PARITY_ATOL, PARITY_RTOL, ArtifactValidationError
 
 from .benchmark_verification import _read_object, _same_json
 from .data_prep.wamm import PreparationError
-from .held_out import _load_winner
+from .held_out import _load_frozen_shared_state, _load_winner
 from .measure_baselines import save_evidence
 
 PARITY_FIXTURES = "evidence/parity_fixtures.json"
@@ -31,16 +31,9 @@ SANITIZED_REQUESTS = {
 
 def write_parity_fixtures(handoff: Path, staged: Path, bundle_id: str, freeze: dict[str, Any]) -> None:
     """Generate expectations from the verified M6 handoff for the staged export."""
-    inputs = freeze["inputs"]
-    shared = inputs["shared"]
-    preprocessor, labels = load_shared_artifacts(
-        handoff / "shared", ComponentRef(**shared["preprocessor"]), ComponentRef(**shared["labels"]),
-        feature_schema_version=inputs["feature_schema_version"], label_schema_version=inputs["label_schema_version"],
-    )
+    preprocessor, labels = _load_frozen_shared_state(handoff / "shared", freeze["inputs"], stage="export_bundle")
     feature_order = list(preprocessor.feature_names)
     class_order = [label.class_id for label in labels.classes]
-    if feature_order != inputs["feature_order"] or class_order != inputs["class_order"]:
-        raise PreparationError("export_bundle", "shared_state_mismatch", "Cannot verify the frozen preprocessing and classes.")
 
     vectors = preprocessor.transform(list(SANITIZED_REQUESTS.values()))
     winners = {
@@ -107,37 +100,43 @@ def verify_parity_fixtures(bundle_dir: Path) -> None:
             or fixtures.keys() != SANITIZED_REQUESTS.keys()
         ):
             raise PreparationError(STAGE, "fixture_identity_mismatch", "Parity fixture coverage or bundle identity differs.")
+        # Match the backend inference service's floating-point failure policy.
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
 
-        for fixture_id, request_text in SANITIZED_REQUESTS.items():
-            fixture = fixtures[fixture_id]
-            if fixture["request_text"] != request_text or fixture["models"].keys() != set(MODEL_IDS):
-                raise PreparationError(STAGE, "fixture_identity_mismatch", f"Input or model coverage differs for {fixture_id}.")
-            vector = preprocessor.transform_one(request_text)
-            if not _vector_matches(vector, fixture["feature_vector"]):
-                raise PreparationError(STAGE, "feature_mismatch", f"Ordered feature vector differs for {fixture_id}.")
+            for fixture_id, request_text in SANITIZED_REQUESTS.items():
+                fixture = fixtures[fixture_id]
+                if fixture["request_text"] != request_text or fixture["models"].keys() != set(MODEL_IDS):
+                    raise PreparationError(STAGE, "fixture_identity_mismatch", f"Input or model coverage differs for {fixture_id}.")
+                vector = preprocessor.transform_one(request_text)
+                if not _vector_matches(vector, fixture["feature_vector"]):
+                    raise PreparationError(STAGE, "feature_mismatch", f"Ordered feature vector differs for {fixture_id}.")
 
-            for model_id in MODEL_IDS:
-                model = bundle.models[model_id]
-                handle = model.handle
-                if model.status != "ready" or model.source != "trained" or handle is None:
-                    raise PreparationError(STAGE, "model_unavailable", f"Cannot reopen trained model {model_id}.")
-                expected = fixture["models"][model_id]
-                context = f"{fixture_id} / {model_id}"
-                if not _vector_matches(handle.predict_proba(vector), expected["probabilities"]):
-                    raise PreparationError(STAGE, "probability_mismatch", f"Ordered probabilities differ for {context}.")
-                class_index, confidence = handle.predict(vector)
-                label = labels.by_index(class_index)
-                if (
-                    label.class_id != expected["class_id"] or label.display_label != expected["class_label"]
-                    or labels.classification_for(label.class_id) != expected["classification"]
-                    or handle.model_version != expected["model_version"]
-                ):
-                    raise PreparationError(STAGE, "prediction_mismatch", f"Class or model revision differs for {context}.")
-                if type(expected["confidence"]) not in (int, float) or not math.isclose(
-                    confidence, expected["confidence"], rel_tol=0.0, abs_tol=PARITY_ATOL,
-                ):
-                    raise PreparationError(STAGE, "confidence_mismatch", f"Confidence differs for {context}.")
+                for model_id in MODEL_IDS:
+                    model = bundle.models[model_id]
+                    handle = model.handle
+                    if model.status != "ready" or model.source != "trained" or handle is None:
+                        raise PreparationError(STAGE, "model_unavailable", f"Cannot reopen trained model {model_id}.")
+                    expected = fixture["models"][model_id]
+                    context = f"{fixture_id} / {model_id}"
+                    if not _vector_matches(handle.predict_proba(vector), expected["probabilities"]):
+                        raise PreparationError(STAGE, "probability_mismatch", f"Ordered probabilities differ for {context}.")
+                    class_index, confidence = handle.predict(vector)
+                    label = labels.by_index(class_index)
+                    if (
+                        label.class_id != expected["class_id"] or label.display_label != expected["class_label"]
+                        or labels.classification_for(label.class_id) != expected["classification"]
+                        or handle.model_version != expected["model_version"]
+                    ):
+                        raise PreparationError(STAGE, "prediction_mismatch", f"Class or model revision differs for {context}.")
+                    if type(expected["confidence"]) not in (int, float) or not math.isclose(
+                        confidence, expected["confidence"], rel_tol=0.0, abs_tol=PARITY_ATOL,
+                    ):
+                        raise PreparationError(STAGE, "confidence_mismatch", f"Confidence differs for {context}.")
     except PreparationError:
         raise
+    except ArtifactValidationError as exc:
+        raise PreparationError(STAGE, exc.code.lower(), exc.safe_message) from None
+    except FloatingPointError:
+        raise PreparationError(STAGE, "inference_failed", "Installed preprocessing or prediction failed numerically.") from None
     except (AttributeError, IndexError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
         raise PreparationError(STAGE, "invalid_fixtures", "Cannot read or evaluate the installed parity fixtures.") from None
