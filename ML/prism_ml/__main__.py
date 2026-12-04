@@ -82,6 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     costs = subparsers.add_parser("measure-winner-costs", help="Measure frozen winners and export validation and resource records.")
     benchmark = subparsers.add_parser("verify-m6-benchmark", help="Verify frozen M6 evidence and publish a replayable M7 handoff.")
     benchmark.add_argument("--held-out-dir", type=Path, required=True, help="Directory published by score-held-out.")
+    benchmark.add_argument("--scoring-id", required=True, help="Recorded SHA-256 printed by score-held-out.")
     benchmark.add_argument("--costs-dir", type=Path, required=True, help="Directory published by measure-winner-costs.")
     benchmark.add_argument("--bundle-id", required=True, help="Bundle v1 ID to associate with the verified evidence.")
     benchmark.add_argument("--benchmark", type=Path, help="Existing M6 benchmark.json to check. Omit to assemble it.")
@@ -254,11 +255,12 @@ def main(
             print(f"[selection] {report['reason']}: See {SELECTION_REPORT}.", file=sys.stderr)
             return 1
         elif args.command == "score-held-out":
-            score_held_out(
+            scoring_id = score_held_out(
                 args.freeze_dir, args.freeze_id, args.handoff_dir, args.split_dir, args.selected_dir, args.output_dir,
                 [sys.executable, "-m", "prism_ml", *arguments], source=source,
             )
             print(f"Held-out scoring complete. Evidence: {PREDICTIONS}, {HELD_OUT}.")
+            print(f"Held-out scoring ID: {scoring_id}")
             return 0
         elif args.command == "measure-winner-costs":
             measure_winner_costs(
@@ -270,7 +272,7 @@ def main(
         elif args.command == "verify-m6-benchmark":
             verify_m6_benchmark(
                 args.freeze_dir, args.freeze_id, args.handoff_dir, args.split_dir, args.selected_dir, args.output_dir,
-                held_out_dir=args.held_out_dir, costs_dir=args.costs_dir, bundle_id=args.bundle_id,
+                held_out_dir=args.held_out_dir, scoring_id=args.scoring_id, costs_dir=args.costs_dir, bundle_id=args.bundle_id,
                 benchmark=args.benchmark, source=source,
             )
             print(f"M6 benchmark verified. M7 handoff includes {BENCHMARK} and {VERIFICATION}.")

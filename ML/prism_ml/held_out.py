@@ -190,7 +190,7 @@ def held_out_record(
 def score_held_out(
     freeze_dir: Path, freeze_id: str, handoff_dir: Path, split_dir: Path, selected_dir: Path, output: Path,
     command: Sequence[str], *, source: SourceSpec,
-) -> None:
+) -> str:
     """Verify all identities before inference and publish the ledger and records together."""
     stage = "held_out"
     output = output.absolute()
@@ -250,7 +250,9 @@ def score_held_out(
                 ],
                 "sample_count": len(references), "files": {name: _sha256(staged / name) for name in (PREDICTIONS, HELD_OUT)},
             })
+            scoring_id = _sha256(staged / SCORING_REPORT)
             _publish(staged, output, stage=stage)
+            return scoring_id
     except OSError:
         raise PreparationError(stage, "filesystem_error", "Could not read or publish held-out evidence.") from None
     except (KeyError, TypeError, ValueError, FloatingPointError, OverflowError, RecursionError, ArtifactValidationError):

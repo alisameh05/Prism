@@ -30,7 +30,9 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             "--handoff-dir", self.handoff, "--split-dir", self.root / "split",
             "--selected-dir", self.selected,
         )
-        self.invoke("score-held-out", *self.common, "--output-dir", self.scoring)
+        scoring = self.invoke("score-held-out", *self.common, "--output-dir", self.scoring)
+        self.scoring_id = scoring.strip().split()[-1]
+        self.assertEqual(self.scoring_id, self.digest(self.scoring / "scoring.json"))
         self.invoke("measure-winner-costs", *self.common, "--output-dir", self.costs)
 
     @staticmethod
@@ -39,7 +41,7 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
 
     def verify(self, output, *extra, expected=0):
         return self.invoke(
-            "verify-m6-benchmark", *self.common, "--held-out-dir", self.scoring,
+            "verify-m6-benchmark", *self.common, "--held-out-dir", self.scoring, "--scoring-id", self.scoring_id,
             "--costs-dir", self.costs, "--bundle-id", "fixture-m7", "--output-dir", output,
             *extra, expected=expected,
         )
@@ -52,6 +54,7 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["bundle_id"], "fixture-m7")
         self.assertEqual(result["freeze_sha256"], self.freeze_id)
+        self.assertEqual(result["scoring_sha256"], self.scoring_id)
         for name, digest in result["files"].items():
             self.assertEqual(self.digest(output / name), digest)
         benchmark = output / "benchmark.json"
@@ -65,22 +68,21 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         self.invoke(*args)
         self.assertEqual((replay / "benchmark.json").read_bytes(), benchmark.read_bytes())
 
-        freeze = json.loads((output / "selection/freeze.json").read_bytes())
-        inputs = freeze["inputs"]
         installed = self.root / "installed"
         shutil.copytree(output / "shared", installed)
         shutil.copyfile(benchmark, installed / benchmark.name)
         models = {}
-        for winner in freeze["winners"]:
-            family, artifact = winner["family"], winner["artifact"]
+        for family, artifact in result["models"].items():
             name = f"{family}.npz"
-            shutil.copyfile(output / "selection" / artifact["path"], installed / name)
-            models[family] = {"model_version": winner["model_revision"], "path": name, "sha256": artifact["sha256"]}
+            shutil.copyfile(output / artifact["path"], installed / name)
+            models[family] = {"model_version": artifact["model_version"], "path": name, "sha256": artifact["sha256"]}
         manifest = {
             "bundle_schema_version": 1, "bundle_id": result["bundle_id"],
-            "dataset_revision": evidence["dataset_revision"], "split_ids": inputs["split_ids"],
-            "feature_schema_version": inputs["feature_schema_version"], "label_schema_version": inputs["label_schema_version"],
-            "models": models, "shared": inputs["shared"],
+            "dataset_revision": result["source_identity"]["wamm_revision"], "split_ids": result["split_ids"],
+            "feature_schema_version": evidence["feature_schema_version"], "label_schema_version": evidence["label_schema_version"],
+            "models": models,
+            "shared": {name: {"path": f"{name}.json", "sha256": result["files"][f"shared/{name}.json"]}
+                       for name in ("labels", "preprocessor")},
             "benchmark": {"path": benchmark.name, "sha256": self.digest(benchmark)},
         }
         (installed / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -96,7 +98,7 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             self.assertEqual(held_out["status"], "current")
             self.assertEqual(held_out["result"]["metrics"], evidence["held_out"][family]["metrics"])
 
-    def assert_rejected(self, path, change, reason, *, digest_report=None, verify_args=()):
+    def assert_rejected(self, path, change, reason, *, digest_report=None, verify_args=(), repin_scoring=False):
         original = path.read_bytes()
         report_bytes = digest_report.read_bytes() if digest_report else None
         output = self.root / "rejected"
@@ -106,6 +108,8 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                 report = json.loads(report_bytes)
                 report["files"][path.name] = self.digest(path)
                 digest_report.write_text(json.dumps(report), encoding="utf-8")
+            if repin_scoring:
+                verify_args = (*verify_args, "--scoring-id", self.digest(self.scoring / "scoring.json"))
             self.assertIn(reason, self.verify(output, *verify_args, expected=1))
             self.assertFalse(output.exists())
         finally:
@@ -141,6 +145,10 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                     return
             self.fail("Fixture requires different reference classes.")
 
+        self.assert_rejected(
+            self.scoring / "predictions.jsonl", change_ledger(change_reference), "evidence_digest_mismatch",
+            digest_report=self.scoring / "scoring.json",
+        )
         for change in (
             change_reference,
             lambda rows: rows.__setitem__(0, rows[1]),
@@ -151,23 +159,30 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             with self.subTest(ledger_change=change):
                 self.assert_rejected(
                     self.scoring / "predictions.jsonl", change_ledger(change), "ledger_mismatch",
-                    digest_report=self.scoring / "scoring.json",
+                    digest_report=self.scoring / "scoring.json", repin_scoring=True,
                 )
         self.assert_rejected(
             self.scoring / "scoring.json", change_json(lambda record: record.update(status="interrupted")), "export_mismatch",
+            repin_scoring=True,
         )
         self.assert_rejected(
             self.scoring / "held_out.json",
             change_json(lambda record: record["held_out"][family]["confusion_matrix"]["counts"][0].__setitem__(0, 999)),
-            "held_out_mismatch", digest_report=self.scoring / "scoring.json",
+            "held_out_mismatch", digest_report=self.scoring / "scoring.json", repin_scoring=True,
         )
 
         # This numeric change has the same nearest binary float as the original score.
-        def extend_score(payload):
-            return re.sub(rb'("accuracy": \d+\.\d+)', rb'\g<1>000000000000000000001', payload, count=1)
+        def extra_precision(payload, field):
+            pattern = rb'("' + field + rb'": \d+\.\d+)'
+            changed, count = re.subn(pattern, rb'\g<1>000000000000000000001', payload, count=1)
+            self.assertEqual(count, 1)
+            self.assertEqual(json.loads(changed), json.loads(payload))
+            return changed
 
         for change in (
-            extend_score,
+            lambda payload: extra_precision(payload, b"accuracy"),
+            lambda payload: payload.decode("utf-8").encode("utf-16"),
+            lambda payload: b"\xef\xbb\xbf" + payload,
             change_json(lambda record: record["models"][family].update(model_version="other-winner")),
             change_json(lambda record: record["held_out"][family]["confusion_matrix"]["row_shares"][0].__setitem__(0, 0.999)),
         ):
@@ -175,6 +190,13 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                 self.assert_rejected(benchmark, change, "benchmark_mismatch", verify_args=("--benchmark", benchmark))
 
         raw_costs = self.costs / "winner_costs.json"
+        self.assert_rejected(
+            raw_costs, lambda payload: extra_precision(payload, b"fit_wall_seconds"), "fit_or_artifact_mismatch",
+        )
+        for change in ({"system": "Invented OS"}, {"physical_ram_source": "unrecognized"}):
+            self.assert_rejected(
+                raw_costs, change_json(lambda record: record["timing_conditions"].update(change)), "timing_conditions_mismatch",
+            )
         for key in ("fit_wall_seconds", "peak_ram_bytes"):
             self.assert_rejected(
                 raw_costs, change_json(lambda record: record["models"][family]["fit"]["resources"].__setitem__(key, 0)),

@@ -1,6 +1,6 @@
 """Verify the M6 exports and publish the evidence M7 needs to assemble a bundle."""
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import shutil
@@ -20,7 +20,7 @@ from .held_out import (
 )
 from .measure_baselines import save_evidence
 from .validation_selection import FREEZE_REPORT, SELECTION_REPORT, _sha256
-from .winner_costs import COMPUTATIONAL, VALIDATION, WINNER_COSTS, _fit_record
+from .winner_costs import COMPUTATIONAL, FIT_JOURNAL_FIELDS, VALIDATION, WINNER_COSTS, _fit_record
 
 BENCHMARK = "benchmark.json"
 VERIFICATION = "verification.json"
@@ -41,7 +41,8 @@ def _invalid_constant(_: str) -> Any:
 
 def _read_object(data: bytes | str, *, exact: bool = False) -> dict[str, Any]:
     result = json.loads(
-        data, object_pairs_hook=_unique_object, parse_constant=_invalid_constant, parse_float=Decimal if exact else float,
+        data.decode("utf-8") if isinstance(data, bytes) else data,
+        object_pairs_hook=_unique_object, parse_constant=_invalid_constant, parse_float=Decimal if exact else float,
     )
     if not isinstance(result, dict):
         raise ValueError("Expected a JSON object.")
@@ -49,6 +50,8 @@ def _read_object(data: bytes | str, *, exact: bool = False) -> dict[str, Any]:
 
 
 def _same_json(left: Any, right: Any) -> bool:
+    if isinstance(right, Decimal) and type(left) is int:
+        return left == right
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
@@ -58,11 +61,18 @@ def _same_json(left: Any, right: Any) -> bool:
     return bool(left == right)
 
 
+def _exact_record(expected: dict[str, Any]) -> dict[str, Any]:
+    return _read_object(json.dumps(expected, allow_nan=False), exact=True)
+
+
 def _expect_json(path: Path, expected: dict[str, Any], *, reason: str) -> None:
     # Decode decimals without first rounding them to binary floats. The expected
     # values use the numeric representations the v1 JSON exporter actually writes.
-    decoded_expected = _read_object(json.dumps(expected, allow_nan=False), exact=True)
-    if not _same_json(_read_object(path.read_bytes(), exact=True), decoded_expected):
+    try:
+        matches = _same_json(_read_object(path.read_bytes(), exact=True), _exact_record(expected))
+    except (ValueError, InvalidOperation):
+        matches = False
+    if not matches:
         raise PreparationError(STAGE, reason, "Exported evidence differs from the independently rebuilt record.")
 
 
@@ -78,9 +88,10 @@ def _copy_component(source: Path, destination: Path, name: str, *, digest: str |
 
 def _stage_export(
     source: Path, destination: Path, report_name: str, version_key: str,
-    binding: dict[str, Any], expected_files: tuple[str, ...],
+    binding: dict[str, Any], expected_files: tuple[str, ...], *, report_digest: str | None = None, exact: bool = False,
 ) -> dict[str, Any]:
-    report = _read_object(_copy_component(source, destination, report_name).read_bytes())
+    report_path = _copy_component(source, destination, report_name, digest=report_digest)
+    report = _read_object(report_path.read_bytes(), exact=exact)
     if (
         type(report[version_key]) is not int or report[version_key] != 1 or report["status"] != "complete"
         or any(not _same_json(report[key], value) for key, value in binding.items())
@@ -105,7 +116,7 @@ def _replay(report: dict[str, Any]) -> dict[str, Any]:
 
 def verify_m6_benchmark(
     freeze_dir: Path, freeze_id: str, handoff_dir: Path, split_dir: Path, selected_dir: Path, output: Path,
-    *, held_out_dir: Path, costs_dir: Path, bundle_id: str, benchmark: Path | None, source: SourceSpec,
+    *, held_out_dir: Path, scoring_id: str, costs_dir: Path, bundle_id: str, benchmark: Path | None, source: SourceSpec,
 ) -> None:
     """Publish only after frozen identities, predictions, measurements and the v1 benchmark agree."""
     try:
@@ -116,23 +127,26 @@ def verify_m6_benchmark(
         if any(output.is_relative_to(directory.resolve()) for directory in inputs):
             raise PreparationError(STAGE, "output_inside_input", "Keep the M7 handoff outside the input directories.")
         require_non_empty_str(bundle_id, "BUNDLE_ID_INVALID", "A bundle ID is required.").encode("utf-8")
+        require_sha256_hex(scoring_id, "SCORING_ID_INVALID", "A scoring SHA-256 is required.")
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".m6-verification-", dir=output.parent) as scratch:
             staged = Path(scratch) / "publish"
             _verify_and_stage(
                 staged, output, freeze_dir, freeze_id, handoff_dir, split_dir, selected_dir,
-                held_out_dir, costs_dir, bundle_id, benchmark, source,
+                held_out_dir, scoring_id, costs_dir, bundle_id, benchmark, source,
             )
             _publish(staged, output, stage=STAGE)
     except OSError:
         raise PreparationError(STAGE, "filesystem_error", "Could not read or publish the M6 handoff.") from None
-    except (ArtifactValidationError, KeyError, TypeError, ValueError, IndexError, OverflowError, RecursionError, AttributeError):
+    except (ArtifactValidationError, KeyError, TypeError, ValueError, IndexError, OverflowError, RecursionError,
+            AttributeError, InvalidOperation):
         raise PreparationError(STAGE, "invalid_verification_input", "Could not verify the supplied M6 evidence.") from None
 
 
 def _verify_and_stage(
     staged: Path, output: Path, freeze_dir: Path, freeze_id: str, handoff_dir: Path, split_dir: Path,
-    selected_dir: Path, held_out_dir: Path, costs_dir: Path, bundle_id: str, benchmark: Path | None, source: SourceSpec,
+    selected_dir: Path, held_out_dir: Path, scoring_id: str, costs_dir: Path, bundle_id: str, benchmark: Path | None,
+    source: SourceSpec,
 ) -> None:
     selection = staged / "selection"
     shared = staged / "shared"
@@ -149,17 +163,20 @@ def _verify_and_stage(
         _copy_component(selected_dir, shared, ref["path"], digest=ref["sha256"])
     preprocessor = _load_preprocessor(shared, inputs, stage=STAGE)
     class_ids = inputs["class_order"]
-    versions, models, artifact_sizes, fits = {}, {}, {}, {}
+    models, fits = {}, {}
     for winner in freeze["winners"]:
         family, artifact = winner["family"], winner["artifact"]
         _copy_component(freeze_dir, selection, artifact["path"], digest=artifact["sha256"])
         journal = Path(artifact["path"]).with_name("fit.json").as_posix()
-        _copy_component(freeze_dir, selection, journal)
+        journal_path = _copy_component(freeze_dir, selection, journal)
+        _expect_json(journal_path, {key: winner[key] for key in FIT_JOURNAL_FIELDS}, reason="fit_or_artifact_mismatch")
         loaded = _load_winner(selection, winner, len(preprocessor.feature_names), len(class_ids), stage=STAGE)
-        artifact_sizes[family] = loaded.serialized_bytes
         fits[family] = _fit_record(selection, winner, freeze["measurement"])
-        versions[family] = winner["model_revision"]
-        models[family] = {**artifact, "path": f"selection/{artifact['path']}", "model_version": versions[family]}
+        models[family] = {
+            "path": f"selection/{artifact['path']}", "sha256": artifact["sha256"],
+            "bytes": loaded.serialized_bytes, "model_version": winner["model_revision"],
+        }
+    versions = {family: model["model_version"] for family, model in models.items()}
 
     split = _verify_evaluation_split(split_dir, handoff_dir, inputs, source, stage=STAGE)
     test_rows = split.read_test_rows()
@@ -183,7 +200,7 @@ def _verify_and_stage(
         **binding, "split_id": test_split_id, "source_identity": split.handoff.source_identity,
         "grouped_rows_sha256": split.handoff.artifact_digests[split.handoff.grouped_rows_path.name],
         "sample_count": len(references),
-    }, (PREDICTIONS, HELD_OUT))
+    }, (PREDICTIONS, HELD_OUT), report_digest=scoring_id)
     with (scoring / PREDICTIONS).open(encoding="utf-8") as ledger:
         held_out, detail = rebuild_held_out(
             (_read_object(line) for line in ledger), references, class_ids, versions, test_split_id, dataset_revision,
@@ -192,12 +209,18 @@ def _verify_and_stage(
 
     raw_costs = _stage_export(costs_dir, costs, WINNER_COSTS, "measurement_version", {
         **binding, "dataset_revision": dataset_revision, "scoring_protocol": freeze["scoring_protocol"],
-    }, (VALIDATION, COMPUTATIONAL))
+    }, (VALIDATION, COMPUTATIONAL), exact=True)
+    for winner in freeze["winners"]:
+        family = winner["family"]
+        measurements = raw_costs["models"][family]
+        artifact = {**winner["artifact"], "bytes": models[family]["bytes"]}
+        if not _same_json(measurements["fit"], _exact_record(fits[family])) or not _same_json(measurements["artifact"], artifact):
+            raise PreparationError(STAGE, "fit_or_artifact_mismatch", "Raw measurements differ from the winning fit or model file.")
     old_validation = _read_object((costs / VALIDATION).read_bytes())["validation"]
     inference_os = old_validation[next(iter(versions))]["measurement_conditions"]["software_versions"]["os"]
     validation, computational = rebuild_measurements(
         raw_costs, freeze, {"test": test_rows.row_ids, "validation": validation_members},
-        fits, artifact_sizes, inference_os,
+        fits, models, inference_os,
     )
     _expect_json(costs / VALIDATION, {"validation": validation}, reason="validation_mismatch")
     _expect_json(costs / COMPUTATIONAL, {"computational": computational}, reason="computational_mismatch")
@@ -218,7 +241,7 @@ def _verify_and_stage(
     _expect_json(staged / BENCHMARK, expected, reason="benchmark_mismatch")
 
     save_evidence(staged / VERIFICATION, {
-        "verification_version": 1, "status": "verified", "bundle_id": bundle_id, **binding,
+        "verification_version": 1, "status": "verified", "bundle_id": bundle_id, "scoring_sha256": scoring_id, **binding,
         "source_identity": inputs["source_identity"], "split_ids": split.split_ids,
         "split_membership": inputs["split_membership"], "models": models, "held_out_details": detail,
         "files": {path.relative_to(staged).as_posix(): _sha256(path) for path in sorted(staged.rglob("*")) if path.is_file()},
@@ -232,6 +255,7 @@ def _verify_and_stage(
                     "--freeze-dir", str(output / selection.name), "--freeze-id", freeze_id,
                     "--handoff-dir", str(handoff_dir.resolve()), "--split-dir", str(split_dir.resolve()),
                     "--selected-dir", str(output / shared.name), "--held-out-dir", str(output / scoring.name),
+                    "--scoring-id", scoring_id,
                     "--costs-dir", str(output / costs.name), "--benchmark", str(output / BENCHMARK),
                     "--output-dir", str(output.with_name(f"{output.name}-replay")),
                 ],

@@ -8,6 +8,12 @@ from .benchmark_classification import STAGE, rebuild_classification
 from .data_prep.wamm import PreparationError
 from .validation_selection import TIMING_PLAN
 
+RAM_SOURCES = {
+    "Windows": {"GetPhysicallyInstalledSystemMemory": True, "GlobalMemoryStatusEx": False},
+    "Linux": {"MemTotal": False},
+    "Darwin": {"hw.memsize": True},
+}
+
 
 def _checked_samples(
     timing: dict[str, Any], sample_count: int, batch_size: int, plan: dict[str, Any],
@@ -47,27 +53,35 @@ def _latency(samples: list[dict[str, int]]) -> dict[str, dict[str, float]]:
 
 def rebuild_measurements(
     raw: dict[str, Any], freeze: dict[str, Any], member_keys: dict[str, tuple[str, ...]],
-    fits: dict[str, dict[str, Any]], artifact_sizes: dict[str, int], inference_os: str,
+    fits: dict[str, dict[str, Any]], models: dict[str, dict[str, Any]], inference_os: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Check the raw measurement journals against the freeze, then rebuild v1 records."""
     inputs = freeze["inputs"]
     plan = freeze["timing_plan"]
     environment = raw["timing_conditions"]
+    system = environment["system"]
+    release = environment["release"]
+    os_prefix = "macOS-" if system == "Darwin" else f"{system}-{release}-"
+    # Earlier v1 journals only retained system and release. They can still
+    # corroborate the OS built into the export, except for the Darwin version.
+    actual_os = environment.get("platform", inference_os)
     if (
         plan != TIMING_PLAN or raw["timing_plan"] != plan or raw["duration_unit"] != "ns"
         or environment["thread_settings"] != plan["thread_settings"]
         or type(environment["physical_ram_bytes"]) is not int or environment["physical_ram_bytes"] <= 0
-        or not isinstance(inference_os, str) or not inference_os.strip()
+        or not isinstance(actual_os, str) or not actual_os.startswith(os_prefix) or actual_os != inference_os
+        or any(not isinstance(environment[key], str) or not environment[key].strip()
+               for key in ("processor", "python", "numpy", "release"))
     ):
         raise PreparationError(STAGE, "timing_conditions_mismatch", "Raw timing conditions differ from the frozen protocol.")
     ram = environment["physical_ram_bytes"]
-    installed = environment["physical_ram_source"] in {"GetPhysicallyInstalledSystemMemory", "hw.memsize"}
-    if environment["installed_ram_bytes"] != (ram if installed else None):
+    installed = RAM_SOURCES.get(system, {}).get(environment["physical_ram_source"])
+    if installed is None or environment["installed_ram_bytes"] != (ram if installed else None):
         raise PreparationError(STAGE, "timing_conditions_mismatch", "Recorded physical RAM readings are inconsistent.")
     ram_kind = "installed RAM" if installed else "OS-visible physical RAM"
     conditions = {
         "hardware": f"{environment['processor']}, {ram} bytes {ram_kind}",
-        "software_versions": {"os": inference_os, "python": environment["python"], "numpy": environment["numpy"]},
+        "software_versions": {"os": actual_os, "python": environment["python"], "numpy": environment["numpy"]},
         "timing_protocol": json.dumps(plan, sort_keys=True),
     }
     split_ids = inputs["split_ids"]
@@ -97,13 +111,7 @@ def rebuild_measurements(
         family = winner["family"]
         measurements = raw["models"][family]
         fit = fits[family]
-        model_bytes = artifact_sizes[family]
-        if (
-            json.dumps(measurements["fit"], sort_keys=True) != json.dumps(fit, sort_keys=True)
-            or json.dumps(measurements["artifact"], sort_keys=True)
-            != json.dumps({**winner["artifact"], "bytes": model_bytes}, sort_keys=True)
-        ):
-            raise PreparationError(STAGE, "fit_or_artifact_mismatch", "Raw measurements differ from the winning fit or model file.")
+        model_bytes = models[family]["bytes"]
         timings = measurements["timings"]
         validation_samples = _checked_samples(
             timings["validation_latency"], timed_counts["validation"], plan["single_request_batch_size"], plan,

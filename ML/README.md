@@ -454,12 +454,12 @@ Replay the recorded command from its `working_directory` with a fresh `--output-
 
 ## Verify the M6 benchmark and export the M7 handoff
 
-From `ML/`, use the same recorded freeze digest, original M1 handoff and frozen M2 split. Choose the bundle ID that M7 will use in the Bundle v1 manifest.
+From `ML/`, use the same recorded freeze digest, original M1 handoff and frozen M2 split. Record the scoring ID printed by `score-held-out`. For an earlier scoring export, record the SHA-256 of its original `scoring.json`. Choose the bundle ID that M7 will use in the Bundle v1 manifest.
 
 ```powershell
 & $prismPython -m prism_ml verify-m6-benchmark --freeze-dir $freezeDir --freeze-id $freezeId `
     --handoff-dir $handoffDir --split-dir $splitDir --selected-dir runs/m2-118-qualified-01/selected `
-    --held-out-dir runs/m6-held-out-01 --costs-dir runs/m6-winner-costs-01 `
+    --held-out-dir runs/m6-held-out-01 --scoring-id $scoringId --costs-dir runs/m6-winner-costs-01 `
     --bundle-id prism-wamm-v1 --output-dir runs/m6-verified-01
 ```
 
