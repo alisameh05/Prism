@@ -1,0 +1,201 @@
+{
+  "status": "qualified",
+  "qualified_on": "2026-12-04",
+  "installer_revision": "31325120a48cb56b4454019945f955b82af4a65b",
+  "python": "3.13.7",
+  "numpy": "2.4.4",
+  "openblas_num_threads": 1,
+  "inputs": {
+    "m1_handoff": {
+      "directory": "data/processed/m1-88-a",
+      "file": "handoff.json",
+      "sha256": "b5f414a3a04f7643aa2f3fb7cc3011aaf37e25fafd6d77901865b1a5bb537b20"
+    },
+    "m2_split": {
+      "directory": "runs/m2-115-split-a",
+      "file": "split_manifest.json",
+      "sha256": "a5c07c309fa2a87ec6ac89e395d1ab2faf9f6b8416ac6131b125fece853e6030"
+    },
+    "m2_training_budget": {
+      "directory": "runs/m2-118-qualified-01",
+      "file": "training_budget_log.json",
+      "sha256": "4f56955d1ee9a6820fb3ddf93df2e9f085d7c2bafd7352929181c80bbfb5f6a5"
+    },
+    "m5_qualification": {
+      "directory": "runs/m5-173-wamm",
+      "file": "qualification.json",
+      "sha256": "745102b301c64eb03d52789331b5487c46abb349c568029fd78e88d674fceb76"
+    },
+    "m6_verification": {
+      "directory": "runs/m6-187-wamm-qualified/verified",
+      "file": "verification.json",
+      "sha256": "6e6c53d5d9d28e11d65991f851c762092fc62a2556f26b41cfa342231b67b6ed"
+    },
+    "wamm_source": {
+      "wamm_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+      "expected_git_blob": "c139f63166eaa8337301285f9adf3cbb398660e7",
+      "observed_git_blob": "c139f63166eaa8337301285f9adf3cbb398660e7",
+      "archive_sha256": "2631c31b8f4bdc389365274e6f22d9753534ef1e2eab52f3d1fd20c4f6bc65c9"
+    },
+    "m6_inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+    "m6_freeze_sha256": "a912f000d26f883afc9eb0dac6076d615757d94d4550c03d8d4eb8344dc1014f",
+    "m6_benchmark_sha256": "82bab86cef3a13ad5aa7ba6ca278c5b083d30eab35ef1dc5961298fd885decac",
+    "m6_winners": {
+      "logistic_regression": {
+        "path": "selection/candidates/logistic_regression/baseline/model.npz",
+        "sha256": "0e7c613fde92f2af22f0fc8f04a6b434fce1af14b70630bb82a6c75f2bb0b282",
+        "bytes": 3172,
+        "model_version": "sha256:9a1ccf5277b52511106e76bf66ae0485e04f08cffc60219b06266f0498197532"
+      },
+      "decision_tree": {
+        "path": "selection/candidates/decision_tree/deeper/model.npz",
+        "sha256": "adbbac482f56e8060c329a8dc22191d82fa13d41bd2da56a729740243cdb471f",
+        "bytes": 117044,
+        "model_version": "sha256:9728e8bf5964f2c7ef30596e6264107940803bad07961f9ae9968688ae63801c"
+      },
+      "ann": {
+        "path": "selection/candidates/ann/baseline/model.npz",
+        "sha256": "4022acbe5e58078cee09760140d869ae7cc2f22c0b83ff6c8e011f2cc9cf2ec0",
+        "bytes": 12898,
+        "model_version": "sha256:e634603bc62b8de163b5fd49106b8b629df599a48cc6406a1a76fb5b6e32c3a8"
+      }
+    },
+    "m5_study_sha256": {
+      "ann-optimizers": "fe0a10de968b6dfba00f7d3407acff9c392c85b6adee28a604878e7997e1b80f",
+      "l2-regularization": "d725ef5fd690724cc2e615819e458a7c7a3353865fd546f68480f2faeaf418e7",
+      "ann-widths": "b20b9d6ebf9b5a24bb5dbe841dba4f941ff965de95d5ec7f637c3c30b4878d05",
+      "tree-complexity": "1c89d678277a8de93756803063db6c081e99b881aae4bb6817d9a28e29952816"
+    }
+  },
+  "replay": {
+    "working_directory": "ML",
+    "argv": [
+      "-m",
+      "prism_ml",
+      "install-offline",
+      "--m6-handoff-dir",
+      "runs/m6-187-wamm-qualified/verified",
+      "--verification-id",
+      "6e6c53d5d9d28e11d65991f851c762092fc62a2556f26b41cfa342231b67b6ed",
+      "--m5-evidence-dir",
+      "runs/m5-173-wamm",
+      "--m5-qualification-id",
+      "745102b301c64eb03d52789331b5487c46abb349c568029fd78e88d674fceb76",
+      "--dataset-handoff-dir",
+      "data/processed/m1-88-a",
+      "--split-dir",
+      "runs/m2-115-split-a",
+      "--training-budget-dir",
+      "runs/m2-118-qualified-01",
+      "--install-dir",
+      "runs/m7-200-wamm-install"
+    ]
+  },
+  "generation_id": "0bdaf7ea9248d34dab1f984f4901aa56a1332d7616ea7e281683a101798de393",
+  "checks": {
+    "clean_install_cli_exit_status": 0,
+    "clean_install_replay_matched_generation": true,
+    "qualified_export_notebook_clean_kernel": "passed",
+    "frozen_test_membership_and_csv_round_trip": "passed",
+    "standalone_verify_samples_cli_exit_status": 0,
+    "standalone_verify_parity_cli_exit_status": 0,
+    "m6_benchmark_fields_preserved": "passed",
+    "original_m5_study_digests": "passed",
+    "backend_readiness_benchmark_and_bulk_validation": "passed",
+    "indexed_http_download_bytes": "passed"
+  },
+  "inspection": {
+    "bundle_id": "prism-wamm-v1",
+    "dataset_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+    "split_ids": {
+      "train": "b5c963e646054ac8f759e4f59cb85a57706810c2cb87707482e17fb88332b8e2",
+      "validation": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+      "test": "4aaaae1aa97d20fb3d38e2fff00326725b8a3fd790bd29887d421c6dffb00e99"
+    },
+    "sha256": {
+      "manifest": "e18b16c946f891d184d8db3c86092cbdded042c0829620ad6b67456b5c4337db",
+      "benchmark": "a479f046959bb21ca9b0b5ec09c73507150060867809994867a72223b6f50f91",
+      "demo_csv": "a0fcf5ee9191f46a97748e7d8fbd4c7f2b9b01d93a969f2c468836285111778c",
+      "parity_fixtures": "93899cb2020fdce7db13eb543700c79cec6eb350ee4c4ae6a4ece671ee03e91c"
+    },
+    "trained_readiness": [
+      {
+        "model_id": "logistic_regression",
+        "status": "ready",
+        "model_version": "sha256:9a1ccf5277b52511106e76bf66ae0485e04f08cffc60219b06266f0498197532",
+        "source": "trained"
+      },
+      {
+        "model_id": "decision_tree",
+        "status": "ready",
+        "model_version": "sha256:9728e8bf5964f2c7ef30596e6264107940803bad07961f9ae9968688ae63801c",
+        "source": "trained"
+      },
+      {
+        "model_id": "ann",
+        "status": "ready",
+        "model_version": "sha256:e634603bc62b8de163b5fd49106b8b629df599a48cc6406a1a76fb5b6e32c3a8",
+        "source": "trained"
+      }
+    ],
+    "held_out_samples": {
+      "status": "ready",
+      "sample_pack_id": "sha256:c92ed843efce08cb443a3b5edf913b7fc3b36b3152b64a7b1e38f6de8f1a0c80",
+      "split_id": "4aaaae1aa97d20fb3d38e2fff00326725b8a3fd790bd29887d421c6dffb00e99",
+      "reference_class_counts": {
+        "normal": 1,
+        "code_injection": 1,
+        "command_injection": 1,
+        "cross_site_scripting": 1,
+        "os_command_injection": 1,
+        "path_traversal": 1,
+        "server_side_request_forgery": 1,
+        "server_side_template_injection": 1,
+        "sql_injection": 1
+      },
+      "csv_usable_records": 9,
+      "csv_rejected_records": 0
+    },
+    "benchmark": {
+      "status": "ready",
+      "recommended_model_ids": [
+        "decision_tree"
+      ],
+      "held_out_comparison": "current",
+      "computational": {
+        "logistic_regression": "current",
+        "decision_tree": "current",
+        "ann": "current"
+      },
+      "dataset_preparation": "current",
+      "experiments": "current",
+      "experiment_records": 5,
+      "indexed_downloads": 15,
+      "indexed_downloads_sha256": "1a1e6450bae9038c3df3858f41ff8dd51714a8ebba373d25d01d75976567615b"
+    },
+    "parity": {
+      "logistic_regression": {
+        "status": "passed",
+        "fixtures": [
+          "get-status",
+          "post-note"
+        ]
+      },
+      "decision_tree": {
+        "status": "passed",
+        "fixtures": [
+          "get-status",
+          "post-note"
+        ]
+      },
+      "ann": {
+        "status": "passed",
+        "fixtures": [
+          "get-status",
+          "post-note"
+        ]
+      }
+    }
+  },
+  "i1_parity_fixtures": "bundle_v1/evidence/parity_fixtures.json"
+}

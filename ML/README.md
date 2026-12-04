@@ -493,6 +493,8 @@ Set `PRISM_INSTALL_DIR` to the absolute installation root and start or restart t
 
 Keep installations local because the samples contain original request text. Older generations remain on disk for processes that opened them before replacement. Leave the active generation and any generation in use in place when removing old generations or abandoned `.stage-*` directories.
 
+The [M7 WAMM qualification](../docs/PHASE_M7_QUALIFICATION.md) records the verified generation, clean-install replay and downstream I1 inputs. The [M7 notebook](notebooks/README.md#m7-bundle-export-and-offline-parity) demonstrates a fixture export and can reopen the qualified installation offline.
+
 ## Install Bundle v1 from a verified M6 handoff
 
 From `ML/`, supply the verified handoff directory and the `verification.json` SHA-256 recorded when M6 completed. For the reviewer bundle, also supply the M5 qualification directory and its `qualification.json` SHA-256. The example uses the retained [M6 WAMM benchmark](../docs/PHASE_M6_QUALIFICATION.md#verification-and-handoff) and [M5 WAMM study exports](../docs/PHASE_M5_QUALIFICATION.md#evidence-handoff).
