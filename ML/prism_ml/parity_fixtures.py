@@ -114,7 +114,13 @@ def read_parity_fixtures(
                 raise PreparationError(STAGE, "feature_mismatch", f"Invalid expected feature vector for {fixture_id}.")
             models = fixture.get("models")
             if not isinstance(models, dict) or models.keys() != set(MODEL_IDS):
-                raise PreparationError(STAGE, "fixture_model_coverage_mismatch", f"Model coverage differs for {fixture_id}.")
+                available = models if isinstance(models, dict) else {}
+                missing = [model_id for model_id in MODEL_IDS if model_id not in available]
+                message = (
+                    f"Missing model expectations for {fixture_id} / {', '.join(missing)}."
+                    if missing else f"Model coverage differs for {fixture_id}."
+                )
+                raise PreparationError(STAGE, "fixture_model_coverage_mismatch", message)
             for model_id in MODEL_IDS:
                 expected = models[model_id]
                 context = f"{fixture_id} / {model_id}"

@@ -1,22 +1,27 @@
-"""Verify the installed fixture matrix against the production API's model registry."""
+"""Compare the production preprocessor and prediction API with frozen training expectations."""
 
 from dataclasses import dataclass
 import hashlib
+import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal, TypedDict
 import warnings
+
+from httpx import RequestError
+import numpy as np
 
 from backend.config import load_settings
 from backend.main import create_app
 from backend.services.registry import ModelRegistry
 from backend.storage import StorageError
-from core.contracts import MODEL_IDS, require_non_empty_str, require_sha256_hex
+from core.contracts import MODEL_IDS, PARITY_ATOL, require_non_empty_str, require_sha256_hex
+from core.features import Preprocessor
 
 from .benchmark_verification import _read_object
 from .data_prep.wamm import PreparationError
-from .parity_fixtures import read_parity_fixtures
+from .parity_fixtures import SANITIZED_REQUESTS, _vector_matches, read_parity_fixtures
 
 
 STAGE = "verify-served-installation"
@@ -35,6 +40,13 @@ class QualificationReceipt:
     bundle_id: str
     fixture_sha256: str
     model_versions: dict[str, str]
+
+
+class PairOutcome(TypedDict):
+    fixture_id: str
+    model_id: str
+    status: Literal["not_attempted", "passed", "failed"]
+    failed_fields: list[str]
 
 
 def _index_models(rows: Any, failure: str) -> dict[str, dict[str, Any]]:
@@ -100,9 +112,61 @@ def _verify_model_registry(client: TestClient, versions: dict[str, str]) -> list
     return verified
 
 
+def _check_features(preprocessor: Preprocessor, fixture: dict[str, Any]) -> bool:
+    try:
+        # The fixture reader already validates feature names, order and finite expected values.
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            vector = preprocessor.transform_one(fixture["request_text"])
+            return _vector_matches(vector, fixture["feature_vector"])
+    except (ArithmeticError, ValueError):
+        return False
+
+
+def _prediction_differences(
+    client: TestClient, model_id: str, request_text: str, expected: dict[str, Any],
+) -> list[str]:
+    try:
+        response = client.post("/api/v1/predictions", json={"model_id": model_id, "request_text": request_text})
+    except RequestError:
+        return ["http_response"]
+    if response.status_code != 200:
+        return ["http_status"]
+    try:
+        body = _read_object(response.content)
+    except (RecursionError, ValueError):
+        return ["response_json"]
+
+    fields = {
+        "model_id": model_id,
+        "model_version": expected["model_version"],
+        "source": "trained",
+        "class_id": expected["class_id"],
+        "class_label": expected["class_label"],
+        "classification": expected["classification"],
+    }
+    differences = [field for field, value in fields.items() if body.get(field) != value]
+    confidence = body.get("confidence")
+    if (
+        not isinstance(confidence, (int, float))
+        or isinstance(confidence, bool)
+        or not 0 <= confidence <= 1
+        or not math.isclose(confidence, expected["confidence"], rel_tol=0, abs_tol=PARITY_ATOL)
+    ):
+        differences.append("confidence")
+    return differences
+
+
 def verify_served_installation(install_dir: Path, receipt_path: Path) -> dict[str, Any]:
-    """Start the configured application and bind its registry and fixtures to the M7 receipt."""
+    """Verify every required fixture and family against the receipt-bound installation."""
     receipt = _read_receipt(receipt_path)
+    pairs: dict[tuple[str, str], PairOutcome] = {
+        (fixture_id, model_id): {
+            "fixture_id": fixture_id, "model_id": model_id, "status": "not_attempted", "failed_fields": [],
+        }
+        for fixture_id in SANITIZED_REQUESTS for model_id in MODEL_IDS
+    }
+    feature_checks = []
+    failure = None
     try:
         with TemporaryDirectory(prefix="prism-served-installation-") as scratch:
             try:
@@ -134,25 +198,45 @@ def verify_served_installation(install_dir: Path, receipt_path: Path) -> dict[st
                         settings.bundle_dir, receipt.bundle_id, model.preprocessor.feature_names,
                         model.label_map, expected_sha256=receipt.fixture_sha256,
                     )
+                    for fixture_id, fixture in fixtures.items():
+                        for model_id, version in receipt.model_versions.items():
+                            if fixture["models"][model_id]["model_version"] != version:
+                                raise PreparationError(
+                                    STAGE, "fixture_revision_mismatch",
+                                    f"Fixture model_version differs for {fixture_id} / {model_id}.",
+                                )
                 except PreparationError as exc:
-                    raise PreparationError(STAGE, exc.reason, exc.safe_message) from None
-                for fixture_id, fixture in fixtures.items():
-                    for model_id, version in receipt.model_versions.items():
-                        if fixture["models"][model_id]["model_version"] != version:
-                            raise PreparationError(
-                                STAGE, "fixture_revision_mismatch", f"Fixture revision differs for {fixture_id} / {model_id}.",
-                            )
+                    failure = {"reason": exc.reason, "message": exc.safe_message}
+                else:
+                    for fixture_id, fixture in fixtures.items():
+                        features_match = _check_features(model.preprocessor, fixture)
+                        feature_checks.append({"fixture_id": fixture_id, "status": "passed" if features_match else "failed"})
+                        for model_id, expected in fixture["models"].items():
+                            differences = _prediction_differences(client, model_id, fixture["request_text"], expected)
+                            if not features_match:
+                                differences.insert(0, "feature_vector")
+                            outcome = pairs[fixture_id, model_id]
+                            outcome["status"] = "failed" if differences else "passed"
+                            outcome["failed_fields"] = differences
     except (OSError, StorageError):
         raise PreparationError(STAGE, "startup_failed", "Cannot start or clean up the disposable API storage.") from None
 
-    report = {
-        "status": "verified",
+    attempted = sum(outcome["status"] != "not_attempted" for outcome in pairs.values())
+    passing = sum(outcome["status"] == "passed" for outcome in pairs.values())
+    report: dict[str, Any] = {
+        "status": "verified" if pairs and passing == len(pairs) else "failed",
         "generation_id": generation_id,
         "fixture_sha256": receipt.fixture_sha256,
         "models": models,
-        "fixture_count": len(fixtures),
-        "expected_comparisons": len(fixtures) * len(models),
+        "fixture_count": len(SANITIZED_REQUESTS),
+        "feature_checks": feature_checks,
+        "expected_comparisons": len(pairs),
+        "attempted_comparisons": attempted,
+        "passing_comparisons": passing,
+        "comparisons": list(pairs.values()),
     }
+    if failure is not None:
+        report["failure"] = failure
     # Bundle v1 allows free-form IDs. Keep paths and arbitrary text out of diagnostics.
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", receipt.bundle_id):
         report["bundle_id"] = receipt.bundle_id
