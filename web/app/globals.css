@@ -659,6 +659,7 @@ button.mobile-menu-trigger { display: none; }
 .lab-control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .lab-speed-control { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--prism-color-muted); font-size: 10px; }
 .lab-speed-control .lab-select { min-height: 38px; }
+.lab-rate-input { width: 88px; padding-right: 8px; }
 .lab-progress-meta { display: flex; justify-content: space-between; gap: 8px; margin: 20px 0 8px; color: var(--prism-color-muted); font-size: 10px; }
 .lab-progress-meta strong { color: var(--prism-color-body); font-weight: 590; }
 .lab-progress-track { height: 6px; overflow: hidden; border-radius: 99px; background: var(--prism-color-surface-high); }
