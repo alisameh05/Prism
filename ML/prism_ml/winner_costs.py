@@ -32,6 +32,7 @@ STAGE = "winner_costs"
 VALIDATION = "validation.json"
 COMPUTATIONAL = "computational.json"
 WINNER_COSTS = "winner_costs.json"
+FIT_JOURNAL_FIELDS = ("status", "reason", "resources", "validation", "model_revision", "artifact")
 
 
 class Sample(TypedDict):
@@ -96,13 +97,13 @@ def _timing_conditions() -> tuple[dict[str, Any], dict[str, Any]]:
         except OSError:
             pass  # The platform CPU identifier is also available in restricted environments.
     processor = environment["processor"] or environment["machine"]
-    environment.update(processor=processor, physical_ram_bytes=ram, physical_ram_source=ram_source,
+    environment.update(processor=processor, platform=platform.platform(), physical_ram_bytes=ram, physical_ram_source=ram_source,
                        installed_ram_bytes=ram if installed else None)
     ram_kind = "installed RAM" if installed else "OS-visible physical RAM"
     conditions = {
         "hardware": f"{processor}, {ram} bytes {ram_kind}",
         "software_versions": {
-            "os": platform.platform(), "python": environment["python"], "numpy": environment["numpy"],
+            "os": environment["platform"], "python": environment["python"], "numpy": environment["numpy"],
         },
         "timing_protocol": json.dumps(TIMING_PLAN, sort_keys=True),
     }
@@ -144,10 +145,9 @@ def _fit_record(directory: Path, winner: dict[str, Any], conditions: dict[str, A
         fit = json.loads(payload)
     except (OSError, ValueError):
         raise PreparationError(STAGE, "fit_mismatch", "Cannot verify the frozen winning fit journal.") from None
-    fields = ("status", "reason", "resources", "validation", "model_revision", "artifact")
     resources = winner["resources"]
     if (
-        fit != {key: winner[key] for key in fields}
+        fit != {key: winner[key] for key in FIT_JOURNAL_FIELDS}
         or resources["status"] != "passed"
         or fit_resource_status(resources["fit_wall_seconds"], 0, resources["peak_ram_bytes"]) != "passed"
     ):
