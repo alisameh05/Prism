@@ -16,6 +16,7 @@ from .binary_milestone import (
     BINARY_MILESTONE_REPORT,
     publish_binary_inputs,
 )
+from .bundle_export import export_bundle
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .experiment_inputs import prepare_experiment_inputs
@@ -93,6 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
         evaluation.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split.")
         evaluation.add_argument("--selected-dir", type=Path, required=True, help="The selected directory published by training-budget.")
         evaluation.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for evaluation evidence.")
+    bundle = subparsers.add_parser("export-bundle", help="Install Bundle v1 from the verified M6 handoff.")
+    bundle.add_argument("--handoff-dir", type=Path, required=True, help="Directory published by verify-m6-benchmark.")
+    bundle.add_argument("--verification-id", required=True, help="Recorded SHA-256 of the verified verification.json.")
+    bundle.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for the installed bundle.")
     experiment = subparsers.add_parser("experiment", help="Replay a controlled offline training comparison.")
     studies = experiment.add_subparsers(dest="study", required=True)
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
@@ -276,6 +281,10 @@ def main(
                 benchmark=args.benchmark, source=source,
             )
             print(f"M6 benchmark verified. M7 handoff includes {BENCHMARK} and {VERIFICATION}.")
+            return 0
+        elif args.command == "export-bundle":
+            export_bundle(args.handoff_dir, args.verification_id, args.output_dir)
+            print("Bundle v1 installed with three trained models.")
             return 0
         elif args.command == "experiment" and args.study == "ann-optimizers":
             try:
