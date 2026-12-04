@@ -69,6 +69,25 @@ $env:PRISM_M6_WAMM_SPLIT_DIR = 'runs/m2-115-split-a'
 
 The WAMM execution replays verification and displays the recorded scores and timings. Start JupyterLab with the same environment variables to use WAMM mode interactively. Keep the source data and runs local. [Create or replay a verified handoff](../README.md#verify-the-m6-benchmark-and-export-the-m7-handoff)
 
+## M7 bundle export and offline parity
+
+The [M7 walkthrough](m7/01_bundle_export_and_parity.ipynb) exports three frozen winners from an inert fixture, checks both held-out sample formats and compares the stored training expectations with the reloaded models. From `ML/`, run with the notebooks extra installed.
+
+```powershell
+Remove-Item Env:PRISM_M7_WAMM_INSTALL_DIR -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force runs | Out-Null
+..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --ExecutePreprocessor.timeout=300 --output-dir=runs --output=m7-fixture notebooks/m7/01_bundle_export_and_parity.ipynb
+```
+
+To inspect the qualified WAMM installation, set `PRISM_M7_WAMM_INSTALL_DIR` to its installation root, which contains `current` and `generations/`. Use an absolute path or a path relative to `ML/`. This mode reads the existing export and matches it to the recorded generation and digests without requiring the original dataset.
+
+```powershell
+$env:PRISM_M7_WAMM_INSTALL_DIR = 'runs/m7-200-wamm-install'
+..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --ExecutePreprocessor.timeout=300 --output-dir=runs --output=m7-wamm notebooks/m7/01_bundle_export_and_parity.ipynb
+```
+
+Set the same environment variable before starting JupyterLab to use WAMM mode interactively. Keep the executed copies under `runs/`. [Replay the qualified WAMM installation](../../docs/PHASE_M7_QUALIFICATION.md#replay-the-clean-installation)
+
 ## Phase notebook status
 
 | Phase | Companion |
@@ -79,6 +98,6 @@ The WAMM execution replays verification and displays the recorded scores and tim
 | M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent and Adam](m4/03_multiclass_ann.ipynb) |
 | M5 | [Four controlled studies](m5/01_controlled_studies.ipynb) |
 | M6 | [Validation selection and held-out benchmarking](m6/01_selection_and_benchmarking.ipynb) |
-| M7 | Pending — bundle export, sample pack and parity fixtures |
+| M7 | [Bundle export, held-out samples and offline parity](m7/01_bundle_export_and_parity.ipynb) |
 
 Run fixture examples without private datasets. When displaying real measurements, identify the local run and its recorded configuration.
