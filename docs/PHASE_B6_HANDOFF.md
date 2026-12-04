@@ -53,7 +53,7 @@ Open `alert-detail-simulation` using the saved alert ID. Follow its `summary.req
 
 ## Integration and release gates
 
-- **I2** verifies the Next.js loopback proxy and dashboard origin behavior, upstream transport failures, snapshot refresh and paging, pause/count/resume with focus preserved, and keyboard and screen-reader access to tables, filters, status changes, drill-downs and detail links. Manual Analysis example delivery is a [separate open decision](API.md#d6-manual-example-delivery). [Phase I2](IMPLEMENTATION_GUIDE.md#phase-i2-nextjs-loopback-proxy--frontend-service-adapter-replacement)
+- **I2** verifies the Next.js loopback proxy and dashboard origin behavior, upstream transport failures, snapshot refresh and paging, pause/count/resume with focus preserved, and keyboard and screen-reader access to tables, filters, status changes, drill-downs and detail links. [Manual Analysis example delivery](API.md#d6-manual-example-delivery) uses the dashboard bundle. [Phase I2](IMPLEMENTATION_GUIDE.md#phase-i2-nextjs-loopback-proxy--frontend-service-adapter-replacement)
 - **B7** supplies verified held-out benchmark scores, the evidence index and local evidence downloads. B6 Overview already exposes selected model and matching-evidence readiness independently of observed traffic. [Phase B7](IMPLEMENTATION_GUIDE.md#phase-b7-benchmark-evidence-api--confined-local-file-downloads)
 - **I3** rehearses all three analysis modes and all five pages offline on the demo laptop after I1 verifies trained parity and the I2 and B7 gates pass. [Phase I3](IMPLEMENTATION_GUIDE.md#phase-i3-offline-uj-1-demo-rehearsal--release-packaging) · [TRD release verification](TRD.md#verification-and-release)
 
