@@ -1,0 +1,966 @@
+{
+  "issue": 173,
+  "verified_utc": "2026-12-04T07:51:48+00:00",
+  "measured_git_revision": "2db6003c3db8a6a444777623ec61a0511dfc8a01",
+  "m3_report_sha256": "7313ad84da6da96c115b5311bf9e0ddf5da84f32451288adedfa688096fba5ae",
+  "inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+  "inputs": {
+    "inputs_version": 1,
+    "source_identity": {
+      "wamm_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+      "expected_git_blob": "c139f63166eaa8337301285f9adf3cbb398660e7",
+      "observed_git_blob": "c139f63166eaa8337301285f9adf3cbb398660e7",
+      "archive_sha256": "2631c31b8f4bdc389365274e6f22d9753534ef1e2eab52f3d1fd20c4f6bc65c9"
+    },
+    "split_run_id": "c61072987468b2e37dacfb799bb03c4374e97d892b8d0f761c2d55b72cdd8e0d",
+    "selection": {
+      "measurement_mode": "os_process_peak",
+      "budget_log_canonical_sha256": "52624f0d1f3f46bb4322d6f061cf960cc6729af72b7556ab9a42f6243932fbd0"
+    },
+    "shared": {
+      "preprocessor": {
+        "path": "preprocessor.json",
+        "sha256": "4d58d3c950f9863d512f954114f94eb53ee9f80dc6808fc202a78ec71634e9ad"
+      },
+      "labels": {
+        "path": "labels.json",
+        "sha256": "df7a4a0eba01103cdf84b8393509556375ca8737d2e344d8295f9ad937c9ab70"
+      }
+    },
+    "feature_schema_version": 1,
+    "label_schema_version": 1,
+    "feature_order": [
+      "request_length",
+      "line_count",
+      "endpoint_length",
+      "query_length",
+      "body_length",
+      "header_count",
+      "param_count",
+      "method_get",
+      "method_post",
+      "method_put",
+      "method_delete",
+      "method_other",
+      "digit_ratio",
+      "uppercase_ratio",
+      "whitespace_ratio",
+      "non_ascii_count",
+      "url_encoding_count",
+      "url_encoding_ratio",
+      "char_entropy",
+      "count_single_quote",
+      "count_double_quote",
+      "count_lt",
+      "count_gt",
+      "count_semicolon",
+      "count_pipe",
+      "count_ampersand",
+      "count_dollar",
+      "count_dot_dot",
+      "count_slash",
+      "count_backslash",
+      "count_percent",
+      "count_lparen",
+      "count_rparen",
+      "count_lbrace",
+      "count_rbrace",
+      "count_equals"
+    ],
+    "class_order": [
+      "normal",
+      "code_injection",
+      "command_injection",
+      "cross_site_scripting",
+      "os_command_injection",
+      "path_traversal",
+      "server_side_request_forgery",
+      "server_side_template_injection",
+      "sql_injection"
+    ],
+    "cohorts": {
+      "train": {
+        "candidate_id": "bb50db95474f09813a7e1274784ef8bd8692b454ccb79fd3ccf0505a98bc13cd",
+        "artifact_id": "64e7da47b30e2251acf112e2f58d01d5bfec262a19bf43a046703a6b2d92afb2",
+        "membership": {
+          "path": "candidate_groups.csv",
+          "sha256": "0b405aa8650f211c57b7196c56efaaa92ab1cc4d9ef470c239770cbb8e59df6c"
+        },
+        "rows": 493265,
+        "groups": 143034,
+        "class_rows": {
+          "normal": 345461,
+          "code_injection": 839,
+          "command_injection": 1818,
+          "cross_site_scripting": 2026,
+          "os_command_injection": 25280,
+          "path_traversal": 12402,
+          "server_side_request_forgery": 1851,
+          "server_side_template_injection": 1328,
+          "sql_injection": 102260
+        },
+        "split_id": "b5c963e646054ac8f759e4f59cb85a57706810c2cb87707482e17fb88332b8e2",
+        "arrays_sha256": "05dd5301e3ff5c39eadb7308e78b4fbe73840340bc6a3c11aaabd01bd26ecbe7"
+      },
+      "validation": {
+        "split_id": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+        "rows": 105700,
+        "groups": 84598,
+        "class_rows": {
+          "normal": 74027,
+          "code_injection": 180,
+          "command_injection": 389,
+          "cross_site_scripting": 434,
+          "os_command_injection": 5417,
+          "path_traversal": 2658,
+          "server_side_request_forgery": 397,
+          "server_side_template_injection": 285,
+          "sql_injection": 21913
+        },
+        "arrays_sha256": "b5035e9117dd27e724fe02d0b2354cfecd0ad4500e056cb121be9d56191030f2"
+      }
+    }
+  },
+  "environment": {
+    "system": "Windows",
+    "release": "11",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "logical_cpus": 16,
+    "python": "3.13.7",
+    "numpy": "2.4.4",
+    "thread_settings": {
+      "OPENBLAS_NUM_THREADS": "1"
+    },
+    "matplotlib": "3.11.2"
+  },
+  "resource_limits": {
+    "fit_wall_seconds": 1800,
+    "peak_ram_bytes": 4294967296
+  },
+  "replay_tolerance": {
+    "absolute": 1e-12,
+    "relative": 1e-10
+  },
+  "studies": {
+    "ann-optimizers": {
+      "status": "complete",
+      "study_arguments": [
+        "--loss-target",
+        "1.0"
+      ],
+      "source_sha256": {
+        "prism_ml.experiments": "8f510429c3c629b372c94fbcb20ac88e88cbf5365a458b07c7533e229ad1ae38",
+        "prism_ml.trainers.train_ann": "782598ebbcf0a4999b42de50d9279aaa0473be91826f86d83eb0d8f5b6f54d7d",
+        "core.models.ann": "31b583e8f36407732163255290e73baf295cd3cb772b22614d37cdff37096770",
+        "core.metrics": "dd3f3991a7efb5589cc58fded276fbb1b459abfb63a6db76865a92ed0f32089c"
+      },
+      "measurement_method": {
+        "mode": "os_process_peak",
+        "clock": "perf_counter",
+        "wall_time_unit": "seconds",
+        "peak_ram": "GetProcessMemoryInfo.PeakWorkingSetSize",
+        "peak_ram_unit": "bytes",
+        "scope": "fresh_process_per_variant_peak_includes_input_loading_and_scoring",
+        "trainer_module": "prism_ml.trainers.train_ann",
+        "fit_time_includes": "training, epoch loss evaluation and checkpoint writes"
+      },
+      "original": {
+        "path": "original/ann-optimizers/experiment.json",
+        "sha256": "fe0a10de968b6dfba00f7d3407acff9c392c85b6adee28a604878e7997e1b80f"
+      },
+      "replay": {
+        "path": "replay/ann-optimizers/experiment.json",
+        "sha256": "8c45d9ab7dd3dbd9d82f164be95be9d17d159b117bd483d2d9a40d623c2a82b8"
+      },
+      "figures": [
+        {
+          "original": {
+            "path": "original/ann-optimizers/loss.svg",
+            "sha256": "24de00a384d0a1006e497fbc05a8d1842f141c148902b777f1640f41de8cbeb9"
+          },
+          "replay": {
+            "path": "replay/ann-optimizers/loss.svg",
+            "sha256": "c95dbd1f8e57bf151282285a2deacb1649656b74501d95ea8cf4278a96d8d21f"
+          },
+          "verified_point_count_per_run": 120
+        }
+      ],
+      "variants": {
+        "gradient_descent": {
+          "model_version": "sha256:dc707e6479ee72bd031cf4776626bba5de4bc69c90f3beca9b45f6187ff2b6a4",
+          "validation_macro_f1": 0.37148187521938575,
+          "original_resources": {
+            "fit_wall_seconds": 26.78662529999565,
+            "peak_ram_bytes": 493404160,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 27.194081600013305,
+            "peak_ram_bytes": 493383680,
+            "status": "within_limits"
+          }
+        },
+        "adam": {
+          "model_version": "sha256:e9cd5b2260fba185df79f347f5a09d2258cd5fa02da71180d0a41ecf6e137ce0",
+          "validation_macro_f1": 0.5631460360293299,
+          "original_resources": {
+            "fit_wall_seconds": 29.31926139999996,
+            "peak_ram_bytes": 493514752,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 28.191797399995266,
+            "peak_ram_bytes": 493432832,
+            "status": "within_limits"
+          }
+        }
+      }
+    },
+    "l2-regularization": {
+      "status": "complete",
+      "study_arguments": [
+        "--positive-l2",
+        "1.0",
+        "--lr-epochs",
+        "100",
+        "--ann-epochs",
+        "30"
+      ],
+      "source_sha256": {
+        "prism_ml.experiments": "8f510429c3c629b372c94fbcb20ac88e88cbf5365a458b07c7533e229ad1ae38",
+        "prism_ml.trainers.train_ann": "782598ebbcf0a4999b42de50d9279aaa0473be91826f86d83eb0d8f5b6f54d7d",
+        "core.models.ann": "31b583e8f36407732163255290e73baf295cd3cb772b22614d37cdff37096770",
+        "core.metrics": "dd3f3991a7efb5589cc58fded276fbb1b459abfb63a6db76865a92ed0f32089c",
+        "prism_ml.trainers.train_lr": "fb6ee8cfffc2495291c452a838dbb92ecfe6f7f6178bae253c090c54cdbb8024",
+        "core.models.logistic_regression": "bd4868e357409fd6996e6d71ae751fed74ff70162d9813120d4f5d1f1d9dd5a1"
+      },
+      "measurement_method": {
+        "mode": "os_process_peak",
+        "clock": "perf_counter",
+        "wall_time_unit": "seconds",
+        "peak_ram": "GetProcessMemoryInfo.PeakWorkingSetSize",
+        "peak_ram_unit": "bytes",
+        "scope": "fresh_process_per_variant_peak_includes_input_loading_and_scoring",
+        "trainer_module": "prism_ml.baseline_trainers",
+        "fit_time_includes": "training, epoch loss evaluation and checkpoint writes"
+      },
+      "original": {
+        "path": "original/l2-regularization/experiment.json",
+        "sha256": "d725ef5fd690724cc2e615819e458a7c7a3353865fd546f68480f2faeaf418e7"
+      },
+      "replay": {
+        "path": "replay-retry/l2-regularization/experiment.json",
+        "sha256": "d739bfa34ca603c1f2e28b36b87a03caed967a585b9b3021d505e3898ef8a69a"
+      },
+      "figures": [
+        {
+          "original": {
+            "path": "original/l2-regularization/logistic_regression-loss.svg",
+            "sha256": "6810cd4a3574346c3111c8d05cd1cb0fb841cba09fea5cb2f12b894f5e175408"
+          },
+          "replay": {
+            "path": "replay-retry/l2-regularization/logistic_regression-loss.svg",
+            "sha256": "5d541c26da13f4c03b1436a81ca80be4890b8250743231f55a778d970e430fde"
+          },
+          "verified_point_count_per_run": 400
+        },
+        {
+          "original": {
+            "path": "original/l2-regularization/ann-loss.svg",
+            "sha256": "a166a734c086354965a3e62e5c02a6a767be0f7ae7458d4842b43b2faa3ef67d"
+          },
+          "replay": {
+            "path": "replay-retry/l2-regularization/ann-loss.svg",
+            "sha256": "e6f9a9d497797f90aa9f60978ff9e27c62fc9ca6dea02c40d92f8956cd02875a"
+          },
+          "verified_point_count_per_run": 120
+        }
+      ],
+      "variants": {
+        "logistic_regression-zero": {
+          "model_version": "sha256:d2542fce6ef519f2390b0b0c1512f4b4d7399111ce86a0ede0ab91bc7dabbb43",
+          "validation_macro_f1": 0.29634319463793424,
+          "original_resources": {
+            "fit_wall_seconds": 23.786981200013543,
+            "peak_ram_bytes": 378945536,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 25.169794900008128,
+            "peak_ram_bytes": 378863616,
+            "status": "within_limits"
+          }
+        },
+        "logistic_regression-positive": {
+          "model_version": "sha256:115f654ea0d6305f4fa6ab8da8e301030e8a988e74cb1af589851cd0fb26abe1",
+          "validation_macro_f1": 0.29634319463793424,
+          "original_resources": {
+            "fit_wall_seconds": 23.74788759999501,
+            "peak_ram_bytes": 378650624,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 24.970114199997624,
+            "peak_ram_bytes": 379138048,
+            "status": "within_limits"
+          }
+        },
+        "ann-zero": {
+          "model_version": "sha256:e9cd5b2260fba185df79f347f5a09d2258cd5fa02da71180d0a41ecf6e137ce0",
+          "validation_macro_f1": 0.5631460360293299,
+          "original_resources": {
+            "fit_wall_seconds": 29.71301000000676,
+            "peak_ram_bytes": 493572096,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 29.690106699999887,
+            "peak_ram_bytes": 493408256,
+            "status": "within_limits"
+          }
+        },
+        "ann-positive": {
+          "model_version": "sha256:45dcb7937b577427cf1b7d0510dc00691ee0901edfc5e121f33dd0d89d20032d",
+          "validation_macro_f1": 0.5719266476733348,
+          "original_resources": {
+            "fit_wall_seconds": 29.773463800011086,
+            "peak_ram_bytes": 493600768,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 29.83847099999548,
+            "peak_ram_bytes": 493420544,
+            "status": "within_limits"
+          }
+        }
+      }
+    },
+    "ann-widths": {
+      "status": "complete",
+      "study_arguments": [
+        "--hidden-widths",
+        "16",
+        "32",
+        "--epochs",
+        "30",
+        "--batch-size",
+        "256"
+      ],
+      "source_sha256": {
+        "prism_ml.experiments": "8f510429c3c629b372c94fbcb20ac88e88cbf5365a458b07c7533e229ad1ae38",
+        "prism_ml.trainers.train_ann": "782598ebbcf0a4999b42de50d9279aaa0473be91826f86d83eb0d8f5b6f54d7d",
+        "core.models.ann": "31b583e8f36407732163255290e73baf295cd3cb772b22614d37cdff37096770",
+        "core.metrics": "dd3f3991a7efb5589cc58fded276fbb1b459abfb63a6db76865a92ed0f32089c"
+      },
+      "measurement_method": {
+        "mode": "os_process_peak",
+        "clock": "perf_counter",
+        "wall_time_unit": "seconds",
+        "peak_ram": "GetProcessMemoryInfo.PeakWorkingSetSize",
+        "peak_ram_unit": "bytes",
+        "scope": "fresh_process_per_variant_peak_includes_input_loading_and_scoring",
+        "trainer_module": "prism_ml.trainers.train_ann",
+        "fit_time_includes": "training, epoch loss evaluation and checkpoint writes"
+      },
+      "original": {
+        "path": "original/ann-widths/experiment.json",
+        "sha256": "b20b9d6ebf9b5a24bb5dbe841dba4f941ff965de95d5ec7f637c3c30b4878d05"
+      },
+      "replay": {
+        "path": "replay/ann-widths/experiment.json",
+        "sha256": "23ca3c9dca5b3eb78335f9b150344ae87b333bf8af416a57ab789f77e97fbd8d"
+      },
+      "figures": [
+        {
+          "original": {
+            "path": "original/ann-widths/loss.svg",
+            "sha256": "ee3ecf54d5e68c0e532fb22083928c2654ad8da3bf6c4d5b65637fbcf2947a74"
+          },
+          "replay": {
+            "path": "replay/ann-widths/loss.svg",
+            "sha256": "59e127a3793ca26accded11e21008588bb458a3168689c76778d93f20a81daf4"
+          },
+          "verified_point_count_per_run": 120
+        }
+      ],
+      "variants": {
+        "width-16": {
+          "model_version": "sha256:d37c6bf523dd06764deb74bb62f71118fc34318e58d7d13659d22028e89cd379",
+          "validation_macro_f1": 0.505307211353497,
+          "original_resources": {
+            "fit_wall_seconds": 22.559182799988776,
+            "peak_ram_bytes": 430366720,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 22.884886699990602,
+            "peak_ram_bytes": 430051328,
+            "status": "within_limits"
+          }
+        },
+        "width-32": {
+          "model_version": "sha256:e634603bc62b8de163b5fd49106b8b629df599a48cc6406a1a76fb5b6e32c3a8",
+          "validation_macro_f1": 0.5751852243616503,
+          "original_resources": {
+            "fit_wall_seconds": 29.361737800005358,
+            "peak_ram_bytes": 493703168,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 30.61898430000292,
+            "peak_ram_bytes": 493469696,
+            "status": "within_limits"
+          }
+        }
+      }
+    },
+    "tree-complexity": {
+      "status": "complete",
+      "study_arguments": [
+        "--max-depths",
+        "4",
+        "8",
+        "12",
+        "16",
+        "20",
+        "--min-samples-splits",
+        "10",
+        "25",
+        "50",
+        "100"
+      ],
+      "source_sha256": {
+        "prism_ml.experiments": "8f510429c3c629b372c94fbcb20ac88e88cbf5365a458b07c7533e229ad1ae38",
+        "prism_ml.trainers.train_ann": "782598ebbcf0a4999b42de50d9279aaa0473be91826f86d83eb0d8f5b6f54d7d",
+        "core.models.ann": "31b583e8f36407732163255290e73baf295cd3cb772b22614d37cdff37096770",
+        "core.metrics": "dd3f3991a7efb5589cc58fded276fbb1b459abfb63a6db76865a92ed0f32089c",
+        "prism_ml.trainers.train_tree": "25523baba8d78cb661bbf22aed55b43fbbf987e0a00c7835f306572ebdb25342",
+        "core.models.decision_tree": "74b1b94d037b442d9c2bde219b4f03eecaad7f365484862212c06cc289053934"
+      },
+      "measurement_method": {
+        "mode": "os_process_peak",
+        "clock": "perf_counter",
+        "wall_time_unit": "seconds",
+        "peak_ram": "GetProcessMemoryInfo.PeakWorkingSetSize",
+        "peak_ram_unit": "bytes",
+        "scope": "fresh_process_per_variant_peak_includes_input_loading_and_scoring",
+        "trainer_module": "prism_ml.trainers.train_tree",
+        "fit_time_includes": "training only"
+      },
+      "original": {
+        "path": "original/tree-complexity/experiment.json",
+        "sha256": "1c89d678277a8de93756803063db6c081e99b881aae4bb6817d9a28e29952816"
+      },
+      "replay": {
+        "path": "replay/tree-complexity/experiment.json",
+        "sha256": "5c6018f6899008d0914560971825e1f57f897e03ea53834e033f39a0db54a2ff"
+      },
+      "figures": [
+        {
+          "original": {
+            "path": "original/tree-complexity/complexity.svg",
+            "sha256": "af4ba8b4492dbc22eaf1761b57edac9ab481dcc8302d52ff830aaa1b350c2799"
+          },
+          "replay": {
+            "path": "replay/tree-complexity/complexity.svg",
+            "sha256": "fe618d6ba9e964a99bdcd765d30e3a1c864af2c09e7749808ed83ed2d7d3822d"
+          },
+          "verified_point_count_per_run": 18
+        }
+      ],
+      "variants": {
+        "depth-4": {
+          "model_version": "sha256:3ed9ef10eba71387cff9803272f5f5d2096990bfff3362c350adab29e91dc40c",
+          "validation_macro_f1": 0.31007328301681447,
+          "original_resources": {
+            "fit_wall_seconds": 7.403865700005554,
+            "peak_ram_bytes": 442458112,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 7.724290500002098,
+            "peak_ram_bytes": 442396672,
+            "status": "within_limits"
+          }
+        },
+        "depth-8": {
+          "model_version": "sha256:c56e80eab172f7c307dec4ae81f2129d313949b2a7e7dc250ddef1aafadee53c",
+          "validation_macro_f1": 0.5030305020251054,
+          "original_resources": {
+            "fit_wall_seconds": 10.2339318000013,
+            "peak_ram_bytes": 443772928,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 10.749821799996425,
+            "peak_ram_bytes": 443936768,
+            "status": "within_limits"
+          }
+        },
+        "depth-12": {
+          "model_version": "sha256:9728e8bf5964f2c7ef30596e6264107940803bad07961f9ae9968688ae63801c",
+          "validation_macro_f1": 0.6946599872975575,
+          "original_resources": {
+            "fit_wall_seconds": 13.43730050000886,
+            "peak_ram_bytes": 444284928,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 13.893435499994666,
+            "peak_ram_bytes": 445005824,
+            "status": "within_limits"
+          }
+        },
+        "depth-16": {
+          "model_version": "sha256:508caa0fef7a929ccc1fd461d425e0816578a3a4b28c68374fd3a54d1bbd4eed",
+          "validation_macro_f1": 0.7472247792331483,
+          "original_resources": {
+            "fit_wall_seconds": 16.222027399999206,
+            "peak_ram_bytes": 444882944,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 16.591423499994562,
+            "peak_ram_bytes": 444547072,
+            "status": "within_limits"
+          }
+        },
+        "depth-20": {
+          "model_version": "sha256:159bdd346b7b3d54d8b709581ca0e15339321032ffd17c80b50f872c53e98d5f",
+          "validation_macro_f1": 0.7856858981783098,
+          "original_resources": {
+            "fit_wall_seconds": 17.5600376999937,
+            "peak_ram_bytes": 444694528,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 17.32125310000265,
+            "peak_ram_bytes": 444645376,
+            "status": "within_limits"
+          }
+        },
+        "split-10": {
+          "model_version": "sha256:c56e80eab172f7c307dec4ae81f2129d313949b2a7e7dc250ddef1aafadee53c",
+          "validation_macro_f1": 0.5030305020251054,
+          "original_resources": {
+            "fit_wall_seconds": 9.964995899994392,
+            "peak_ram_bytes": 444420096,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 10.102193700004136,
+            "peak_ram_bytes": 443961344,
+            "status": "within_limits"
+          }
+        },
+        "split-25": {
+          "model_version": "sha256:dfad276dc97606b595f5bd1de3964575c11aa7d582c2886eb71fcff2ec799bca",
+          "validation_macro_f1": 0.5024001575711945,
+          "original_resources": {
+            "fit_wall_seconds": 10.092869899992365,
+            "peak_ram_bytes": 444141568,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 9.624123400004464,
+            "peak_ram_bytes": 444076032,
+            "status": "within_limits"
+          }
+        },
+        "split-50": {
+          "model_version": "sha256:4be06618ab26efa8a08e6f8f03b82fdb2d49b66eb33c6ef7c775a2ada4e8df04",
+          "validation_macro_f1": 0.4952932936096573,
+          "original_resources": {
+            "fit_wall_seconds": 10.174359099997673,
+            "peak_ram_bytes": 443838464,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 10.316980899995542,
+            "peak_ram_bytes": 443916288,
+            "status": "within_limits"
+          }
+        },
+        "split-100": {
+          "model_version": "sha256:fd1929fa34a21d65c8b9a5fddc75efcc4697c944d769450292293d8b007e0e95",
+          "validation_macro_f1": 0.4862292103484346,
+          "original_resources": {
+            "fit_wall_seconds": 10.178871800002526,
+            "peak_ram_bytes": 443531264,
+            "status": "within_limits"
+          },
+          "replay_resources": {
+            "fit_wall_seconds": 10.083247100003064,
+            "peak_ram_bytes": 443658240,
+            "status": "within_limits"
+          }
+        }
+      }
+    }
+  },
+  "failed_attempts": [
+    {
+      "study": "l2-regularization",
+      "attempt": "initial replay",
+      "cli_error": "[experiment] publication_failed: Cannot publish experiment evidence.",
+      "report": {
+        "path": "replay/l2-regularization/experiment.json",
+        "sha256": "58cd7f27fab2d4053be4d5d179f9416e2375f04c4540a3c8eea438dc57e23a9b"
+      },
+      "variant_resources": {
+        "logistic_regression-zero": {
+          "fit_wall_seconds": 24.76832319999812,
+          "peak_ram_bytes": 378544128,
+          "status": "within_limits"
+        },
+        "logistic_regression-positive": {
+          "fit_wall_seconds": 24.223572000002605,
+          "peak_ram_bytes": 378789888,
+          "status": "within_limits"
+        },
+        "ann-zero": {
+          "fit_wall_seconds": 30.6852518000087,
+          "peak_ram_bytes": 493731840,
+          "status": "within_limits"
+        },
+        "ann-positive": {
+          "fit_wall_seconds": 29.17676620000566,
+          "peak_ram_bytes": 493711360,
+          "status": "within_limits"
+        }
+      },
+      "resolved_by": "replay-retry/l2-regularization/experiment.json"
+    }
+  ],
+  "benchmark_contract_examples": {
+    "experiments": {
+      "ann-optimizers-adam": {
+        "model_id": "ann",
+        "model_version": "sha256:e9cd5b2260fba185df79f347f5a09d2258cd5fa02da71180d0a41ecf6e137ce0",
+        "dataset_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+        "configuration": {
+          "hidden_width": 32,
+          "epochs": 30,
+          "learning_rate": 0.001,
+          "l2": 0.0,
+          "seed": 116,
+          "batch_size": 256,
+          "imbalance_treatment": "unweighted",
+          "effective_batch_size": 256,
+          "hidden_activation": "relu",
+          "optimizer": "adam",
+          "optimizer_settings": {
+            "beta1": 0.9,
+            "beta2": 0.999,
+            "epsilon": 1e-08,
+            "bias_correction": true
+          },
+          "inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+          "variant": "adam"
+        },
+        "seed": 116,
+        "changed_variable": "optimizer",
+        "cohort": {
+          "split": "validation",
+          "split_id": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+          "sample_count": 105700
+        },
+        "protocol": "ann-optimizers",
+        "measurement_conditions": {
+          "hardware": "Lenovo LOQ 15IRH8, Intel Core i7-13620H, 16 logical CPUs",
+          "software_versions": {
+            "windows": "11 build 26300.10075",
+            "python": "3.13.7",
+            "numpy": "2.4.4",
+            "matplotlib": "3.11.2"
+          }
+        },
+        "results": {
+          "validation_macro_f1": {
+            "value": 0.5631460360293299
+          },
+          "fit_wall_time": {
+            "value": 29.31926139999996,
+            "unit": "seconds"
+          },
+          "peak_worker_working_set": {
+            "value": 493514752,
+            "unit": "bytes"
+          }
+        },
+        "evidence_file_ids": [
+          "ann-optimizers-measurements",
+          "ann-optimizers-ann-figure"
+        ]
+      },
+      "l2-regularization-logistic_regression-positive": {
+        "model_id": "logistic_regression",
+        "model_version": "sha256:115f654ea0d6305f4fa6ab8da8e301030e8a988e74cb1af589851cd0fb26abe1",
+        "dataset_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+        "configuration": {
+          "epochs": 100,
+          "learning_rate": 0.1,
+          "l2": 1.0,
+          "seed": 116,
+          "optimizer": "gradient_descent",
+          "imbalance_treatment": "unweighted",
+          "effective_batch_size": 493265,
+          "optimizer_settings": {},
+          "inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+          "variant": "logistic_regression-positive"
+        },
+        "seed": 116,
+        "changed_variable": "l2",
+        "cohort": {
+          "split": "validation",
+          "split_id": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+          "sample_count": 105700
+        },
+        "protocol": "l2-regularization",
+        "measurement_conditions": {
+          "hardware": "Lenovo LOQ 15IRH8, Intel Core i7-13620H, 16 logical CPUs",
+          "software_versions": {
+            "windows": "11 build 26300.10075",
+            "python": "3.13.7",
+            "numpy": "2.4.4",
+            "matplotlib": "3.11.2"
+          }
+        },
+        "results": {
+          "validation_macro_f1": {
+            "value": 0.29634319463793424
+          },
+          "fit_wall_time": {
+            "value": 23.74788759999501,
+            "unit": "seconds"
+          },
+          "peak_worker_working_set": {
+            "value": 378650624,
+            "unit": "bytes"
+          }
+        },
+        "evidence_file_ids": [
+          "l2-regularization-measurements",
+          "l2-regularization-logistic_regression-figure"
+        ]
+      },
+      "l2-regularization-ann-positive": {
+        "model_id": "ann",
+        "model_version": "sha256:45dcb7937b577427cf1b7d0510dc00691ee0901edfc5e121f33dd0d89d20032d",
+        "dataset_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+        "configuration": {
+          "hidden_width": 32,
+          "epochs": 30,
+          "learning_rate": 0.001,
+          "l2": 1.0,
+          "seed": 116,
+          "batch_size": 256,
+          "optimizer": "adam",
+          "imbalance_treatment": "unweighted",
+          "effective_batch_size": 256,
+          "hidden_activation": "relu",
+          "optimizer_settings": {
+            "beta1": 0.9,
+            "beta2": 0.999,
+            "epsilon": 1e-08,
+            "bias_correction": true
+          },
+          "inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+          "variant": "ann-positive"
+        },
+        "seed": 116,
+        "changed_variable": "l2",
+        "cohort": {
+          "split": "validation",
+          "split_id": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+          "sample_count": 105700
+        },
+        "protocol": "l2-regularization",
+        "measurement_conditions": {
+          "hardware": "Lenovo LOQ 15IRH8, Intel Core i7-13620H, 16 logical CPUs",
+          "software_versions": {
+            "windows": "11 build 26300.10075",
+            "python": "3.13.7",
+            "numpy": "2.4.4",
+            "matplotlib": "3.11.2"
+          }
+        },
+        "results": {
+          "validation_macro_f1": {
+            "value": 0.5719266476733348
+          },
+          "fit_wall_time": {
+            "value": 29.773463800011086,
+            "unit": "seconds"
+          },
+          "peak_worker_working_set": {
+            "value": 493600768,
+            "unit": "bytes"
+          }
+        },
+        "evidence_file_ids": [
+          "l2-regularization-measurements",
+          "l2-regularization-ann-figure"
+        ]
+      },
+      "ann-widths-width-32": {
+        "model_id": "ann",
+        "model_version": "sha256:e634603bc62b8de163b5fd49106b8b629df599a48cc6406a1a76fb5b6e32c3a8",
+        "dataset_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+        "configuration": {
+          "epochs": 30,
+          "learning_rate": 0.001,
+          "l2": 0.0,
+          "seed": 116,
+          "batch_size": 256,
+          "optimizer": "adam",
+          "imbalance_treatment": "unweighted",
+          "effective_batch_size": 256,
+          "hidden_activation": "relu",
+          "batch_order_seed": 116,
+          "hidden_width": 32,
+          "optimizer_settings": {
+            "beta1": 0.9,
+            "beta2": 0.999,
+            "epsilon": 1e-08,
+            "bias_correction": true
+          },
+          "inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+          "variant": "width-32"
+        },
+        "seed": 116,
+        "changed_variable": "hidden_width",
+        "cohort": {
+          "split": "validation",
+          "split_id": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+          "sample_count": 105700
+        },
+        "protocol": "ann-widths",
+        "measurement_conditions": {
+          "hardware": "Lenovo LOQ 15IRH8, Intel Core i7-13620H, 16 logical CPUs",
+          "software_versions": {
+            "windows": "11 build 26300.10075",
+            "python": "3.13.7",
+            "numpy": "2.4.4",
+            "matplotlib": "3.11.2"
+          }
+        },
+        "results": {
+          "validation_macro_f1": {
+            "value": 0.5751852243616503
+          },
+          "fit_wall_time": {
+            "value": 29.361737800005358,
+            "unit": "seconds"
+          },
+          "peak_worker_working_set": {
+            "value": 493703168,
+            "unit": "bytes"
+          }
+        },
+        "evidence_file_ids": [
+          "ann-widths-measurements",
+          "ann-widths-ann-figure"
+        ]
+      },
+      "tree-complexity-depth-20": {
+        "model_id": "decision_tree",
+        "model_version": "sha256:159bdd346b7b3d54d8b709581ca0e15339321032ffd17c80b50f872c53e98d5f",
+        "dataset_revision": "2783eab560c4355f5976a57fc2e97a2e6c5c79a1",
+        "configuration": {
+          "max_depth": 20,
+          "min_samples_split": 10,
+          "min_samples_leaf": 5,
+          "seed": 116,
+          "criterion": "entropy",
+          "imbalance_treatment": "unweighted",
+          "optimizer_settings": {},
+          "inputs_id": "aa60c4223f7bdce708257c7d6fec70b3ee98b7a6c90f558c578b41ff44c70a53",
+          "variant": "depth-20"
+        },
+        "seed": 116,
+        "changed_variable": "max_depth",
+        "cohort": {
+          "split": "validation",
+          "split_id": "eb895178840cb2ee57f8b28860c2f9950cbd5b291fc725bc2dfab483361627ea",
+          "sample_count": 105700
+        },
+        "protocol": "tree-complexity",
+        "measurement_conditions": {
+          "hardware": "Lenovo LOQ 15IRH8, Intel Core i7-13620H, 16 logical CPUs",
+          "software_versions": {
+            "windows": "11 build 26300.10075",
+            "python": "3.13.7",
+            "numpy": "2.4.4",
+            "matplotlib": "3.11.2"
+          }
+        },
+        "results": {
+          "validation_macro_f1": {
+            "value": 0.7856858981783098
+          },
+          "fit_wall_time": {
+            "value": 17.5600376999937,
+            "unit": "seconds"
+          },
+          "peak_worker_working_set": {
+            "value": 444694528,
+            "unit": "bytes"
+          }
+        },
+        "evidence_file_ids": [
+          "tree-complexity-measurements",
+          "tree-complexity-decision_tree-figure"
+        ]
+      }
+    },
+    "files": [
+      {
+        "file_id": "ann-optimizers-measurements",
+        "relative_path": "original/ann-optimizers/experiment.json",
+        "title": "Numeric results and provenance"
+      },
+      {
+        "file_id": "ann-optimizers-ann-figure",
+        "relative_path": "original/ann-optimizers/loss.svg",
+        "title": "Experiment figure"
+      },
+      {
+        "file_id": "l2-regularization-measurements",
+        "relative_path": "original/l2-regularization/experiment.json",
+        "title": "Numeric results and provenance"
+      },
+      {
+        "file_id": "l2-regularization-logistic_regression-figure",
+        "relative_path": "original/l2-regularization/logistic_regression-loss.svg",
+        "title": "Experiment figure"
+      },
+      {
+        "file_id": "l2-regularization-ann-figure",
+        "relative_path": "original/l2-regularization/ann-loss.svg",
+        "title": "Experiment figure"
+      },
+      {
+        "file_id": "ann-widths-measurements",
+        "relative_path": "original/ann-widths/experiment.json",
+        "title": "Numeric results and provenance"
+      },
+      {
+        "file_id": "ann-widths-ann-figure",
+        "relative_path": "original/ann-widths/loss.svg",
+        "title": "Experiment figure"
+      },
+      {
+        "file_id": "tree-complexity-measurements",
+        "relative_path": "original/tree-complexity/experiment.json",
+        "title": "Numeric results and provenance"
+      },
+      {
+        "file_id": "tree-complexity-decision_tree-figure",
+        "relative_path": "original/tree-complexity/complexity.svg",
+        "title": "Experiment figure"
+      }
+    ]
+  }
+}

@@ -386,3 +386,5 @@ The qualified snapshot `1cfe831cb7157f05ebcb52c74bb2f524145b61e86439c4deea27e4ca
 | Min split | 8 | 100 | 8 | 241 | 121 | 0.622116 | 0.486229 |
 
 Validation macro F1 rose at every tested depth. Adding 830 nodes from depth 8 to 12 raised it by 0.192, while adding 914 nodes from depth 12 to 16 raised it by 0.053. At fixed depth 8, increasing the minimum split size from 10 to 25 removed 10 nodes and lowered validation macro F1 by 0.0006, a near-plateau on this cohort. Increasing it to 100 removed another 32 nodes and lowered the score to 0.486229. The two baseline fits had identical fitted parameter fingerprints and both appear in the report.
+
+See the [M5 WAMM qualification and evidence handoff](../docs/PHASE_M5_QUALIFICATION.md) for the four-study replay, fit budgets and M6/M7 evidence.
