@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { StatusIndicator } from '@/components/prism/status-indicator'
+import { SimulationSession, SimulationStatusLink } from '@/components/prism/simulation-session'
 import { discoverModels, modelFamilies, type ModelAvailability, type ModelDiscovery, type ModelId } from '@/lib/prism/model-discovery'
 import { cn } from '@/lib/utils'
 
@@ -32,10 +33,12 @@ export const ModelSelectionContext = createContext<{
   selectedModel: ModelAvailability | null
   availableModels: readonly ModelAvailability[]
   unavailableReason: string | null
+  checkAvailability: () => Promise<void>
 }>({
   selectedModel: null,
   availableModels: [],
   unavailableReason: checking.message,
+  checkAvailability: async () => {},
 })
 
 function describeUnavailability(discovery: ModelDiscovery, selected?: ModelAvailability) {
@@ -139,7 +142,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const serviceLabel = discovery.status === 'ready' ? 'Local API connected' : discovery.status === 'loading' ? 'Checking local API' : 'Local API check failed'
 
   return (
-    <ModelSelectionContext.Provider value={{ selectedModel, availableModels, unavailableReason }}>
+    <SimulationSession>
+    <ModelSelectionContext.Provider value={{ selectedModel, availableModels, unavailableReason, checkAvailability }}>
     <div className="prism-app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <aside className="prism-sidebar" aria-label="Workspace sidebar">
@@ -209,6 +213,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ? <>{selectedModel.source === 'mock' ? 'Development mock' : 'Trained model'} · <span>{selectedModel.revision}</span></>
               : <>{discovery.status === 'ready' && selectedModel?.status === 'unavailable' && <strong>{selectedModel.label} unavailable. </strong>}{unavailableReason}{selectedModel?.status === 'unavailable' && availableModels.some((model) => model.status === 'ready') && ' Choose a ready model to continue.'}</>}
           </p>
+          <SimulationStatusLink />
           <button
             className="model-recheck"
             type="button"
@@ -248,5 +253,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </dialog>
     </div>
     </ModelSelectionContext.Provider>
+    </SimulationSession>
   )
 }
