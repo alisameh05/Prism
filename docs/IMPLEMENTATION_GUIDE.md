@@ -522,8 +522,10 @@ M2 starts from a complete handoff, verifies the grouped rows and label map again
 - **Requirements covered:** [AD-1](ARCHITECTURE.md#ad-1--single-local-browser-origin-adopted), [AD-6–AD-8](ARCHITECTURE.md#invariants--rules), [TR-PLAT-02](TRD.md#runtime-platform), [TR-UI-01–07](TRD.md#dashboard-and-accessibility).
 - **I1 handoff:** Use the qualified WAMM generation and served revisions when checking genuine predictions through the dashboard origin. [I1 WAMM qualification](PHASE_I1_QUALIFICATION.md)
 - **Implementation tasks in `web/`:**
-  1. **Next.js API Proxy (`web/next.config.mjs`)**:
-     - Add an `async rewrites()` rule forwarding `/api/v1/:path*` to `http://127.0.0.1:8000/api/v1/:path*` (configurable via `PRISM_BACKEND_URL` env var defaulting to `http://127.0.0.1:8000`).
+  1. **Next.js API Proxy**:
+     - Run `pnpm dev` from `web/` and open `http://127.0.0.1:3000`. The built dashboard uses the same loopback listener via `pnpm start`.
+     - The dashboard forwards `/api/v1/` requests to the loopback API at `http://127.0.0.1:8000` by default. Set `PRISM_BACKEND_URL` in the dashboard environment if the API uses a different loopback address or port. If the dashboard port or hostname changes, set `PRISM_ALLOWED_ORIGIN` to the exact dashboard origin in both processes and pass the corresponding port or hostname to Next.js.
+     - After changing model artifacts, restart the API to reload the model registry, then select **Check model availability** in the dashboard.
   2. **Shared Shell & Model Discovery (`web/components/prism/app-shell.tsx`)**:
      - Fetch `GET /api/v1/models` and `GET /api/v1/readiness` on mount and on `"Check model availability"`.
      - Default to the first `ready` `trained` model ([EXPERIENCE.md](EXPERIENCE.md#testing-lab)), lock model revision per active operation, and show active simulation status in the workspace header.

@@ -22,7 +22,7 @@ const sampleRequests = [
 ]
 
 function MockNotice() {
-  return <div className="lab-mock-notice" role="note"><span className="lab-mock-dot" /> DEMO FIXTURES · MOCK OUTPUTS ONLY <span className="lab-notice-detail">No trained model or verified evidence is connected.</span></div>
+  return <div className="lab-mock-notice" role="note"><span className="lab-mock-dot" /> DEMO FIXTURES · MOCK OUTPUTS ONLY <span className="lab-notice-detail">The analysis controls below use local fixtures.</span></div>
 }
 
 function PredictionPanel({ prediction }: { prediction: LabPrediction }) {
@@ -33,7 +33,7 @@ function PredictionPanel({ prediction }: { prediction: LabPrediction }) {
   </section>
 }
 
-function ManualMode() {
+function ManualMode({ analysisBlocked }: { analysisBlocked: boolean }) {
   const [request, setRequest] = useState('')
   const [loadedSample, setLoadedSample] = useState(false)
   const [prediction, setPrediction] = useState<LabPrediction | null>(null)
@@ -99,7 +99,7 @@ function ManualMode() {
           aria-invalid={Boolean(error)}
           aria-describedby={error ? 'manual-request-help manual-sample-source manual-request-error' : 'manual-request-help manual-sample-source'}
         />
-        <div className="lab-editor-footer"><p id="manual-request-help">Request content is treated as inert input and is not sent to a backend.</p><button type="button" className="lab-button lab-button-primary" onClick={analyze} disabled={loading}>{loading ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />} {loading ? 'Analyzing…' : 'Analyze request'}</button></div>
+        <div className="lab-editor-footer"><p id="manual-request-help">Request content is treated as inert input and is not sent to a backend.</p><button type="button" className="lab-button lab-button-primary" onClick={analyze} disabled={analysisBlocked || loading}>{loading ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />} {loading ? 'Analyzing…' : 'Analyze request'}</button></div>
         {error && <p id="manual-request-error" className="lab-inline-error" role="alert"><AlertCircle aria-hidden="true" />{error}</p>}
       </PrismCardContent>
       <dialog ref={replaceDialog} className="prism-dialog lab-replace-dialog" aria-labelledby="replace-request-title" aria-describedby="replace-request-help">
@@ -118,7 +118,7 @@ function ManualMode() {
   </div>
 }
 
-function SimulationMode() {
+function SimulationMode({ analysisBlocked }: { analysisBlocked: boolean }) {
   const [runState, setRunState] = useState<RunState>('idle')
   const [index, setIndex] = useState(0)
   const [speed, setSpeed] = useState('1')
@@ -145,7 +145,7 @@ function SimulationMode() {
         <div className="lab-simulation-intro"><div className="lab-simulation-icon"><Play aria-hidden="true" /></div><div><strong>Demo request stream</strong><span>Three locally defined fixtures · no network calls</span></div></div>
         <div className="lab-control-row"><button className="lab-button" type="button" onClick={loadPack}><RotateCcw aria-hidden="true" /> Load sample pack</button><label className="lab-speed-control">Playback speed <select className="lab-select" value={speed} onChange={(event) => setSpeed(event.target.value)}><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
         <div className="lab-progress-meta"><span>Simulation progress</span><strong>{index} / {sampleLoaded ? sampleRequests.length : 0}</strong></div><div className="lab-progress-track" role="progressbar" aria-label="Simulation progress" aria-valuemin={0} aria-valuemax={sampleRequests.length} aria-valuenow={index}><span style={{ width: `${sampleLoaded ? (index / sampleRequests.length) * 100 : 0}%` }} /></div>
-        <div className="lab-control-row lab-run-actions"><button className="lab-button lab-button-primary" type="button" onClick={start} disabled={runState === 'running'}><Play aria-hidden="true" /> {runState === 'paused' ? 'Resume simulation' : 'Start simulation'}</button><button className="lab-button" type="button" onClick={() => { if (runState === 'running') setRunState('paused') }} disabled={runState !== 'running'}><Pause aria-hidden="true" /> Pause</button><button className="lab-button lab-button-danger" type="button" onClick={stop} disabled={!['running', 'paused'].includes(runState)}><Square aria-hidden="true" /> Stop</button></div>
+        <div className="lab-control-row lab-run-actions"><button className="lab-button lab-button-primary" type="button" onClick={start} disabled={analysisBlocked || runState === 'running'}><Play aria-hidden="true" /> {runState === 'paused' ? 'Resume simulation' : 'Start simulation'}</button><button className="lab-button" type="button" onClick={() => { if (runState === 'running') setRunState('paused') }} disabled={runState !== 'running'}><Pause aria-hidden="true" /> Pause</button><button className="lab-button lab-button-danger" type="button" onClick={stop} disabled={!['running', 'paused'].includes(runState)}><Square aria-hidden="true" /> Stop</button></div>
         {message && <p className="lab-status-message" role="status">{message}</p>}
       </PrismCardContent>
     </PrismCard>
@@ -190,7 +190,7 @@ function parseCsvText(text: string): { rows: CsvRow[]; errors: string[] } {
   return { rows, errors: [] }
 }
 
-function BulkMode() {
+function BulkMode({ analysisBlocked }: { analysisBlocked: boolean }) {
   const [rows, setRows] = useState<CsvRow[]>([])
   const [fileName, setFileName] = useState('')
   const [validation, setValidation] = useState<string[]>([])
@@ -234,7 +234,7 @@ function BulkMode() {
       <input ref={inputRef} className="lab-file-input" type="file" accept=".csv,text/csv" aria-label="Choose CSV file" onChange={(event) => { void loadFile(event.currentTarget.files?.[0]); event.currentTarget.value = '' }} />
       <button className="lab-dropzone" type="button" onClick={() => inputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); void loadFile(event.dataTransfer.files?.[0]) }} aria-describedby="csv-format-help"><span className="lab-upload-icon"><Upload aria-hidden="true" /></span><strong>{fileName || 'Choose a CSV file or drop it here'}</strong><span>CSV only · demo limit 5 MB and 1,000 rows</span></button>
       <p id="csv-format-help" className="lab-format-hint">Required column: <code>request</code>. Optional reference column: <code>label</code> with values legitimate/normal/benign or malicious/attack.</p>
-      <div className="lab-actions-row"><button type="button" className="lab-button lab-button-quiet" onClick={() => { const blob = new Blob(['request,label\n"GET / HTTP/1.1 Host: shop.local",legitimate\n"GET /download?file=%2e%2e%2fsecret",malicious\n"POST /search q=hello",normal\n'], { type: 'text/csv' }); void loadFile(new File([blob], 'prism-demo-fixtures.csv', { type: 'text/csv' })) }}><FileUp aria-hidden="true" /> Load demo CSV</button><button type="button" className="lab-button lab-button-primary" onClick={runAnalysis} disabled={!validRows.length || busy}>{busy ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />}{busy ? `Analyzing ${completed} / ${rows.length}` : 'Run bulk analysis'}</button></div>
+      <div className="lab-actions-row"><button type="button" className="lab-button lab-button-quiet" onClick={() => { const blob = new Blob(['request,label\n"GET / HTTP/1.1 Host: shop.local",legitimate\n"GET /download?file=%2e%2e%2fsecret",malicious\n"POST /search q=hello",normal\n'], { type: 'text/csv' }); void loadFile(new File([blob], 'prism-demo-fixtures.csv', { type: 'text/csv' })) }}><FileUp aria-hidden="true" /> Load demo CSV</button><button type="button" className="lab-button lab-button-primary" onClick={runAnalysis} disabled={analysisBlocked || !validRows.length || busy}>{busy ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />}{busy ? `Analyzing ${completed} / ${rows.length}` : 'Run bulk analysis'}</button></div>
       {validation.map((item) => <p className="lab-validation-message" role="status" key={item}><CircleHelp aria-hidden="true" />{item}</p>)}
     </PrismCardContent></PrismCard>
     <PrismCard><PrismCardHeader><p className="eyebrow">VALIDATION & EVALUATION</p><PrismCardTitle>Dataset overview</PrismCardTitle></PrismCardHeader><PrismCardContent>
@@ -247,16 +247,16 @@ function BulkMode() {
 }
 
 export function TestingLab() {
-  const { selectedModel } = useContext(ModelSelectionContext)
+  const { selectedModel, unavailableReason } = useContext(ModelSelectionContext)
+  const analysisBlocked = unavailableReason !== null
   const [mode, setMode] = useState<Mode>('manual')
-  const modelLabel = selectedModel === 'decision_tree' ? 'Decision Tree' : selectedModel === 'ann' ? 'Artificial Neural Network' : 'Logistic Regression'
   return <div className="page-stack lab-page">
-    <header className="page-heading lab-page-heading"><div><p className="eyebrow">PRISM WORKSPACE / ANALYSIS</p><h1 tabIndex={-1}>Testing Lab</h1><p className="lab-lede">Explore request analysis workflows with clearly labeled local demo fixtures.</p></div><div className="lab-model-summary"><span>Selected model</span><strong>{modelLabel}</strong><small>Shared workspace selector</small></div></header>
+    <header className="page-heading lab-page-heading"><div><p className="eyebrow">PRISM WORKSPACE / ANALYSIS</p><h1 tabIndex={-1}>Testing Lab</h1><p className="lab-lede">Explore request analysis workflows with clearly labeled local demo fixtures.</p></div><div className="lab-model-summary"><span>Selected model</span><strong>{selectedModel?.label ?? 'See workspace selector'}</strong><small>{unavailableReason ?? (selectedModel?.status === 'ready' && selectedModel.source === 'mock' ? 'Development mock' : 'Trained model')}</small></div></header>
     <MockNotice />
     <div className="lab-mode-tabs" role="tablist" aria-label="Testing mode" onKeyDown={(event) => { const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')); const current = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'ArrowRight' ? (current + 1) % buttons.length : event.key === 'ArrowLeft' ? (current - 1 + buttons.length) % buttons.length : event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : -1; if (next >= 0) { event.preventDefault(); buttons[next].focus(); setMode(buttons[next].id.replace('lab-tab-', '') as Mode) } }}>
       {modeItems.map((item) => <button type="button" role="tab" id={`lab-tab-${item.id}`} aria-selected={mode === item.id} aria-controls="lab-mode-panel" tabIndex={mode === item.id ? 0 : -1} className={`lab-mode-tab ${mode === item.id ? 'is-active' : ''}`} key={item.id} onClick={() => setMode(item.id)}><span>{item.label}</span><small>{item.detail}</small></button>)}
     </div>
-    <section id="lab-mode-panel" role="tabpanel" aria-labelledby={`lab-tab-${mode}`} tabIndex={0}>{mode === 'manual' ? <ManualMode /> : mode === 'simulation' ? <SimulationMode /> : <BulkMode />}</section>
-    <p className="lab-contract-note"><AlertCircle aria-hidden="true" /><span>Live inference, persistence, and official run contracts are unavailable in this frontend foundation. This interface uses replaceable mock data and does not claim trained-model evidence.</span></p>
+    <section id="lab-mode-panel" role="tabpanel" aria-labelledby={`lab-tab-${mode}`} tabIndex={0}>{mode === 'manual' ? <ManualMode analysisBlocked={analysisBlocked} /> : mode === 'simulation' ? <SimulationMode analysisBlocked={analysisBlocked} /> : <BulkMode analysisBlocked={analysisBlocked} />}</section>
+    <p className="lab-contract-note"><AlertCircle aria-hidden="true" /><span>Analysis results on this page are generated by the frontend fixture service.</span></p>
   </div>
 }

@@ -191,7 +191,7 @@ function BenchmarkSnapshot({ modelId, modelName, modelRevision, state, detail }:
 export function OverviewDashboard({ initialSnapshot }: { initialSnapshot: OverviewSnapshot }) {
   const { selectedModel } = useContext(ModelSelectionContext)
   const [range, setRange] = useState<RangeValue>('all')
-  const activeModelId = (initialSnapshot.models.some((model) => model.id === selectedModel) ? selectedModel : 'logistic_regression') as OverviewModelId
+  const activeModelId: OverviewModelId = selectedModel?.id ?? 'logistic_regression'
   const activeModel = initialSnapshot.models.find((model) => model.id === activeModelId) ?? initialSnapshot.models[0]
   const filteredPredictions = useMemo(() => initialSnapshot.predictions.filter((row) => isWithinRange(row.timestamp, range)), [initialSnapshot.predictions, range])
   const alerts = filteredPredictions.filter((row) => row.verdict === 'malicious' && row.alertId).slice(0, 4)

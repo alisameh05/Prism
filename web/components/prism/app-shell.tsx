@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { StatusIndicator } from '@/components/prism/status-indicator'
+import { discoverModels, modelFamilies, type ModelAvailability, type ModelDiscovery, type ModelId } from '@/lib/prism/model-discovery'
 import { cn } from '@/lib/utils'
 
 export const primaryNavigation = [
@@ -25,18 +26,26 @@ export const primaryNavigation = [
   { label: 'Model Benchmark', href: '/benchmark', icon: BarChart3 },
 ] as const
 
-const models = [
-  { id: 'logistic_regression', label: 'Logistic Regression' },
-  { id: 'decision_tree', label: 'Decision Tree' },
-  { id: 'ann', label: 'Artificial Neural Network' },
-] as const
+const checking = { status: 'loading', message: 'Checking model availability…' } as const
 
-export const ModelSelectionContext = createContext<{ selectedModel: string; setSelectedModel: (model: string) => void }>({
-  selectedModel: models[0].id,
-  setSelectedModel: () => undefined,
+export const ModelSelectionContext = createContext<{
+  selectedModel: ModelAvailability | null
+  unavailableReason: string | null
+}>({
+  selectedModel: null,
+  unavailableReason: checking.message,
 })
 
-function activeHref(pathname: string) {
+function describeUnavailability(discovery: ModelDiscovery, selected?: ModelAvailability) {
+  if (discovery.status !== 'ready') return discovery.message
+  if (selected) return selected.status === 'unavailable' ? selected.reason : null
+
+  const reason = discovery.models.find((model) => model.status === 'unavailable')?.reason
+  return ['No model is ready.', reason, 'Check the installed bundle and restart the local Prism API.'].filter(Boolean).join(' ')
+}
+
+function activeHref(pathname: string | null) {
+  if (!pathname) return '/'
   if (pathname.startsWith('/traffic/requests/')) return '/traffic'
   if (pathname.startsWith('/threats/alerts/')) return '/threats'
   return primaryNavigation.find(({ href }) => href !== '/' && pathname.startsWith(href))?.href ?? '/'
@@ -70,10 +79,38 @@ function NavigationLinks({ onNavigate }: { onNavigate?: () => void }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [selectedModel, setSelectedModel] = useState<string>(models[0].id)
+  const [selectedId, setSelectedId] = useState<ModelId | null>(null)
+  const [discovery, setDiscovery] = useState<ModelDiscovery>(checking)
+  const discoveryRequest = useRef<AbortController | null>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const hasMountedRef = useRef(false)
+
+  const checkAvailability = useCallback(async () => {
+    discoveryRequest.current?.abort()
+    const request = new AbortController()
+    discoveryRequest.current = request
+    setDiscovery(checking)
+    try {
+      const result = await discoverModels(request.signal)
+      if (request.signal.aborted) return
+      setDiscovery(result)
+      if (result.status === 'ready') {
+        const trained = result.models.find((model) => model.status === 'ready' && model.source === 'trained')
+        const firstReady = trained ?? result.models.find((model) => model.status === 'ready')
+        setSelectedId((previous) => previous ?? firstReady?.id ?? null)
+      }
+    } catch {
+      if (!request.signal.aborted) {
+        setDiscovery({ status: 'failed', message: 'Model availability could not be checked. Check the local Prism API and try again.' })
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void checkAvailability()
+    return () => discoveryRequest.current?.abort()
+  }, [checkAvailability])
 
   useEffect(() => {
     if (!hasMountedRef.current) {
@@ -90,8 +127,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!menuOpen && dialog.open) dialog.close()
   }, [menuOpen])
 
+  const availableModels = discovery.status === 'ready' ? discovery.models : []
+  const selectedFamily = modelFamilies.find(({ id }) => id === selectedId)
+  const confirmedModel = availableModels.find((model) => model.id === selectedId)
+  const unavailableReason = describeUnavailability(discovery, confirmedModel)
+  const selectedModel: ModelAvailability | null = confirmedModel ??
+    (selectedFamily && unavailableReason ? { ...selectedFamily, status: 'unavailable', reason: unavailableReason } : null)
+  const serviceStatus = discovery.status === 'ready' ? 'success' : discovery.status === 'loading' ? 'processing' : 'error'
+  const serviceLabel = discovery.status === 'ready' ? 'Local API connected' : discovery.status === 'loading' ? 'Checking local API' : 'Local API check failed'
+
   return (
-    <ModelSelectionContext.Provider value={{ selectedModel, setSelectedModel }}>
+    <ModelSelectionContext.Provider value={{ selectedModel, unavailableReason }}>
     <div className="prism-app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <aside className="prism-sidebar" aria-label="Workspace sidebar">
@@ -132,18 +178,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="sr-only">Selected model</span>
               <select
                 className="model-select"
-                value={selectedModel}
-                onChange={(event) => setSelectedModel(event.target.value)}
+                value={selectedId ?? ''}
+                aria-describedby="model-availability-status"
+                onChange={(event) => {
+                  const chosen = availableModels.find((model) => model.id === event.target.value)
+                  if (chosen?.status === 'ready') setSelectedId(chosen.id)
+                }}
               >
-                {models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
+                <option value="" disabled>Select a model</option>
+                {modelFamilies.map((family) => {
+                  const model = availableModels.find(({ id }) => id === family.id)
+                  const detail = model?.status === 'ready'
+                    ? model.source === 'mock' ? ' · Development mock' : ' · Trained'
+                    : discovery.status === 'loading' ? '' : ' · Unavailable'
+                  return <option key={family.id} value={family.id} disabled={model?.status !== 'ready'}>{family.label}{detail}</option>
+                })}
               </select>
               <ChevronDown aria-hidden="true" />
             </label>
             <div className="header-status" aria-label="Local service status">
-              <StatusIndicator status="unknown" label="Service status unavailable" compact />
+              <StatusIndicator status={serviceStatus} label={serviceLabel} compact />
             </div>
           </div>
         </header>
+        <div className="model-availability">
+          <p id="model-availability-status" role="status">
+            {selectedModel?.status === 'ready'
+              ? <>{selectedModel.source === 'mock' ? 'Development mock' : 'Trained model'} · <span>{selectedModel.revision}</span></>
+              : <>{discovery.status === 'ready' && selectedModel?.status === 'unavailable' && <strong>{selectedModel.label} unavailable. </strong>}{unavailableReason}{selectedModel?.status === 'unavailable' && availableModels.some((model) => model.status === 'ready') && ' Choose a ready model to continue.'}</>}
+          </p>
+          <button
+            className="model-recheck"
+            type="button"
+            aria-disabled={discovery.status === 'loading'}
+            onClick={() => { if (discovery.status !== 'loading') void checkAvailability() }}
+          >
+            Check model availability
+          </button>
+        </div>
 
         <main id="main-content" className="prism-main" tabIndex={-1}>
           {children}
@@ -170,7 +242,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
         <div className="sidebar-caption">WORKSPACE</div>
         <NavigationLinks onNavigate={() => setMenuOpen(false)} />
-        <div className="mobile-nav-status"><StatusIndicator status="unknown" label="Service status unavailable" /></div>
+        <div className="mobile-nav-status"><StatusIndicator status={serviceStatus} label={serviceLabel} /></div>
       </dialog>
     </div>
     </ModelSelectionContext.Provider>
