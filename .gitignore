@@ -7,4 +7,6 @@ dist/
 /ML/Dataset/
 /ML/data/
 /ML/runs/
+/artifacts/current
+/artifacts/generations/
 .ipynb_checkpoints/

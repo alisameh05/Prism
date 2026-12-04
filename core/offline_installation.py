@@ -32,7 +32,8 @@ def read_current_installation(root: Path, *, required: bool = True) -> Path | No
 
         generation = root / GENERATIONS / value[:-1].decode("ascii")
         for directory in (generation / BUNDLE_DIRECTORY, generation / SAMPLES_DIRECTORY):
-            if directory.resolve(strict=True) != directory or not directory.is_dir():
+            # Component availability is reported independently by the runtime readers.
+            if directory.resolve() != directory:
                 raise ValueError(message)
         return generation
     except (OSError, RuntimeError):

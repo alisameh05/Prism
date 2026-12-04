@@ -37,6 +37,33 @@ def _component_digests(root: Path) -> dict[str, str]:
     return files
 
 
+def _place_generation(stage: Path, generations: Path, files: dict[str, str]) -> Path:
+    identity = sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+    generation_id = identity
+    attempt = 0
+    while True:
+        final = generations / generation_id
+        if final.resolve() != final:
+            raise PreparationError(STAGE, "linked_component", "Installation components must stay in the generation.")
+        try:
+            stage.rename(final)
+        except OSError:
+            # An earlier attempt or another installer may have placed this generation.
+            if not final.is_dir():
+                raise
+            if _component_digests(final) == files:
+                return final
+            # Existing readers may have pinned these paths. Keep them in place.
+            attempt += 1
+            generation_id = sha256(f"{identity}:{attempt}".encode("ascii")).hexdigest()
+        else:
+            if _component_digests(final) != files:
+                raise PreparationError(
+                    STAGE, "installed_digest_mismatch", "Final installation files differ from the verified export.",
+                )
+            return final
+
+
 def install_offline(
     install_dir: Path, *, m6_dir: Path, verification_id: str, dataset_dir: Path, split_dir: Path,
     m5_dir: Path, m5_qualification_id: str, budget_dir: Path | None = None, source: SourceSpec = WAMM_SOURCE,
@@ -62,23 +89,11 @@ def install_offline(
             )
             pack_id = export_samples(bundle, dataset_dir, split_dir, samples, source=source)
             files = _component_digests(stage)
-            generation_id = sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
-            final = generations / generation_id
-            if final.resolve() != final:
-                raise PreparationError(STAGE, "linked_component", "Installation components must stay in the generation.")
-            try:
-                stage.rename(final)
-            except OSError:
-                # A retry or another installer may have placed these same bytes already.
-                if not final.is_dir():
-                    raise
-            if _component_digests(final) != files:
-                raise PreparationError(STAGE, "installed_digest_mismatch", "Final installation files differ from the verified export.")
-
+            final = _place_generation(stage, generations, files)
             _verify_generation(final, dataset_dir, split_dir, pack_id, files, source)
             pointer = Path(work) / CURRENT_INSTALLATION
             with pointer.open("xb") as stream:
-                stream.write(f"{generation_id}\n".encode("ascii"))
+                stream.write(f"{final.name}\n".encode("ascii"))
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(pointer, root / CURRENT_INSTALLATION)

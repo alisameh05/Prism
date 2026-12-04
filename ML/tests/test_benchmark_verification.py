@@ -309,7 +309,17 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         root.mkdir()
 
         self.assertIn("Offline installation verified", self.install_offline(handoff, m5, root))
-        self.assert_complete_installation(self.installation_settings(root), handoff, m5)
+        configured = self.installation_settings(root)
+        self.assert_complete_installation(configured, handoff, m5)
+
+        configured.samples_dir.rename(configured.samples_dir.with_name("samples-away"))
+        with TestClient(create_app(self.installation_settings(root)), base_url="http://127.0.0.1:8000") as client:
+            response = client.get("/api/v1/readiness")
+            self.assertEqual(response.status_code, 200)
+            readiness = response.json()
+            self.assertEqual(readiness["sample_pack"]["status"], "unavailable")
+            self.assertEqual(readiness["benchmark_evidence"]["status"], "ready")
+            self.assertTrue(all(model["status"] == "ready" for model in readiness["models"]))
 
     def test_failed_replacement_keeps_active_installation_usable_and_retry_publishes(self):
         self.prepare_evidence()
@@ -343,6 +353,30 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         self.assertEqual(self.install_offline(handoff, m5, root), successful)
         self.assertEqual(self.installation_settings(root), current)
         self.assertEqual(set((root / "generations").iterdir()), {previous.bundle_dir.parent, current.bundle_dir.parent})
+
+    def test_retry_recovers_from_a_damaged_unpublished_generation(self):
+        self.prepare_evidence()
+        handoff, m5, root = (self.root / name for name in ("verified", "m5", "offline"))
+        self.verify(handoff)
+        self.write_m5_evidence(handoff, m5)
+        rename = Path.rename
+
+        def damage_after_rename(source, target):
+            result = rename(source, target)
+            if target.parent == root / "generations":
+                (target / "samples" / "demo_bulk.csv").write_bytes(b"")
+            return result
+
+        with patch.object(Path, "rename", damage_after_rename):
+            failure = self.install_offline(handoff, m5, root, expected=1)
+        self.assertIn("[install_offline] installed_digest_mismatch", failure)
+        self.assertFalse((root / "current").exists())
+
+        output = self.install_offline(handoff, m5, root)
+        current = self.installation_settings(root)
+        self.assert_complete_installation(current, handoff, m5)
+        self.assertEqual(self.install_offline(handoff, m5, root), output)
+        self.assertEqual(self.installation_settings(root), current)
 
     def test_installs_m5_evidence_and_preserves_precision_through_benchmark_reader(self):
         self.prepare_evidence()
