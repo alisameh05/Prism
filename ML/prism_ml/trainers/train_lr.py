@@ -1,5 +1,6 @@
 """Fit multiclass Logistic Regression with full-batch gradient descent."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -128,6 +129,7 @@ def fit(
     settings: LogisticRegressionSettings,
     *,
     validation: TrainingData | None = None,
+    on_epoch: Callable[[int, float, float | None], None] | None = None,
 ) -> LogisticRegressionFit:
     """Fit with a seeded weight initialization and record post-update losses.
 
@@ -151,7 +153,7 @@ def fit(
     validation_loss: list[float] = []
     with np.errstate(over="raise", invalid="raise", under="ignore"):
         _, exponentials, totals = _objective(training, params, l2_per_row)
-        for _ in range(settings.epochs):
+        for epoch in range(1, settings.epochs + 1):
             d_weights, d_bias = _gradients(training, params, l2_per_row, exponentials, totals)
             params = LogisticRegressionParams(
                 params.weights - settings.learning_rate * d_weights,
@@ -161,6 +163,8 @@ def fit(
             training_loss.append(loss)
             if validation is not None:
                 validation_loss.append(_objective(validation, params, l2_per_row)[0])
+            if on_epoch is not None:
+                on_epoch(epoch, loss, validation_loss[-1] if validation is not None else None)
     params.weights.setflags(write=False)
     params.bias.setflags(write=False)
     return LogisticRegressionFit(params, class_order, settings, tuple(training_loss), tuple(validation_loss))

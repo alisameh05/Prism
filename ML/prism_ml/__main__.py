@@ -18,7 +18,7 @@ from .binary_milestone import (
 from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .experiment_inputs import prepare_experiment_inputs
-from .experiments import DEFAULT_ANN_SETTINGS, REPORT, run_ann_optimizer_study
+from .experiments import DEFAULT_ANN_SETTINGS, DEFAULT_LR_SETTINGS, REPORT, run_ann_optimizer_study, run_l2_study
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
 from .split_allocation import DEFAULT_SEED
@@ -66,9 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
     experiment = subparsers.add_parser("experiment", help="Replay a controlled offline training comparison.")
     studies = experiment.add_subparsers(dest="study", required=True)
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
-    optimizers.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
-    optimizers.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
-    optimizers.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for experiment evidence.")
+    regularization = studies.add_parser("l2-regularization", help="Compare weight-only L2 for Logistic Regression and ANN.")
+    for study in (optimizers, regularization):
+        study.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
+        study.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
+        study.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for experiment evidence.")
     optimizers.add_argument("--epochs", type=int, default=DEFAULT_ANN_SETTINGS.epochs)
     optimizers.add_argument("--hidden-width", type=int, default=DEFAULT_ANN_SETTINGS.hidden_width)
     optimizers.add_argument("--batch-size", type=int, default=DEFAULT_ANN_SETTINGS.batch_size)
@@ -76,6 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
     optimizers.add_argument("--l2", type=float, default=DEFAULT_ANN_SETTINGS.l2)
     optimizers.add_argument("--seed", type=int, default=DEFAULT_ANN_SETTINGS.seed)
     optimizers.add_argument("--loss-target", type=float, default=1.0, help="Predeclared validation-loss target (default 1.0).")
+    regularization.add_argument("--positive-l2", type=float, required=True, help="Predeclared positive coefficient for both pairs.")
+    regularization.add_argument("--lr-epochs", type=int, default=DEFAULT_LR_SETTINGS.epochs)
+    regularization.add_argument("--ann-epochs", type=int, default=DEFAULT_ANN_SETTINGS.epochs)
     for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary, experiment_inputs):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
@@ -189,7 +194,7 @@ def main(
             )
             print(f"Verified experiment inputs ID: {identity}")
             return 0
-        elif args.command == "experiment":
+        elif args.command == "experiment" and args.study == "ann-optimizers":
             try:
                 settings = ANNSettings(
                     hidden_width=args.hidden_width, epochs=args.epochs, batch_size=args.batch_size,
@@ -202,6 +207,13 @@ def main(
                 [sys.executable, "-m", "prism_ml", *arguments],
             )
             print(f"ANN optimizer comparison {report['status']}. Evidence: {REPORT}")
+            return 0 if report["status"] == "complete" else 1
+        elif args.command == "experiment" and args.study == "l2-regularization":
+            report = run_l2_study(
+                args.inputs_dir, args.inputs_id, args.output_dir, args.positive_l2, args.lr_epochs, args.ann_epochs,
+                [sys.executable, "-m", "prism_ml", *arguments],
+            )
+            print(f"L2 regularization comparison {report['status']}. Evidence: {REPORT}")
             return 0 if report["status"] == "complete" else 1
         else:
             if args.command == "pilot":

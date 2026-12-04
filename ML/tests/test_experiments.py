@@ -1,4 +1,4 @@
-"""Observe the M5 optimizer study through the offline CLI and its evidence."""
+"""Observe M5 studies through the offline CLI and their evidence."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from fractions import Fraction
@@ -19,7 +19,7 @@ from tests.test_prepare import _build_sqlite_xz
 from tests.test_training_budget import FixtureJobs
 
 
-class ANNOptimizerStudyTests(unittest.TestCase):
+class ExperimentCLITests(unittest.TestCase):
     def setUp(self):
         scratch = TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -68,6 +68,95 @@ class ANNOptimizerStudyTests(unittest.TestCase):
             "--output-dir", output, *settings, expected=expected,
         )
 
+    def replay(self, report):
+        output = self.root / "replay"
+        command = report["command"].copy()
+        command[command.index("--output-dir") + 1] = str(output)
+        completed = subprocess.run(command, cwd=report["working_directory"], capture_output=True, text=True, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return json.loads((output / "experiment.json").read_bytes())
+
+    def test_l2_cli_runs_and_replays_a_controlled_pair_for_each_model(self):
+        identity = self.snapshot()
+        output = self.root / "regularization"
+        self.invoke(
+            "experiment", "l2-regularization", "--inputs-dir", self.bundle, "--inputs-id", identity,
+            "--output-dir", output, "--positive-l2", 1.0, "--lr-epochs", 5, "--ann-epochs", 5,
+        )
+        report = json.loads((output / "experiment.json").read_bytes())
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["inputs_id"], identity)
+        self.assertEqual(report["changed_variable"], "l2")
+        self.assertEqual(report["protocol"]["l2_values"], [0.0, 1.0])
+        self.assertIn("Biases are excluded", report["protocol"]["penalty"])
+        self.assertEqual(set(report["comparisons"]), {"logistic_regression", "ann"})
+        replay = self.replay(report)
+        for key in ("status", "inputs_id", "inputs", "changed_variable", "protocol", "code"):
+            self.assertEqual(report[key], replay[key], key)
+        for model, optimizer in (("logistic_regression", "gradient_descent"), ("ann", "adam")):
+            comparison = report["comparisons"][model]
+            final = comparison["final"]
+            self.assertEqual(final["epoch"], 5)
+            control, regularized = (report["variants"][comparison["variants"][level]] for level in ("zero", "positive"))
+            self.assertEqual(control["settings"]["optimizer"], optimizer)
+            self.assertEqual(control["settings"]["l2"], 0.0)
+            self.assertEqual(regularized["settings"], {**control["settings"], "l2": 1.0})
+            self.assertEqual(control["optimizer_settings"], regularized["optimizer_settings"])
+            self.assertNotEqual(control["model_revision"], regularized["model_revision"])
+            gaps, scores = {}, {}
+            for level, name in comparison["variants"].items():
+                variant, rerun = report["variants"][name], replay["variants"][name]
+                self.assertEqual(variant["status"], "complete")
+                self.assertEqual(rerun["status"], "complete")
+                self.assertRegex(variant["model_revision"], r"^sha256:[0-9a-f]{64}$")
+                self.assertEqual(rerun["model_revision"], variant["model_revision"])
+                self.assertEqual(rerun["settings"], variant["settings"])
+                self.assertEqual(rerun["optimizer_settings"], variant["optimizer_settings"])
+                self.assertEqual([point["epoch"] for point in variant["epochs"]], [1, 2, 3, 4, 5])
+                for left, right in zip(variant["epochs"], rerun["epochs"], strict=True):
+                    self.assertEqual(left["epoch"], right["epoch"])
+                    for loss in ("training_loss", "validation_loss"):
+                        self.assertTrue(math.isfinite(left[loss]))
+                        self.assertTrue(math.isclose(left[loss], right[loss], rel_tol=1e-10, abs_tol=1e-12))
+                point = variant["epochs"][-1]
+                gaps[level] = point["validation_loss"] - point["training_loss"]
+                matrix = variant["validation"]["confusion_matrix"]
+                self.assertEqual(matrix, rerun["validation"]["confusion_matrix"])
+                scores[level] = self.fixture_macro_f1(report, matrix)
+                self.assertAlmostEqual(variant["validation"]["macro_f1"], scores[level], places=12)
+                self.assertAlmostEqual(rerun["validation"]["macro_f1"], scores[level], places=12)
+                for summary in (final, replay["comparisons"][model]["final"]):
+                    self.assertAlmostEqual(summary[level]["loss_gap"], gaps[level], places=12)
+                    self.assertAlmostEqual(summary[level]["validation_macro_f1"], scores[level], places=12)
+            for summary in (final, replay["comparisons"][model]["final"]):
+                delta = summary["positive_minus_zero"]
+                self.assertAlmostEqual(delta["loss_gap"], gaps["positive"] - gaps["zero"], places=12)
+                self.assertAlmostEqual(delta["validation_macro_f1"], scores["positive"] - scores["zero"], places=12)
+            plot = (output / comparison["plot"]).read_text(encoding="utf-8")
+            for label in ("L2 = 0.0 · training", "L2 = 0.0 · validation", "L2 = 1.0 · training",
+                          "L2 = 1.0 · validation", "Epoch", "Mean cross-entropy"):
+                self.assertIn(label, plot)
+
+    def test_l2_cli_rejects_nonpositive_or_nonfinite_coefficients(self):
+        output = self.root / "rejected"
+        for coefficient in (0, -1, "inf", "nan"):
+            with self.subTest(coefficient=coefficient):
+                error = self.invoke(
+                    "experiment", "l2-regularization", "--inputs-dir", self.bundle, "--inputs-id", "0" * 64,
+                    "--output-dir", output, "--positive-l2", coefficient, expected=1,
+                )
+                self.assertIn("invalid_l2", error)
+                self.assertFalse(output.exists())
+
+    def fixture_macro_f1(self, report, matrix):
+        recorded = report["inputs"]["cohorts"]["validation"]["class_rows"]
+        actual = [sum(row) for row in matrix]
+        self.assertEqual(actual, [recorded[label] for label in report["inputs"]["class_order"]])
+        # For the two-class fixture, both off-diagonal cells count as errors for either class.
+        normal, fixture = matrix[0][0], matrix[1][1]
+        errors = matrix[1][0] + matrix[0][1]
+        return float((Fraction(2 * normal, 2 * normal + errors) + Fraction(2 * fixture, 2 * fixture + errors)) / 2)
+
     def test_cli_compares_two_optimizers_with_only_train_and_validation_inputs(self):
         identity = self.snapshot()
         (self.handoff / "grouped_rows.jsonl").unlink()
@@ -91,12 +180,7 @@ class ANNOptimizerStudyTests(unittest.TestCase):
         output = self.root / "first"
         self.run_study(output, identity, "--epochs", 5, "--batch-size", 4, "--loss-target", 0.69)
         first = json.loads((output / "experiment.json").read_bytes())
-        replay = self.root / "replay"
-        command = first["command"].copy()
-        command[command.index("--output-dir") + 1] = str(replay)
-        completed = subprocess.run(command, cwd=first["working_directory"], capture_output=True, text=True, check=False)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        second = json.loads((replay / "experiment.json").read_bytes())
+        second = self.replay(first)
         for key in ("inputs_id", "inputs", "changed_variable", "fixed_settings", "protocol", "code"):
             self.assertEqual(first[key], second[key], key)
         self.assertEqual(first["fixed_settings"]["batch_size"], 4)
@@ -105,21 +189,14 @@ class ANNOptimizerStudyTests(unittest.TestCase):
             first["variants"]["adam"]["optimizer_settings"],
             {"beta1": 0.9, "beta2": 0.999, "epsilon": 1e-8, "bias_correction": True},
         )
-        recorded = first["inputs"]["cohorts"]["validation"]["class_rows"]
         statuses = set()
         for optimizer, variant in first["variants"].items():
             rerun = second["variants"][optimizer]
             matrix = variant["validation"]["confusion_matrix"]
             self.assertEqual(matrix, rerun["validation"]["confusion_matrix"])
-            actual = [sum(row) for row in matrix]
-            self.assertEqual(actual, [recorded[label] for label in first["inputs"]["class_order"]])
-            # For the two-class fixture, both off-diagonal cells count as
-            # errors for either class. Work the F1 values with exact fractions.
-            normal, fixture = matrix[0][0], matrix[1][1]
-            errors = matrix[1][0] + matrix[0][1]
-            expected_f1 = (Fraction(2 * normal, 2 * normal + errors) + Fraction(2 * fixture, 2 * fixture + errors)) / 2
-            self.assertAlmostEqual(variant["validation"]["macro_f1"], float(expected_f1), places=12)
-            self.assertAlmostEqual(rerun["validation"]["macro_f1"], float(expected_f1), places=12)
+            expected_f1 = self.fixture_macro_f1(first, matrix)
+            self.assertAlmostEqual(variant["validation"]["macro_f1"], expected_f1, places=12)
+            self.assertAlmostEqual(rerun["validation"]["macro_f1"], expected_f1, places=12)
             self.assertEqual(rerun["convergence"], variant["convergence"])
             epochs = variant["epochs"]
             qualifying_epochs = {point["epoch"] for point in epochs if point["validation_loss"] <= 0.69}
