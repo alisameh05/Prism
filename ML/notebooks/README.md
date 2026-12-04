@@ -56,11 +56,12 @@ Remove-Item Env:PRISM_M6_WAMM_RUN_DIR -ErrorAction SilentlyContinue
 ..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --ExecutePreprocessor.timeout=900 --output-dir=runs --output=m6-fixture notebooks/m6/01_selection_and_benchmarking.ipynb
 ```
 
-To inspect the local WAMM handoff produced for [#185](https://github.com/alisameh05/Prism/issues/185), set the following values and rerun the notebook. The other directories must contain the original M1 handoff and M2 split used for the run. Use paths relative to `ML/` or absolute paths. For a different run, record the SHA-256 of its `verification.json` when the verifier finishes, using `(Get-FileHash -Algorithm SHA256 -LiteralPath <receipt-path>).Hash.ToLowerInvariant()`, then use that ID and the matching paths below.
+To inspect the [qualified WAMM handoff](../../docs/PHASE_M6_QUALIFICATION.md), set the following values and rerun the notebook. Use paths relative to `ML/` or absolute paths for the verified run and its original M1 handoff and M2 split. For a different run, use its original input paths and compute the SHA-256 of `verification.json` after verification completes.
 
 ```powershell
-$env:PRISM_M6_WAMM_RUN_DIR = 'runs/m6-185-wamm-verified'
-$env:PRISM_M6_WAMM_VERIFICATION_ID = 'd76f8e366010927aebb0ccf8ad6a8792b7e06e560774f8937e4a2333d79357ac'
+$env:PRISM_M6_WAMM_RUN_DIR = 'runs/m6-187-wamm-qualified/verified'
+$qualification = Get-Content -Raw evidence/m6/qualification.json | ConvertFrom-Json
+$env:PRISM_M6_WAMM_VERIFICATION_ID = $qualification.verified_handoff.verification_sha256
 $env:PRISM_M6_WAMM_HANDOFF_DIR = 'data/processed/m1-88-a'
 $env:PRISM_M6_WAMM_SPLIT_DIR = 'runs/m2-115-split-a'
 ..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --ExecutePreprocessor.timeout=900 --output-dir=runs --output=m6-wamm notebooks/m6/01_selection_and_benchmarking.ipynb
