@@ -350,6 +350,6 @@ The qualified run used 493,265 training rows and 105,700 frozen validation rows,
 | 29 | 0.077110 | 0.220575 | 0.061401 | 0.139945 |
 | 30 | 0.077317 | 0.212140 | 0.060119 | 0.142578 |
 
-From epoch 1 to 30, validation loss fell from 0.425384 to 0.212140 at width 16 and from 0.384920 to 0.142578 at width 32. Final validation macro F1 was 0.505307 and 0.575185, respectively. From epoch 29 to 30, width 32's training loss fell from 0.061401 to 0.060119 while its validation loss rose from 0.139945 to 0.142578. The wider fit scored better on this validation cohort at the equal budget. The late fluctuations leave convergence and sustained overfitting inconclusive.
+From epoch 1 to 30, validation loss fell from 0.425384 to 0.212140 at width 16 and from 0.384920 to 0.142578 at width 32. Final validation macro F1 was 0.505307 and 0.575185, respectively. From epoch 29 to 30, width 32's training loss fell from 0.061401 to 0.060119 while its validation loss rose from 0.139945 to 0.142578. That fluctuation leaves convergence and sustained overfitting inconclusive. At epoch 30, width 16 scored worse on both cohorts. Its higher training loss of 0.077317 is consistent with a capacity limit, but this one budget and seed also allow for slower optimization, so underfitting remains inconclusive.
 
 From `ML/`, run `..\.venv\Scripts\python.exe -m unittest tests.test_experiments.ExperimentCLITests.test_ann_widths_cli_exports_and_replays_equal_epoch_curves` to verify the controlled comparison on the deterministic fixture.
