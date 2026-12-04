@@ -1,5 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The API proxy carries attachment bytes and framing through unchanged.
+  compress: false,
+  skipTrailingSlashRedirect: true,
+  logging: {
+    incomingRequests: { ignore: [/^\/api\/v1(?:\/|\?|$)/] },
+  },
   images: {
     unoptimized: true,
   },

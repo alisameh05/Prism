@@ -243,6 +243,11 @@
 .model-select { max-width: 240px; min-height: 36px; appearance: none; border: 1px solid var(--prism-color-hairline-strong); border-radius: 8px; background: var(--prism-color-surface); padding: 0 34px 0 12px; color: var(--prism-color-ink); font-size: 13px; }
 .model-select-wrap > svg { position: absolute; right: 10px; width: 14px; height: 14px; color: var(--prism-color-muted); pointer-events: none; }
 .header-status { display: flex; align-items: center; }
+.model-availability { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; border-bottom: 1px solid var(--prism-color-hairline); padding: 4px 32px; color: var(--prism-color-muted); font-size: 13px; }
+.model-availability p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.model-availability strong { color: var(--prism-color-body); }
+.model-recheck { min-height: 44px; padding: 0 4px; color: var(--prism-color-primary); text-align: left; }
+.model-recheck[aria-disabled="true"] { color: var(--prism-color-muted); }
 .prism-main { width: 100%; max-width: 1600px; margin: 0 auto; padding: 32px; outline: none; }
 .page-stack { display: flex; flex-direction: column; gap: 24px; }
 .prism-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -322,6 +327,7 @@ button.mobile-menu-trigger { display: none; }
   .header-controls { gap: 0; }
   .header-status { display: none; }
   .model-select { max-width: 164px; min-height: 44px; font-size: 12px; }
+  .model-availability { padding: 8px 16px 0; }
   .prism-main { padding: 24px 16px; }
   .page-stack { gap: 20px; }
   .page-heading { min-height: 52px; }
