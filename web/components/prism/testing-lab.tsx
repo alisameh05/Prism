@@ -154,7 +154,7 @@ function BulkMode({ analysisBlocked }: { analysisBlocked: boolean }) {
 }
 
 export function TestingLab() {
-  const { selectedModel, unavailableReason } = useContext(ModelSelectionContext)
+  const { selectedModel, availableModels, unavailableReason } = useContext(ModelSelectionContext)
   const analysisBlocked = unavailableReason !== null
   const [mode, setMode] = useState<Mode>('manual')
   return <div className="page-stack lab-page">
@@ -163,7 +163,7 @@ export function TestingLab() {
       {modeItems.map((item) => <button type="button" role="tab" id={`lab-tab-${item.id}`} aria-selected={mode === item.id} aria-controls="lab-mode-panel" tabIndex={mode === item.id ? 0 : -1} className={`lab-mode-tab ${mode === item.id ? 'is-active' : ''}`} key={item.id} onClick={() => setMode(item.id)}><span>{item.label}</span><small>{item.detail}</small></button>)}
     </div>
     <section id="lab-mode-panel" role="tabpanel" aria-labelledby={`lab-tab-${mode}`} tabIndex={0}>
-      <div hidden={mode !== 'manual'}><ManualAnalysis model={selectedModel} /></div>
+      <div hidden={mode !== 'manual'}><ManualAnalysis model={selectedModel} availableModels={availableModels} /></div>
       {mode !== 'manual' && <MockNotice />}
       {mode === 'simulation' && <SimulationMode analysisBlocked={analysisBlocked} />}
       {mode === 'bulk' && <BulkMode analysisBlocked={analysisBlocked} />}

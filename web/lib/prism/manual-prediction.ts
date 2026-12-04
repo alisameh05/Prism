@@ -37,7 +37,7 @@ export type ManualPrediction = {
 type Submission =
   | { kind: 'prediction'; prediction: ManualPrediction }
   | { kind: 'rejected'; message: string; refreshModel?: true }
-  | { kind: 'check' }
+  | { kind: 'check'; message?: string }
 
 export type ManualRecovery =
   | { kind: 'committed'; prediction: ManualPrediction }
@@ -126,10 +126,10 @@ export async function submitManualPrediction(attempt: ManualAttempt): Promise<Su
 
   const code = body?.error?.code
   if (status === 409 && code === 'MODEL_REVISION_MISMATCH') {
-    return { kind: 'rejected', message: 'The selected model revision or provider changed. Check model availability before analyzing again.', refreshModel: true }
+    return { kind: 'rejected', message: 'The submitted model revision or provider changed. Check model availability before analyzing again.', refreshModel: true }
   }
   if (status === 503 && code === 'MODEL_UNAVAILABLE') {
-    return { kind: 'rejected', message: 'The selected model is unavailable. Check model availability or choose a ready model.', refreshModel: true }
+    return { kind: 'rejected', message: 'The submitted model is unavailable. Check model availability or choose a ready model.', refreshModel: true }
   }
   if (status === 409 && code === 'OPERATION_KEY_CONFLICT') {
     return { kind: 'rejected', message: 'The analysis key is already in use. Analyze the request again to start a new attempt.' }
@@ -139,6 +139,18 @@ export async function submitManualPrediction(attempt: ManualAttempt): Promise<Su
   }
   if (status === 422 && code === 'INVALID_INPUT') {
     return { kind: 'rejected', message: 'The local API rejected the request input. Check the request text and try again.' }
+  }
+  if (status === 422 && code === 'UNKNOWN_MODEL') {
+    return { kind: 'rejected', message: 'The local API does not recognize the submitted model. Check model availability.', refreshModel: true }
+  }
+  if (status === 400 && code === 'INVALID_JSON') {
+    return { kind: 'rejected', message: 'The local API could not read the submission. Try analyzing the request again.' }
+  }
+  if (status === 500 && code === 'PREDICTION_FAILED') {
+    return { kind: 'check', message: 'Prediction failed while evaluating the request.' }
+  }
+  if (status === 502 && code === 'BACKEND_UNREACHABLE') {
+    return { kind: 'check', message: 'Local service unavailable. Start or restart the local Prism API, then check the original analysis status.' }
   }
   return { kind: 'check' }
 }

@@ -29,13 +29,13 @@ function PredictionPanel({ prediction, previous }: { prediction: ManualPredictio
       <span className={`lab-class-pill ${malicious ? 'is-malicious' : 'is-legitimate'}`}>{malicious ? 'Malicious' : 'Normal'}</span>
     </div>
     <div className="lab-result-stats">
-      <div><span>Predicted class</span><strong>{prediction.class_label}</strong></div>
+      <div><span>Predicted class</span><strong className="[overflow-wrap:anywhere]">{prediction.class_label}</strong></div>
       <div><span>Confidence estimate</span><strong>{(prediction.confidence * 100).toFixed(1)}%</strong></div>
       <div><span>Inference duration</span><strong>{prediction.inference_time_ms.toFixed(3)} ms</strong></div>
     </div>
-    <p className="lab-result-footnote">{modelFamilies.find((model) => model.id === prediction.model_id)?.label} · {prediction.source === 'trained' ? 'Trained model' : 'Development mock'} · Revision <code>{prediction.model_version}</code></p>
+    <p className="lab-result-footnote">{modelFamilies.find((model) => model.id === prediction.model_id)?.label} · {prediction.source === 'trained' ? 'Trained model' : 'Development mock'} · Revision <code className="[overflow-wrap:anywhere]">{prediction.model_version}</code></p>
     {receipt.save_status === 'saved' ? <>
-      <p className="lab-status-message">Prediction saved.</p>
+      <p className="lab-status-message">Prediction saved. Links open the local API records.</p>
       <div className="lab-control-row">
         <a className="lab-button" href={`/api/v1/requests/${receipt.request_id}`}>View saved request</a>
         {receipt.alert_id && <a className="lab-button" href={`/api/v1/alerts/${receipt.alert_id}`}>View alert</a>}
@@ -46,16 +46,20 @@ function PredictionPanel({ prediction, previous }: { prediction: ManualPredictio
   </section>
 }
 
-export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
+export function ManualAnalysis({ model, availableModels }: {
+  model: ModelAvailability | null
+  availableModels: readonly ModelAvailability[]
+}) {
   const [request, setRequest] = useState('')
   const [loadedSample, setLoadedSample] = useState(false)
   const [inputError, setInputError] = useState('')
   const [error, setError] = useState('')
   const [work, setWork] = useState<Work | null>('restoring')
   const [storageUnavailable, setStorageUnavailable] = useState(false)
-  const [refreshModel, setRefreshModel] = useState<ReadyModel | null>(null)
+  const [staleModels, setStaleModels] = useState<Partial<Record<ManualAttempt['model_id'], ReadyModel>>>({})
   const [status, setStatus] = useState<OperationStatus | null>(null)
   const [result, setResult] = useState<Result | null>(null)
+  const [isPrevious, setIsPrevious] = useState(false)
   const pending = useRef<ManualAttempt | null>(null)
   const working = useRef(true)
   const initialized = useRef(false)
@@ -63,6 +67,7 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
   const replaceDialog = useRef<HTMLDialogElement>(null)
 
   function updateRequest(text: string, fromSample = false) {
+    if (text !== request) setIsPrevious(true)
     setRequest(text)
     setLoadedSample(fromSample)
     setInputError('')
@@ -95,6 +100,7 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
 
   function showPrediction(attempt: ManualAttempt, prediction: ManualPrediction) {
     setResult({ attempt, prediction })
+    setIsPrevious(false)
     if (prediction.save_receipt.save_status === 'saved') finishAttempt(attempt)
   }
 
@@ -129,12 +135,21 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
     stopWorking()
   }, [])
 
-  async function dispatch(attempt: ManualAttempt, selectedModel: ModelAvailability | null) {
+  const changedModel = result !== null && model !== null && !matchesModel(result.attempt, model)
+  useEffect(() => {
+    if (changedModel) setIsPrevious(true)
+  }, [changedModel, result])
+
+  async function dispatch(attempt: ManualAttempt) {
     const submitted = await submitManualPrediction(attempt)
     if (submitted.kind === 'rejected') {
-      setError(submitted.message)
-      if (submitted.refreshModel && selectedModel?.status === 'ready' && matchesModel(attempt, selectedModel)) {
-        setRefreshModel(selectedModel)
+      const attemptedModel = modelFamilies.find(({ id }) => id === attempt.model_id)
+      setError(submitted.refreshModel
+        ? `${submitted.message} (${attemptedModel?.label} · ${attempt.expected_model_version})`
+        : submitted.message)
+      const staleModel = availableModels.find((entry): entry is ReadyModel => matchesModel(attempt, entry))
+      if (submitted.refreshModel && staleModel) {
+        setStaleModels((previousModels) => ({ ...previousModels, [staleModel.id]: staleModel }))
       }
       finishAttempt(attempt)
       return
@@ -149,11 +164,12 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
       }
     }
     setWork('checking')
-    await checkAttempt(attempt)
+    const state = await checkAttempt(attempt)
+    if (submitted.kind === 'check' && submitted.message && state !== 'committed') setError(submitted.message)
   }
 
   async function analyze() {
-    if (working.current || pending.current || storageUnavailable || model?.status !== 'ready' || model === refreshModel) return
+    if (working.current || pending.current || storageUnavailable || model?.status !== 'ready' || model === staleModels[model.id]) return
     const validationError = validateManualRequest(request)
     if (validationError) {
       setInputError(validationError)
@@ -177,8 +193,9 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
     working.current = true
     setError('')
     setWork('analyzing')
+    setIsPrevious(true)
     try {
-      await dispatch(attempt, model)
+      await dispatch(attempt)
     } finally {
       stopWorking()
     }
@@ -193,7 +210,7 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
     try {
       if (await checkAttempt(attempt) === 'retry' && retry) {
         setWork('analyzing')
-        await dispatch(attempt, model)
+        await dispatch(attempt)
       }
     } finally {
       stopWorking()
@@ -201,9 +218,9 @@ export function ManualAnalysis({ model }: { model: ModelAvailability | null }) {
   }
 
   const previous = result !== null && (
-    request !== result.attempt.request_text || (model !== null && !matchesModel(result.attempt, model))
+    isPrevious || changedModel || request !== result.attempt.request_text
   )
-  const analysisBlocked = Boolean(work || status || storageUnavailable || !model || model.status !== 'ready' || model === refreshModel)
+  const analysisBlocked = Boolean(work || status || storageUnavailable || !model || model.status !== 'ready' || model === staleModels[model.id])
   return <div className="lab-mode-layout">
     <PrismCard>
       <PrismCardHeader>

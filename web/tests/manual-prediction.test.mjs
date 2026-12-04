@@ -86,3 +86,14 @@ test('reload recovers the committed prediction and its original request and aler
   assert.deepEqual(await recoverManualPrediction(retained), { kind: 'committed', prediction })
   assert.equal(fetch.mock.callCount(), 1)
 })
+
+test('a known inference failure keeps the original operation eligible for a status check', async (t) => {
+  const { submitManualPrediction } = await import('../lib/prism/manual-prediction.ts')
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { code: 'PREDICTION_FAILED', message: 'Unexpected raw content from the server.' },
+  }, { status: 500 }))
+  assert.deepEqual(await submitManualPrediction({
+    operation_key: 'manual-operation-4', request_text: 'GET / HTTP/1.1',
+    model_id: 'ann', expected_model_version: 'ann-1', expected_source: 'trained',
+  }), { kind: 'check', message: 'Prediction failed while evaluating the request.' })
+})
