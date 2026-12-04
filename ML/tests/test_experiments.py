@@ -76,6 +76,63 @@ class ExperimentCLITests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return json.loads((output / "experiment.json").read_bytes())
 
+    def test_ann_widths_cli_exports_and_replays_equal_epoch_curves(self):
+        identity = self.snapshot()
+        output = self.root / "widths"
+        self.invoke(
+            "experiment", "ann-widths", "--inputs-dir", self.bundle, "--inputs-id", identity,
+            "--output-dir", output, "--hidden-widths", 4, 8, "--epochs", 5, "--batch-size", 4,
+        )
+        report = json.loads((output / "experiment.json").read_bytes())
+        replay = self.replay(report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["changed_variable"], "hidden_width")
+        self.assertEqual(report["inputs_id"], identity)
+        self.assertEqual(set(report["inputs"]["cohorts"]), {"train", "validation"})
+        for key in ("status", "inputs_id", "inputs", "changed_variable", "fixed_settings", "protocol", "code"):
+            self.assertEqual(report[key], replay[key], key)
+        self.assertEqual(report["protocol"]["hidden_widths"], [4, 8])
+        self.assertEqual(report["fixed_settings"]["epochs"], 5)
+        self.assertEqual(report["fixed_settings"]["optimizer"], "adam")
+        self.assertEqual(report["fixed_settings"]["seed"], 116)
+        self.assertEqual(report["fixed_settings"]["batch_order_seed"], 116)
+        self.assertEqual(report["fixed_settings"]["effective_batch_size"], 4)
+        self.assertEqual(set(report["variants"]), {"width-4", "width-8"})
+        self.assertNotEqual(report["variants"]["width-4"]["model_revision"], report["variants"]["width-8"]["model_revision"])
+        for width in (4, 8):
+            name = f"width-{width}"
+            variant, rerun = report["variants"][name], replay["variants"][name]
+            self.assertEqual(variant["status"], "complete")
+            self.assertEqual(variant["settings"], {**report["fixed_settings"], "hidden_width": width})
+            self.assertEqual(variant["settings"], rerun["settings"])
+            self.assertEqual(variant["optimizer_settings"], rerun["optimizer_settings"])
+            self.assertEqual(variant["optimizer_settings"], report["variants"]["width-4"]["optimizer_settings"])
+            self.assertEqual(variant["model_revision"], rerun["model_revision"])
+            self.assertEqual([point["epoch"] for point in variant["epochs"]], [1, 2, 3, 4, 5])
+            for left, right in zip(variant["epochs"], rerun["epochs"], strict=True):
+                self.assertEqual(left["epoch"], right["epoch"])
+                for loss in ("training_loss", "validation_loss"):
+                    self.assertTrue(math.isfinite(left[loss]))
+                    self.assertTrue(math.isclose(left[loss], right[loss], rel_tol=1e-10, abs_tol=1e-12))
+            journal = json.loads((output / variant["checkpoint"]).read_bytes())
+            self.assertEqual(journal["epochs"], variant["epochs"])
+
+        plot = (output / report["plot"]).read_text(encoding="utf-8")
+        for label in ("Width 4 · training", "Width 4 · validation", "Width 8 · training", "Width 8 · validation",
+                      "Epoch", "Mean cross-entropy"):
+            self.assertIn(label, plot)
+
+    def test_ann_widths_cli_rejects_duplicate_or_nonpositive_widths(self):
+        output = self.root / "rejected"
+        for widths in ((8, 8), (0, 8), (8, -1)):
+            with self.subTest(widths=widths):
+                error = self.invoke(
+                    "experiment", "ann-widths", "--inputs-dir", self.bundle, "--inputs-id", "0" * 64,
+                    "--output-dir", output, "--hidden-widths", *widths, expected=1,
+                )
+                self.assertIn("invalid_widths", error)
+                self.assertFalse(output.exists())
+
     def test_l2_cli_runs_and_replays_a_controlled_pair_for_each_model(self):
         identity = self.snapshot()
         output = self.root / "regularization"

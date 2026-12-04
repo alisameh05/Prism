@@ -326,3 +326,30 @@ The deterministic fixture has 16 training rows and four validation rows, balance
 For Logistic Regression, the last exported epoch gives `0.355879058031 − 0.226767293548 = 0.129111764483` for λ = 1 and `0.345778865183 − 0.215999413839 = 0.129779451344` for λ = 0. Their difference is `−0.000667686861` nats. The positive Logistic Regression gap narrowed slightly. The negative ANN gap widened slightly in magnitude. Macro F1 changed by zero for each model, so this fixture showed no improvement in validation classification from L2. Its four validation rows provide fixture evidence for the comparison. WAMM qualification is tracked separately in M5.6.
 
 From `ML/`, run `..\.venv\Scripts\python.exe -m unittest tests.test_experiments.ExperimentCLITests.test_l2_cli_runs_and_replays_a_controlled_pair_for_each_model` to reproduce the fixture. The test recomputes the gaps and macro F1 from the exports and replays the recorded command with a fresh destination.
+
+## Trace ANN convergence across hidden widths
+
+From `ML/`, reuse the verified snapshot and environment from [Compare ANN optimizers](#compare-ann-optimizers).
+
+```powershell
+& $prismPython -m prism_ml experiment ann-widths --inputs-dir $prismInputs --inputs-id $prismInputsId --hidden-widths 16 32 --epochs 30 --batch-size 256 --output-dir runs/m5-widths-01
+```
+
+Both widths use ReLU, Adam, seed 116, a learning rate of 0.001 and L2 of zero. Each epoch uses identical training membership, batch permutations and update counts for the two widths. The shuffle stream is seeded separately so the different weight shapes cannot affect batch order. Both variants train for the entire declared epoch budget.
+
+`experiment.json` records the effective settings, input and model identities, and each completed epoch's training and validation loss. The variant `epochs` arrays are the numeric inputs for the labeled curves in `loss.svg`. Values are computed after the epoch's updates using the same loss convention as the optimizer study. Each variant journal preserves completed epochs if a fit is interrupted. Replay the recorded command from its `working_directory`, changing only `--output-dir`. Compare identities and epoch numbers exactly and compare losses within absolute tolerance `1e-12` and relative tolerance `1e-10`.
+
+### Measured WAMM result
+
+The qualified run used 493,265 training rows and 105,700 frozen validation rows, with all nine ordered classes in both cohorts. It used snapshot ID `1cfe831cb7157f05ebcb52c74bb2f524145b61e86439c4deea27e4ca4eda1373`. The exported curves contain 30 finite pairs per width. These points are rounded to six decimals.
+
+| Epoch | Width 16 training loss (nats) | Width 16 validation loss (nats) | Width 32 training loss (nats) | Width 32 validation loss (nats) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.143249 | 0.425384 | 0.127163 | 0.384920 |
+| 28 | 0.077862 | 0.244560 | 0.061037 | 0.179347 |
+| 29 | 0.077110 | 0.220575 | 0.061401 | 0.139945 |
+| 30 | 0.077317 | 0.212140 | 0.060119 | 0.142578 |
+
+From epoch 1 to 30, validation loss fell from 0.425384 to 0.212140 at width 16 and from 0.384920 to 0.142578 at width 32. Final validation macro F1 was 0.505307 and 0.575185, respectively. From epoch 29 to 30, width 32's training loss fell from 0.061401 to 0.060119 while its validation loss rose from 0.139945 to 0.142578. The wider fit scored better on this validation cohort at the equal budget. The late fluctuations leave convergence and sustained overfitting inconclusive.
+
+From `ML/`, run `..\.venv\Scripts\python.exe -m unittest tests.test_experiments.ExperimentCLITests.test_ann_widths_cli_exports_and_replays_equal_epoch_curves` to verify the controlled comparison on the deterministic fixture.
