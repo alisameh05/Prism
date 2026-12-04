@@ -30,9 +30,11 @@ const checking = { status: 'loading', message: 'Checking model availability…' 
 
 export const ModelSelectionContext = createContext<{
   selectedModel: ModelAvailability | null
+  availableModels: readonly ModelAvailability[]
   unavailableReason: string | null
 }>({
   selectedModel: null,
+  availableModels: [],
   unavailableReason: checking.message,
 })
 
@@ -137,7 +139,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const serviceLabel = discovery.status === 'ready' ? 'Local API connected' : discovery.status === 'loading' ? 'Checking local API' : 'Local API check failed'
 
   return (
-    <ModelSelectionContext.Provider value={{ selectedModel, unavailableReason }}>
+    <ModelSelectionContext.Provider value={{ selectedModel, availableModels, unavailableReason }}>
     <div className="prism-app-shell">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <aside className="prism-sidebar" aria-label="Workspace sidebar">
