@@ -7,7 +7,7 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
-    "test": "node --test --test-force-exit tests/*.test.mjs"
+    "test": "node --test --test-concurrency=1 --test-force-exit tests/*.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

@@ -4,13 +4,6 @@ export type LabPrediction = {
   provenance: 'mock'
 }
 
-export type CsvRow = {
-  id: number
-  request: string
-  reference?: 'Legitimate' | 'Malicious'
-  invalidLabel: boolean
-}
-
 export interface TestingLabDataService {
   predict(request: string): LabPrediction
 }
