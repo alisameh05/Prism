@@ -1,10 +1,10 @@
 'use client'
 
-import { type MouseEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CircleHelp, FileUp, FlaskConical, LoaderCircle, Pause, Play, RotateCcw, Square, Upload } from 'lucide-react'
 import { ModelSelectionContext } from '@/components/prism/app-shell'
 import { PrismCard, PrismCardContent, PrismCardHeader, PrismCardTitle } from '@/components/prism/shared-ui'
-import { manualExample } from '@/lib/prism/manual-example'
+import { ManualAnalysis } from '@/components/prism/manual-analysis'
 import { mockTestingService, type LabPrediction, type CsvRow } from '@/lib/testing-lab-mock'
 
 type Mode = 'manual' | 'simulation' | 'bulk'
@@ -23,99 +23,6 @@ const sampleRequests = [
 
 function MockNotice() {
   return <div className="lab-mock-notice" role="note"><span className="lab-mock-dot" /> DEMO FIXTURES · MOCK OUTPUTS ONLY <span className="lab-notice-detail">The analysis controls below use local fixtures.</span></div>
-}
-
-function PredictionPanel({ prediction }: { prediction: LabPrediction }) {
-  return <section className="lab-result" aria-live="polite" aria-label="Illustrative mock prediction result">
-    <div className="lab-result-head"><div><p className="eyebrow">ILLUSTRATIVE MOCK OUTPUT</p><h3>Prediction result</h3></div><span className={`lab-class-pill ${prediction.classification === 'Malicious' ? 'is-malicious' : 'is-legitimate'}`}>{prediction.classification}</span></div>
-    <div className="lab-result-stats"><div><span>Predicted class</span><strong>{prediction.classification}</strong></div><div><span>Mock confidence</span><strong>{Math.round(prediction.confidence * 100)}%</strong></div><div><span>Provider</span><strong>Mock fixture</strong></div></div>
-    <p className="lab-result-footnote">This deterministic demonstration output is not evidence of model training, accuracy, or security efficacy.</p>
-  </section>
-}
-
-function ManualMode({ analysisBlocked }: { analysisBlocked: boolean }) {
-  const [request, setRequest] = useState('')
-  const [loadedSample, setLoadedSample] = useState(false)
-  const [prediction, setPrediction] = useState<LabPrediction | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const editor = useRef<HTMLTextAreaElement>(null)
-  const replaceDialog = useRef<HTMLDialogElement>(null)
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
-
-  function updateRequest(text: string, fromSample = false) {
-    setRequest(text)
-    setLoadedSample(fromSample)
-    setPrediction(null)
-    setError('')
-  }
-
-  function loadSample() {
-    updateRequest(manualExample.requestText, true)
-    editor.current?.focus()
-  }
-
-  function chooseSample(event: MouseEvent<HTMLButtonElement>) {
-    if (!request.length) {
-      loadSample()
-      return
-    }
-    // The native dialog restores focus to the element focused before it opened.
-    event.currentTarget.focus()
-    replaceDialog.current?.showModal()
-  }
-
-  function analyze() {
-    if (!request.trim()) {
-      setError('Enter a request before analysis.')
-      editor.current?.focus()
-      return
-    }
-    setError(''); setPrediction(null); setLoading(true)
-    timer.current = setTimeout(() => {
-      setPrediction(mockTestingService.predict(request))
-      setLoading(false)
-    }, 450)
-  }
-  return <div className="lab-mode-layout">
-    <PrismCard>
-      <PrismCardHeader>
-        <div className="lab-card-title-row">
-          <div><p className="eyebrow">SINGLE REQUEST</p><PrismCardTitle>Request editor</PrismCardTitle></div>
-          <button type="button" className="lab-button lab-sample-button" onClick={chooseSample} disabled={loading}>Load sample</button>
-        </div>
-      </PrismCardHeader>
-      <PrismCardContent>
-        <label className="lab-field-label" htmlFor="manual-request">Raw HTTP request <span>Editable fixture input</span></label>
-        <p id="manual-sample-source" className="lab-description lab-sample-source" role="status">{loadedSample ? manualExample.provenance : ''}</p>
-        <textarea
-          ref={editor}
-          id="manual-request"
-          className="lab-textarea lab-request-editor"
-          spellCheck={false}
-          value={request}
-          onChange={(event) => updateRequest(event.target.value)}
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? 'manual-request-help manual-sample-source manual-request-error' : 'manual-request-help manual-sample-source'}
-        />
-        <div className="lab-editor-footer"><p id="manual-request-help">Request content is treated as inert input and is not sent to a backend.</p><button type="button" className="lab-button lab-button-primary" onClick={analyze} disabled={analysisBlocked || loading}>{loading ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />} {loading ? 'Analyzing…' : 'Analyze request'}</button></div>
-        {error && <p id="manual-request-error" className="lab-inline-error" role="alert"><AlertCircle aria-hidden="true" />{error}</p>}
-      </PrismCardContent>
-      <dialog ref={replaceDialog} className="prism-dialog lab-replace-dialog" aria-labelledby="replace-request-title" aria-describedby="replace-request-help">
-        <h3 id="replace-request-title" className="prism-card-title">Replace request text?</h3>
-        <p id="replace-request-help" className="lab-description">Loading the bundled example will replace the current request text.</p>
-        <div className="lab-control-row">
-          <button type="button" className="lab-button" onClick={() => replaceDialog.current?.close()}>Keep current text</button>
-          <button type="button" className="lab-button lab-button-primary" onClick={() => { replaceDialog.current?.close(); loadSample() }}>Replace with sample</button>
-        </div>
-      </dialog>
-    </PrismCard>
-    <PrismCard className="lab-output-card">
-      <PrismCardHeader><p className="eyebrow">RESULTS</p><PrismCardTitle>Prediction</PrismCardTitle></PrismCardHeader>
-      <PrismCardContent>{prediction ? <PredictionPanel prediction={prediction} /> : <div className="lab-empty" role="status"><div className="lab-empty-icon"><FlaskConical aria-hidden="true" /></div><strong>{loading ? 'Running local mock analysis' : 'No request analyzed yet'}</strong><span>{loading ? 'A fixture response will appear here.' : 'Choose a sample or edit the request, then analyze it.'}</span></div>}</PrismCardContent>
-    </PrismCard>
-  </div>
 }
 
 function SimulationMode({ analysisBlocked }: { analysisBlocked: boolean }) {
@@ -251,12 +158,15 @@ export function TestingLab() {
   const analysisBlocked = unavailableReason !== null
   const [mode, setMode] = useState<Mode>('manual')
   return <div className="page-stack lab-page">
-    <header className="page-heading lab-page-heading"><div><p className="eyebrow">PRISM WORKSPACE / ANALYSIS</p><h1 tabIndex={-1}>Testing Lab</h1><p className="lab-lede">Explore request analysis workflows with clearly labeled local demo fixtures.</p></div><div className="lab-model-summary"><span>Selected model</span><strong>{selectedModel?.label ?? 'See workspace selector'}</strong><small>{unavailableReason ?? (selectedModel?.status === 'ready' && selectedModel.source === 'mock' ? 'Development mock' : 'Trained model')}</small></div></header>
-    <MockNotice />
+    <header className="page-heading lab-page-heading"><div><p className="eyebrow">PRISM WORKSPACE / ANALYSIS</p><h1 tabIndex={-1}>Testing Lab</h1><p className="lab-lede">Analyze HTTP requests and inspect prediction results.</p></div><div className="lab-model-summary"><span>Selected model</span><strong>{selectedModel?.label ?? 'See workspace selector'}</strong><small>{unavailableReason ?? (selectedModel?.status === 'ready' && selectedModel.source === 'mock' ? 'Development mock' : 'Trained model')}</small></div></header>
     <div className="lab-mode-tabs" role="tablist" aria-label="Testing mode" onKeyDown={(event) => { const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')); const current = buttons.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'ArrowRight' ? (current + 1) % buttons.length : event.key === 'ArrowLeft' ? (current - 1 + buttons.length) % buttons.length : event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : -1; if (next >= 0) { event.preventDefault(); buttons[next].focus(); setMode(buttons[next].id.replace('lab-tab-', '') as Mode) } }}>
       {modeItems.map((item) => <button type="button" role="tab" id={`lab-tab-${item.id}`} aria-selected={mode === item.id} aria-controls="lab-mode-panel" tabIndex={mode === item.id ? 0 : -1} className={`lab-mode-tab ${mode === item.id ? 'is-active' : ''}`} key={item.id} onClick={() => setMode(item.id)}><span>{item.label}</span><small>{item.detail}</small></button>)}
     </div>
-    <section id="lab-mode-panel" role="tabpanel" aria-labelledby={`lab-tab-${mode}`} tabIndex={0}>{mode === 'manual' ? <ManualMode analysisBlocked={analysisBlocked} /> : mode === 'simulation' ? <SimulationMode analysisBlocked={analysisBlocked} /> : <BulkMode analysisBlocked={analysisBlocked} />}</section>
-    <p className="lab-contract-note"><AlertCircle aria-hidden="true" /><span>Analysis results on this page are generated by the frontend fixture service.</span></p>
+    <section id="lab-mode-panel" role="tabpanel" aria-labelledby={`lab-tab-${mode}`} tabIndex={0}>
+      <div hidden={mode !== 'manual'}><ManualAnalysis model={selectedModel} /></div>
+      {mode !== 'manual' && <MockNotice />}
+      {mode === 'simulation' && <SimulationMode analysisBlocked={analysisBlocked} />}
+      {mode === 'bulk' && <BulkMode analysisBlocked={analysisBlocked} />}
+    </section>
   </div>
 }
