@@ -755,7 +755,7 @@ button.mobile-menu-trigger { display: none; }
 .traffic-time-cell { min-width: 128px; color: var(--prism-color-body); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .traffic-time-cell > span { display: block; margin-top: 3px; color: var(--prism-color-quiet); font-family: var(--prism-font-mono); font-size: 8px; }
 .traffic-request-link { display: flex; min-width: 195px; align-items: center; gap: 9px; color: inherit; text-decoration: none; }
-.traffic-request-link:hover .traffic-endpoint strong { color: var(--prism-color-primary); text-decoration: underline; text-underline-offset: 3px; }
+a.traffic-request-link:hover .traffic-endpoint strong { color: var(--prism-color-primary); text-decoration: underline; text-underline-offset: 3px; }
 .traffic-method { min-width: 39px; border-radius: 4px; background: var(--prism-color-surface-high); padding: 3px 5px; color: var(--prism-color-secondary); font-family: var(--prism-font-mono); font-size: 8px; text-align: center; }
 .method-post, .method-put { color: var(--prism-color-spectrum-mint); }
 .method-delete { color: var(--prism-color-status-malicious); }
