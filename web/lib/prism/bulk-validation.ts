@@ -38,7 +38,10 @@ export async function validateCsv(file: File, signal: AbortSignal): Promise<CsvV
     response.ok && typeof body?.staging_id === 'string' && body.staging_id &&
     typeof body.file_name === 'string' && Number.isInteger(body.data_records) &&
     Number.isInteger(body.usable_records) && Number.isInteger(body.rejected_records) &&
-    Array.isArray(body.rejections) && Number.isInteger(body.label_coverage?.eligible_count) &&
+    Array.isArray(body.rejections) && body.rejections.every(
+      (row: { record_number?: unknown; reason?: unknown } | null) =>
+        Number.isInteger(row?.record_number) && (row?.reason === 'blank_request' || row?.reason === 'request_too_large'),
+    ) && Number.isInteger(body.label_coverage?.eligible_count) &&
     Number.isInteger(body.label_coverage?.absent_count) && Number.isInteger(body.label_coverage?.unrecognized_count)
   ) return { stage: body }
   return { message: 'CSV validation failed. Choose the file again to retry.', serviceUnavailable: response.status === 502 }
