@@ -598,16 +598,20 @@ button.mobile-menu-trigger { display: none; }
 .lab-mode-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(290px, .9fr); align-items: start; gap: 16px; }
 .lab-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .lab-card-title-row > div { display: flex; flex-direction: column; gap: 5px; }
-.lab-select-wrap { position: relative; display: flex; align-items: center; }
 .lab-select { min-height: 40px; appearance: none; border: 1px solid var(--prism-color-hairline-strong); border-radius: 8px; background: var(--prism-color-surface); padding: 0 30px 0 11px; color: var(--prism-color-body); font-size: 11px; }
-.lab-select-wrap > svg { position: absolute; right: 9px; width: 14px; height: 14px; color: var(--prism-color-muted); pointer-events: none; }
 .lab-field-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--prism-color-body); font-size: 12px; }
 .lab-field-label > span { color: var(--prism-color-muted); font-size: 10px; }
-.lab-textarea { width: 100%; min-height: 215px; resize: vertical; border: 1px solid var(--prism-color-hairline-strong); border-radius: 8px; background: var(--prism-color-surface-panel); padding: 12px; color: var(--prism-color-body); font-family: var(--prism-font-mono); font-size: 11px; line-height: 1.65; }
+.lab-textarea { width: 100%; min-height: 215px; resize: vertical; border: 1px solid var(--prism-color-control-border); border-radius: 8px; background: var(--prism-color-surface-panel); padding: 12px; color: var(--prism-color-body); font-family: var(--prism-font-mono); font-size: 11px; line-height: 1.65; }
+.lab-textarea[aria-invalid="true"] { border-color: var(--prism-color-status-error); }
 .lab-textarea:focus-visible, .lab-select:focus-visible { outline: 2px solid var(--prism-color-focus-ring); outline-offset: 2px; }
 .lab-editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
 .lab-editor-footer p, .lab-description { margin: 0; color: var(--prism-color-muted); font-size: 11px; }
+.lab-sample-source:not(:empty) { margin-bottom: 8px; }
+.lab-replace-dialog { margin: auto; }
+.lab-replace-dialog .lab-description { margin-top: 8px; }
+.lab-replace-dialog .lab-control-row { justify-content: flex-end; margin-top: 16px; }
 .lab-button { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--prism-color-hairline-strong); border-radius: 8px; background: var(--prism-color-surface); padding: 0 13px; color: var(--prism-color-body); font-size: 11px; font-weight: 590; cursor: pointer; }
+.lab-sample-button, .lab-replace-dialog .lab-button { min-width: 44px; min-height: 44px; }
 .lab-button:hover:not(:disabled) { border-color: var(--prism-color-muted); background: var(--prism-color-surface-high); color: var(--prism-color-ink); }
 .lab-button svg { width: 15px; height: 15px; }
 .lab-button:disabled { opacity: .48; cursor: not-allowed; }

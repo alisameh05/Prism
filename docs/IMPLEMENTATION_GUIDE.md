@@ -159,7 +159,6 @@ Prism/
 │   │   ├── benchmark.json
 │   │   └── evidence/             # Indexed experiment outputs, plots, notebooks/scripts, parity_fixtures.json
 │   └── samples/
-│       ├── manual_samples.json   # Sanitized manual examples
 │       ├── sample-pack.json      # Held-out test samples with split provenance (B2.5 D2 schema)
 │       └── demo_bulk.csv         # Demo CSV for Testing Lab rehearsal
 │

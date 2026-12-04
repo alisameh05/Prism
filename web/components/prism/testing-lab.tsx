@@ -1,9 +1,10 @@
 'use client'
 
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ChevronDown, CircleHelp, FileUp, FlaskConical, LoaderCircle, Pause, Play, RotateCcw, Square, Upload } from 'lucide-react'
+import { type MouseEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, CircleHelp, FileUp, FlaskConical, LoaderCircle, Pause, Play, RotateCcw, Square, Upload } from 'lucide-react'
 import { ModelSelectionContext } from '@/components/prism/app-shell'
 import { PrismCard, PrismCardContent, PrismCardHeader, PrismCardTitle } from '@/components/prism/shared-ui'
+import { manualExample } from '@/lib/prism/manual-example'
 import { mockTestingService, type LabPrediction, type CsvRow } from '@/lib/testing-lab-mock'
 
 type Mode = 'manual' | 'simulation' | 'bulk'
@@ -33,15 +34,44 @@ function PredictionPanel({ prediction }: { prediction: LabPrediction }) {
 }
 
 function ManualMode() {
-  const [request, setRequest] = useState('GET / HTTP/1.1\nHost: example.local\nUser-Agent: Mozilla/5.0\nAccept: */*\n\n')
+  const [request, setRequest] = useState('')
+  const [loadedSample, setLoadedSample] = useState(false)
   const [prediction, setPrediction] = useState<LabPrediction | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const editor = useRef<HTMLTextAreaElement>(null)
+  const replaceDialog = useRef<HTMLDialogElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
 
+  function updateRequest(text: string, fromSample = false) {
+    setRequest(text)
+    setLoadedSample(fromSample)
+    setPrediction(null)
+    setError('')
+  }
+
+  function loadSample() {
+    updateRequest(manualExample.requestText, true)
+    editor.current?.focus()
+  }
+
+  function chooseSample(event: MouseEvent<HTMLButtonElement>) {
+    if (!request.length) {
+      loadSample()
+      return
+    }
+    // The native dialog restores focus to the element focused before it opened.
+    event.currentTarget.focus()
+    replaceDialog.current?.showModal()
+  }
+
   function analyze() {
-    if (!request.trim()) { setError('Enter a request before analysis.'); return }
+    if (!request.trim()) {
+      setError('Enter a request before analysis.')
+      editor.current?.focus()
+      return
+    }
     setError(''); setPrediction(null); setLoading(true)
     timer.current = setTimeout(() => {
       setPrediction(mockTestingService.predict(request))
@@ -50,13 +80,36 @@ function ManualMode() {
   }
   return <div className="lab-mode-layout">
     <PrismCard>
-      <PrismCardHeader><div className="lab-card-title-row"><div><p className="eyebrow">SINGLE REQUEST</p><PrismCardTitle>Request editor</PrismCardTitle></div><label className="lab-select-wrap"><span className="sr-only">Load a request sample</span><select className="lab-select" defaultValue="" onChange={(event) => { const sample = sampleRequests[Number(event.target.value)]; if (sample) { setRequest(sample.request); setPrediction(null); setError('') } }}><option value="" disabled>Load sample…</option>{sampleRequests.map((sample, index) => <option value={index} key={sample.name}>{sample.name}</option>)}</select><ChevronDown aria-hidden="true" /></label></div></PrismCardHeader>
+      <PrismCardHeader>
+        <div className="lab-card-title-row">
+          <div><p className="eyebrow">SINGLE REQUEST</p><PrismCardTitle>Request editor</PrismCardTitle></div>
+          <button type="button" className="lab-button lab-sample-button" onClick={chooseSample} disabled={loading}>Load sample</button>
+        </div>
+      </PrismCardHeader>
       <PrismCardContent>
         <label className="lab-field-label" htmlFor="manual-request">Raw HTTP request <span>Editable fixture input</span></label>
-        <textarea id="manual-request" className="lab-textarea lab-request-editor" spellCheck={false} value={request} onChange={(event) => { setRequest(event.target.value); setPrediction(null); setError('') }} aria-describedby="manual-request-help" />
+        <p id="manual-sample-source" className="lab-description lab-sample-source" role="status">{loadedSample ? manualExample.provenance : ''}</p>
+        <textarea
+          ref={editor}
+          id="manual-request"
+          className="lab-textarea lab-request-editor"
+          spellCheck={false}
+          value={request}
+          onChange={(event) => updateRequest(event.target.value)}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? 'manual-request-help manual-sample-source manual-request-error' : 'manual-request-help manual-sample-source'}
+        />
         <div className="lab-editor-footer"><p id="manual-request-help">Request content is treated as inert input and is not sent to a backend.</p><button type="button" className="lab-button lab-button-primary" onClick={analyze} disabled={loading}>{loading ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />} {loading ? 'Analyzing…' : 'Analyze request'}</button></div>
-        {error && <p className="lab-inline-error" role="alert"><AlertCircle aria-hidden="true" />{error}</p>}
+        {error && <p id="manual-request-error" className="lab-inline-error" role="alert"><AlertCircle aria-hidden="true" />{error}</p>}
       </PrismCardContent>
+      <dialog ref={replaceDialog} className="prism-dialog lab-replace-dialog" aria-labelledby="replace-request-title" aria-describedby="replace-request-help">
+        <h3 id="replace-request-title" className="prism-card-title">Replace request text?</h3>
+        <p id="replace-request-help" className="lab-description">Loading the bundled example will replace the current request text.</p>
+        <div className="lab-control-row">
+          <button type="button" className="lab-button" onClick={() => replaceDialog.current?.close()}>Keep current text</button>
+          <button type="button" className="lab-button lab-button-primary" onClick={() => { replaceDialog.current?.close(); loadSample() }}>Replace with sample</button>
+        </div>
+      </dialog>
     </PrismCard>
     <PrismCard className="lab-output-card">
       <PrismCardHeader><p className="eyebrow">RESULTS</p><PrismCardTitle>Prediction</PrismCardTitle></PrismCardHeader>
