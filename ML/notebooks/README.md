@@ -1,6 +1,6 @@
 # Prism ML teaching notebooks
 
-Every phase from M1 through M7 delivers tested Python modules and at least one runnable companion notebook. Use the command in the [ML README](../README.md) to test and prepare data. The notebooks call the same functions on small inert fixtures and provide optional aggregate views of an existing M1 run.
+Every phase from M1 through M7 delivers tested Python modules and at least one runnable companion notebook. Use the commands in the [ML README](../README.md) to test and prepare data. The notebooks use the same Python modules on small inert fixtures. Some lessons also read aggregate evidence from existing runs.
 
 ## Start JupyterLab
 
@@ -31,6 +31,20 @@ The [binary ANN notebook](m3/04_binary_ann.ipynb) traces a ReLU forward pass and
 
 The [three-model milestone notebook](m3/05_three_model_milestone.ipynb) works fixture predictions and compares false alarms and missed malicious requests on frozen WAMM validation. It reads the checked-in aggregate report by default. Set `PRISM_M3_MILESTONE_REPORT` to an absolute report path to inspect a replay. [Replay the WAMM run](../../docs/PHASE_M3_QUALIFICATION.md)
 
+## M5 controlled studies
+
+The [M5 walkthrough](m5/01_controlled_studies.ipynb) runs the ANN optimizer, weight-only L2, ANN width, and Decision Tree complexity studies on the same tiny numeric fixture. It displays the CLI figures and keeps the exported measurements and replay commands under `ML/runs/m5-notebook-fixture-*/`.
+
+With the notebooks extra installed, run a fresh kernel from `ML/` using the following PowerShell commands. The executed copy stays under `runs/`.
+
+```powershell
+Remove-Item Env:PRISM_M5_WAMM_RUN_DIR, Env:PRISM_M5_WAMM_INPUTS_DIR, Env:PRISM_M5_WAMM_INPUTS_ID -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force .\runs | Out-Null
+..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --output-dir=runs notebooks/m5/01_controlled_studies.ipynb
+```
+
+To inspect an existing qualified WAMM study, set `PRISM_M5_WAMM_RUN_DIR` to the directory with `experiment.json`, `PRISM_M5_WAMM_INPUTS_DIR` to its verified input snapshot directory, and `PRISM_M5_WAMM_INPUTS_ID` to the snapshot SHA-256 from the CLI receipt. Use absolute paths or paths relative to `ML/`. The notebook checks that the report matches the selected training candidate and frozen validation snapshot, then displays its recorded identities, settings and replay command. [Prepare and replay a WAMM study](../README.md#compare-ann-optimizers)
+
 ## Phase notebook status
 
 | Phase | Companion |
@@ -39,7 +53,7 @@ The [three-model milestone notebook](m3/05_three_model_milestone.ipynb) works fi
 | M2 | Pending — splits, pilot budget and shared preprocessing |
 | M3 | [Binary milestone inputs](m3/01_binary_milestone_inputs.ipynb), [Binary Logistic Regression](m3/02_binary_logistic_regression.ipynb), [Binary Decision Tree](m3/03_binary_decision_tree.ipynb), [Binary ANN](m3/04_binary_ann.ipynb), and [WAMM qualification](m3/05_three_model_milestone.ipynb) |
 | M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent and Adam](m4/03_multiclass_ann.ipynb) |
-| M5 | Pending — optimizer, regularization and tree-depth experiments |
+| M5 | [Four controlled studies](m5/01_controlled_studies.ipynb) |
 | M6 | Pending — validation selection and held-out benchmarking |
 | M7 | Pending — bundle export, sample pack and parity fixtures |
 
