@@ -1,0 +1,78 @@
+{
+  "status": "verified",
+  "models": [
+    {
+      "model_id": "logistic_regression",
+      "status": "ready",
+      "source": "trained",
+      "model_version": "sha256:9a1ccf5277b52511106e76bf66ae0485e04f08cffc60219b06266f0498197532"
+    },
+    {
+      "model_id": "decision_tree",
+      "status": "ready",
+      "source": "trained",
+      "model_version": "sha256:9728e8bf5964f2c7ef30596e6264107940803bad07961f9ae9968688ae63801c"
+    },
+    {
+      "model_id": "ann",
+      "status": "ready",
+      "source": "trained",
+      "model_version": "sha256:e634603bc62b8de163b5fd49106b8b629df599a48cc6406a1a76fb5b6e32c3a8"
+    }
+  ],
+  "fixture_count": 2,
+  "feature_checks": [
+    {
+      "fixture_id": "get-status",
+      "status": "passed"
+    },
+    {
+      "fixture_id": "post-note",
+      "status": "passed"
+    }
+  ],
+  "expected_comparisons": 6,
+  "attempted_comparisons": 6,
+  "passing_comparisons": 6,
+  "comparisons": [
+    {
+      "fixture_id": "get-status",
+      "model_id": "logistic_regression",
+      "status": "passed",
+      "failed_fields": []
+    },
+    {
+      "fixture_id": "get-status",
+      "model_id": "decision_tree",
+      "status": "passed",
+      "failed_fields": []
+    },
+    {
+      "fixture_id": "get-status",
+      "model_id": "ann",
+      "status": "passed",
+      "failed_fields": []
+    },
+    {
+      "fixture_id": "post-note",
+      "model_id": "logistic_regression",
+      "status": "passed",
+      "failed_fields": []
+    },
+    {
+      "fixture_id": "post-note",
+      "model_id": "decision_tree",
+      "status": "passed",
+      "failed_fields": []
+    },
+    {
+      "fixture_id": "post-note",
+      "model_id": "ann",
+      "status": "passed",
+      "failed_fields": []
+    }
+  ],
+  "generation_id": "0bdaf7ea9248d34dab1f984f4901aa56a1332d7616ea7e281683a101798de393",
+  "fixture_sha256": "93899cb2020fdce7db13eb543700c79cec6eb350ee4c4ae6a4ece671ee03e91c",
+  "bundle_id": "prism-wamm-v1"
+}

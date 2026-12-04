@@ -548,6 +548,8 @@ requires two feature checks and six prediction comparisons. Any mismatch or inco
 with status 1. Comparisons name failed fields without including request text or feature values.
 Bundle IDs that contain free-form text are reported by digest in `bundle_id_sha256`.
 
+See the [I1 WAMM qualification](../docs/PHASE_I1_QUALIFICATION.md) for the real installation's comparison outcomes and two-run offline replay.
+
 ## Export and verify held-out demo samples
 
 From `ML/`, use the installed bundle and the original M1 handoff and M2 split used to benchmark it. Choose a fresh samples directory.
