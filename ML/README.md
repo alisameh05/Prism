@@ -471,6 +471,28 @@ M7 can use `benchmark.json`, the shared preprocessing and labels under `shared/`
 
 To replay verification, use the `replay.verify` command and its recorded working directory, with a fresh output directory. It uses the packaged exports and the original M1 handoff and M2 split. Update paths if you moved the handoff and use the recorded Python version for exact numerical replay. This replay performs no selection, fitting or timing. Run the [offline replay and benchmark-reader fixture](tests/test_benchmark_verification.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_benchmark_verification`.
 
+## Publish a complete offline installation
+
+From `ML/`, run the installer with the verified M6 and M5 receipts and the original frozen split. This example uses the retained [M6 WAMM benchmark](../docs/PHASE_M6_QUALIFICATION.md#verification-and-handoff) and [M5 WAMM study exports](../docs/PHASE_M5_QUALIFICATION.md#evidence-handoff).
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml install-offline `
+    --m6-handoff-dir runs/m6-187-wamm-qualified/verified `
+    --verification-id 6e6c53d5d9d28e11d65991f851c762092fc62a2556f26b41cfa342231b67b6ed `
+    --m5-evidence-dir runs/m5-173-wamm `
+    --m5-qualification-id 745102b301c64eb03d52789331b5487c46abb349c568029fd78e88d674fceb76 `
+    --dataset-handoff-dir data/processed/m1-88-a `
+    --split-dir runs/m2-115-split-a `
+    --training-budget-dir runs/m2-118-qualified-01 `
+    --install-dir runs/m7-offline
+```
+
+The installer verifies the final model bundle, benchmark downloads, held-out simulation pack, demo CSV and parity fixtures before switching the installation root's `current` pointer. If replacement is interrupted before the switch, the previous installation remains active. Rerun the same command to finish publication. Identical files reuse the same generation.
+
+Set `PRISM_INSTALL_DIR` to the absolute installation root and start or restart the backend with mocks disabled. If you installed to the repository's `artifacts/` directory, the backend finds its active generation by default. The printed generation ID identifies `generations/<id>/bundle_v1` and `generations/<id>/samples` inside the root. Use those paths for the standalone verification commands below or to locate the demo CSV.
+
+Keep installations local because the samples contain original request text. Older generations remain on disk for processes that opened them before replacement. Leave the active generation and any generation in use in place when removing old generations or abandoned `.stage-*` directories.
+
 ## Install Bundle v1 from a verified M6 handoff
 
 From `ML/`, supply the verified handoff directory and the `verification.json` SHA-256 recorded when M6 completed. For the reviewer bundle, also supply the M5 qualification directory and its `qualification.json` SHA-256. The example uses the retained [M6 WAMM benchmark](../docs/PHASE_M6_QUALIFICATION.md#verification-and-handoff) and [M5 WAMM study exports](../docs/PHASE_M5_QUALIFICATION.md#evidence-handoff).

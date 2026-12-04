@@ -25,11 +25,14 @@ The default listener is `http://127.0.0.1:8000`. Set these variables before star
 | `PRISM_PORT` | `8000` | Listener port. |
 | `PRISM_ALLOWED_ORIGIN` | `http://127.0.0.1:3000` | Browser origin allowed to send mutations. |
 | `PRISM_DB_PATH` | `data/prism.sqlite3` | Local SQLite database path. |
-| `PRISM_BUNDLE_DIR` | `artifacts/bundle_v1` | Installed model bundle directory. |
-| `PRISM_SAMPLES_DIR` | `artifacts/samples` | Installed sample directory. |
+| `PRISM_INSTALL_DIR` | `artifacts/` | Root published by [the offline installer](../ML/README.md#publish-a-complete-offline-installation). Startup reads the active generation once for both paths. |
+| `PRISM_BUNDLE_DIR` | `artifacts/bundle_v1` | Standalone bundle directory for fixtures and legacy installs. |
+| `PRISM_SAMPLES_DIR` | `artifacts/samples` | Standalone samples directory for fixtures and legacy installs. |
 | `PRISM_ALLOW_MOCKS` | `false` | Set to `true` to enable development mocks for unavailable trained models. |
 
 ## Installing a bundle v1 fixture
+
+Use `PRISM_INSTALL_DIR` on its own for a complete offline installation. The standalone paths apply when either path is explicitly configured or when the default `artifacts/` root has no active generation.
 
 Place a bundle directory at `artifacts/bundle_v1` (or point `PRISM_BUNDLE_DIR` to your fixture directory) containing:
 
@@ -76,7 +79,7 @@ To disable mocks, stop the API, run `Remove-Item Env:PRISM_ALLOW_MOCKS` in the s
 
 ## Restart to reload
 
-The registry captures one read-only snapshot at startup. If you install, replace, or repair files under `PRISM_BUNDLE_DIR`, stop the `python -m backend` process (`Ctrl+C`) and start it again so the new bundle is verified and loaded into the registry.
+The registry captures one read-only snapshot at startup. After publishing a new offline installation or changing files under `PRISM_BUNDLE_DIR`, stop the `python -m backend` process (`Ctrl+C`) and start it again to load the updated bundle and samples.
 
 ## Verification
 
