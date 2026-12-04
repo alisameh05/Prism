@@ -36,6 +36,7 @@ class VerifiedSplit:
     partition_by_group: dict[str, str]
     train_groups: tuple[Group, ...]
     validation_groups: tuple[Group, ...]
+    test_groups: tuple[Group, ...]
 
     @property
     def split_ids(self) -> dict[str, str]:
@@ -51,6 +52,14 @@ class VerifiedSplit:
             )
         except OSError:
             raise PreparationError("validation", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
+
+    def read_test_rows(self) -> GroupedRows:
+        """Read the exact held-out members and labels bound to the verified M1 bytes."""
+        return read_grouped_cohort(
+            self.handoff, {group.group_id: group.rows for group in self.test_groups},
+            self.manifest["partitions"]["test"]["class_rows"],
+            stage="held_out", mismatch_reason="test_membership_mismatch",
+        )
 
 
 def _seed(value: object) -> int:
@@ -307,6 +316,7 @@ def verify_split(
         handoff, expected, assignments,
         tuple(group for group in groups if assignments[group.group_id] == "train"),
         tuple(group for group in groups if assignments[group.group_id] == "validation"),
+        tuple(group for group in groups if assignments[group.group_id] == "test"),
     )
 
 

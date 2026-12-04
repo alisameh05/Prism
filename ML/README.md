@@ -407,3 +407,27 @@ The candidate plan runs the M2 settings first for each family, then compares Log
 Replay the recorded `command` from its `working_directory` with a new `--output-dir`. Compare the validation scores, tied candidates, model revisions and artifact digests. Resource readings may vary between fits and can affect eligibility. Leave the original snapshot and selection output available for the held-out comparison.
 
 Run the [CLI acceptance fixtures](tests/test_validation_selection.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_validation_selection`.
+
+## Score the frozen held-out split
+
+Record the SHA-256 of the completed `freeze.json` before opening the held-out requests. From `ML/`, pass that recorded digest, the validation selection directory, the original M1 handoff and M2 split, and the qualified training subset's `selected` directory.
+
+```powershell
+$freezeDir = 'runs/m6-selection-01'
+$freezeId = (Get-FileHash -Algorithm SHA256 -LiteralPath "$freezeDir/freeze.json").Hash.ToLowerInvariant()
+& $prismPython -m prism_ml score-held-out --freeze-dir $freezeDir --freeze-id $freezeId `
+    --handoff-dir data/processed/m1-88-a --split-dir runs/m2-115-split-a `
+    --selected-dir runs/m2-118-qualified-01/selected --output-dir runs/m6-held-out-01
+```
+
+The command verifies the frozen selection, parameter fingerprints, archive digests, train-fitted preprocessor, ordered classes, and the original M1 rows and M2 split. It publishes three files together in a fresh directory.
+
+| File | Contents |
+| --- | --- |
+| `predictions.jsonl` | One prediction per frozen model and test member, in M1 source order within each model. Each row contains the opaque M1 row ID, the reference and predicted class IDs, the model ID and revision, and the test split ID. |
+| `held_out.json` | The `held_out` section of the [v1 benchmark artifact](../docs/schemas/benchmark-artifact-v1.schema.json), keyed by model ID. |
+| `scoring.json` | The command, working directory, freeze and cohort identities, and output digests. |
+
+New freezes declare the held-out protocol. Earlier v1 freezes use the same `m6-held-out-v1` protocol. Each macro aggregate gives equal weight to every frozen class and uses zero for an undefined class term. Individual undefined values stay null with a reason. Confusion rows are actual classes and columns are predicted classes. A class with no references has null row shares. The v1 benchmark reader attaches `ZERO_REFERENCE_SUPPORT` to that row from its support. Predicting the wrong attack subtype affects multiclass scores and still counts as attack detection. Held-out results preserve the validation selection as recorded.
+
+Replay the command in `scoring.json` from its `working_directory` with a fresh `--output-dir` and compare the ledger and held-out record digests. Run the [CLI and metric fixtures](tests/test_held_out.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_held_out`.

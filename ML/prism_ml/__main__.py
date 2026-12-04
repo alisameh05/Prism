@@ -28,6 +28,7 @@ from .split_allocation import DEFAULT_SEED
 from .trainers.train_ann import ANNSettings
 from .training_budget import qualify_training_budget, verify_selected_subset
 from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
+from .held_out import HELD_OUT, PREDICTIONS, score_held_out
 from .validation_selection import FREEZE_REPORT, SELECTION_REPORT, SelectionMeasurement, select_validation_winners
 
 
@@ -75,6 +76,13 @@ def build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split metadata.")
     selection.add_argument("--selected-dir", type=Path, required=True, help="The selected directory published by training-budget.")
     selection.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for selection evidence.")
+    held_out = subparsers.add_parser("score-held-out", help="Verify the validation freeze and score its common test split.")
+    held_out.add_argument("--freeze-dir", type=Path, required=True, help="Directory published by select-validation-winners.")
+    held_out.add_argument("--freeze-id", required=True, help="Recorded SHA-256 of the completed freeze.json.")
+    held_out.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
+    held_out.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split.")
+    held_out.add_argument("--selected-dir", type=Path, required=True, help="The selected directory published by training-budget.")
+    held_out.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for held-out evidence.")
     experiment = subparsers.add_parser("experiment", help="Replay a controlled offline training comparison.")
     studies = experiment.add_subparsers(dest="study", required=True)
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
@@ -236,6 +244,13 @@ def main(
                 return 0
             print(f"[selection] {report['reason']}: See {SELECTION_REPORT}.", file=sys.stderr)
             return 1
+        elif args.command == "score-held-out":
+            score_held_out(
+                args.freeze_dir, args.freeze_id, args.handoff_dir, args.split_dir, args.selected_dir, args.output_dir,
+                [sys.executable, "-m", "prism_ml", *arguments], source=source,
+            )
+            print(f"Held-out scoring complete. Evidence: {PREDICTIONS}, {HELD_OUT}.")
+            return 0
         elif args.command == "experiment" and args.study == "ann-optimizers":
             try:
                 settings = ANNSettings(
