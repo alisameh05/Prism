@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { modelFamilies } from '@/lib/prism/model-discovery'
-import { simulationControlsHref, simulationStates, type SimulationState } from '@/lib/prism/simulation'
+import { simulationControlsHref } from '@/lib/prism/simulation'
 
 type SavedRequest = {
   request_id: string
@@ -19,32 +18,34 @@ type SavedRequest = {
   model_version: string
   source: 'trained' | 'mock'
 }
-type Stream = { state: SimulationState; model_id: string; model_version: string; source: 'trained' | 'mock'; rows: SavedRequest[] }
 type History = { rows: SavedRequest[]; page: number; matching_count: number; total_pages: number; as_of_commit_seq: number }
 
-export function SimulationTraffic({ view, runId }: { view: 'stream' | 'history'; runId: string }) {
+export function SimulationTrafficNav({ view, runId }: { view: 'stream' | 'history'; runId: string }) {
+  const scope = new URLSearchParams({ run_id: runId })
+  return <nav className="lab-control-row" aria-label="Run traffic views">
+    <Link id="traffic-stream-link" className="lab-button" aria-current={view === 'stream' ? 'page' : undefined} href={`/traffic?view=stream&${scope}`}>Live Stream</Link>
+    <Link className="lab-button" aria-current={view === 'history' ? 'page' : undefined} href={`/traffic?view=history&${scope}`}>Request History</Link>
+  </nav>
+}
+
+export function SimulationRunHistory({ runId }: { runId: string }) {
   const [read, setRead] = useState<{ page: number; cutoff?: number }>({ page: 1 })
-  const [records, setRecords] = useState<Stream | History | null>(null)
+  const [records, setRecords] = useState<History | null>(null)
   const [readAt, setReadAt] = useState('')
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(true)
-  const isStream = view === 'stream'
-
   useEffect(() => {
     const controller = new AbortController()
-    let timer: number | undefined
     async function load() {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)])
       try {
-        const response = isStream
-          ? await fetch(`/api/v1/traffic/live?${new URLSearchParams({ run_id: runId })}`, { cache: 'no-store', signal })
-          : await fetch('/api/v1/requests/query', {
-            method: 'POST', cache: 'no-store', signal, headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ run_id: runId, mode: 'simulation', page: read.page, as_of_commit_seq: read.cutoff }),
-          })
+        const response = await fetch('/api/v1/requests/query', {
+          method: 'POST', cache: 'no-store', signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ run_id: runId, mode: 'simulation', page: read.page, as_of_commit_seq: read.cutoff }),
+        })
         if (response.status === 404) throw new Error('This simulation run could not be found.')
         if (!response.ok) throw new Error('Saved run requests could not be loaded.')
-        const result: Stream | History = await response.json()
+        const result: History = await response.json()
         if (!Array.isArray(result.rows)) throw new Error('Saved run requests could not be read. Try again.')
         if (!controller.signal.aborted) {
           setRecords(result)
@@ -55,20 +56,13 @@ export function SimulationTraffic({ view, runId }: { view: 'stream' | 'history';
         if (!controller.signal.aborted) setError(failure instanceof Error && failure.message === 'This simulation run could not be found.'
           ? failure.message : 'Saved run requests could not be loaded. Try again.')
       } finally {
-        if (!controller.signal.aborted) {
-          setRefreshing(false)
-          if (isStream) timer = window.setTimeout(load, 2000)
-        }
+        if (!controller.signal.aborted) setRefreshing(false)
       }
     }
     void load()
-    return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [isStream, read, runId])
+    return () => controller.abort()
+  }, [read, runId])
 
-  const history = records && 'as_of_commit_seq' in records ? records : null
-  const stream = records && 'state' in records ? records : null
-  const streamModel = modelFamilies.find(({ id }) => id === stream?.model_id)?.label ?? stream?.model_id
-  const scope = new URLSearchParams({ run_id: runId })
   function requestPage(page: number, cutoff?: number) {
     setRefreshing(true)
     setRead({ page, cutoff })
@@ -79,24 +73,16 @@ export function SimulationTraffic({ view, runId }: { view: 'stream' | 'history';
       <div><h1 tabIndex={-1}>Live Traffic &amp; Request History</h1><p className="traffic-lede">Simulation run <code>{runId}</code></p></div>
       <Link className="lab-button" href={simulationControlsHref}>Simulation controls</Link>
     </header>
-    <nav className="lab-control-row" aria-label="Run traffic views">
-      <Link className="lab-button" aria-current={isStream ? 'page' : undefined} href={`/traffic?view=stream&${scope}`}>Live Stream</Link>
-      <Link className="lab-button" aria-current={isStream ? undefined : 'page'} href={`/traffic?view=history&${scope}`}>Request History</Link>
-    </nav>
+    <SimulationTrafficNav view="history" runId={runId} />
     <section className="traffic-panel" aria-busy={refreshing}>
       <div className="traffic-panel-heading">
-        <div><h2>{isStream ? 'Live Stream' : 'Request History'}</h2>
-          <p>{stream ? <>{streamModel} · {stream.source === 'trained' ? 'Trained' : 'Development mock'} · {stream.model_version}</>
-            : 'Saved predictions for this run.'}</p></div>
-        {stream && <span role="status" className="traffic-run-state">{simulationStates[stream.state]}</span>}
+        <div><h2>Request History</h2><p>Saved predictions for this run.</p></div>
         <button className="traffic-refresh-button" type="button" disabled={refreshing}
           onClick={() => error ? requestPage(read.page, read.cutoff) : requestPage(1)}>{error ? 'Retry' : 'Refresh'}</button>
       </div>
       {refreshing && <p className="traffic-state" role="status">Loading saved requests…</p>}
       {error && <p className="traffic-state" role="status">{error} {records && `Showing the last confirmed results from ${readAt}.`}</p>}
-      {!refreshing && !error && records && !records.rows.length && <p className="traffic-state">
-        {stream?.state === 'running' ? 'Waiting for the first saved prediction…' : 'No saved requests for this run.'}
-      </p>}
+      {!refreshing && !error && records && !records.rows.length && <p className="traffic-state">No saved requests for this run.</p>}
       {!!records?.rows.length && <div className="traffic-table-scroll" tabIndex={0} aria-label="Scrollable request records">
         <table className="traffic-table">
           <caption className="sr-only">Saved simulation predictions</caption>
@@ -112,11 +98,11 @@ export function SimulationTraffic({ view, runId }: { view: 'stream' | 'history';
           </tr>)}</tbody>
         </table>
       </div>}
-      {history && <div className="traffic-pagination">
-        <span>{history.matching_count} saved requests{history.total_pages > 0 ? ` · Page ${history.page} of ${history.total_pages}` : ''}</span>
+      {records && <div className="traffic-pagination">
+        <span>{records.matching_count} saved requests{records.total_pages > 0 ? ` · Page ${records.page} of ${records.total_pages}` : ''}</span>
         <div>
-          <button type="button" className="traffic-page-button" disabled={refreshing || history.page <= 1} onClick={() => requestPage(history.page - 1, history.as_of_commit_seq)}>Previous</button>
-          <button type="button" className="traffic-page-button" disabled={refreshing || history.page >= history.total_pages} onClick={() => requestPage(history.page + 1, history.as_of_commit_seq)}>Next</button>
+          <button type="button" className="traffic-page-button" disabled={refreshing || records.page <= 1} onClick={() => requestPage(records.page - 1, records.as_of_commit_seq)}>Previous</button>
+          <button type="button" className="traffic-page-button" disabled={refreshing || records.page >= records.total_pages} onClick={() => requestPage(records.page + 1, records.as_of_commit_seq)}>Next</button>
         </div>
       </div>}
     </section>
