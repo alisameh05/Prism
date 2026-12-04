@@ -400,8 +400,10 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         validation = {"split": "validation", "split_id": receipt["split_ids"]["validation"], "sample_count": inputs["cohorts"]["validation"]["rows"]}
         m5_revision = "sha256:" + "a" * 64
         report_path = attachment_sources["ann-widths-measurements"]
+        qualification_path = m5 / "qualification.json"
+        qualification = json.loads(qualification_path.read_bytes())
         options = (
-            "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(m5 / "qualification.json"),
+            "--m5-evidence-dir", m5, "--m5-qualification-id", self.digest(qualification_path),
             "--dataset-handoff-dir", self.handoff, "--training-budget-dir", self.root / "budget",
         )
 
