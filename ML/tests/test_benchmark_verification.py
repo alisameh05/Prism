@@ -301,6 +301,149 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             "--handoff-dir", self.handoff, "--split-dir", self.root / "split",
         )
 
+    def prepare_served_installation(self, bundle_id="fixture-m7"):
+        self.prepare_evidence()
+        handoff, m5, root = (self.root / name for name in ("verified", "m5", "offline"))
+        self.verify(handoff, "--bundle-id", bundle_id)
+        self.write_m5_evidence(handoff, m5)
+        self.install_offline(handoff, m5, root)
+        generation_id = (root / "current").read_text(encoding="ascii").strip()
+        bundle = root / "generations" / generation_id / "bundle_v1"
+        manifest = json.loads((bundle / "manifest.json").read_bytes())
+        fixture_path = bundle / "evidence/parity_fixtures.json"
+        fixture_digest = self.digest(fixture_path)
+        model_rows = [
+            {"model_id": model_id, "status": "ready", "source": "trained", "model_version": entry["model_version"]}
+            for model_id, entry in manifest["models"].items()
+        ]
+        receipt = self.root / "qualification.json"
+        receipt.write_text(json.dumps({
+            "status": "qualified",
+            "generation_id": generation_id,
+            "inspection": {
+                "bundle_id": manifest["bundle_id"],
+                "sha256": {"parity_fixtures": fixture_digest},
+                "trained_readiness": model_rows,
+            },
+        }), encoding="utf-8")
+        return root, bundle, receipt
+
+    def test_served_installation_verifies_the_receipt_against_the_running_app(self):
+        root, bundle, receipt = self.prepare_served_installation()
+        qualification = json.loads(receipt.read_bytes())
+        files_before = {path.relative_to(root): self.digest(path) for path in root.rglob("*") if path.is_file()}
+        operator_db = self.root / "operator.sqlite3"
+        command = ("verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt)
+        with patch.dict(os.environ, {"PRISM_DB_PATH": str(operator_db), "PRISM_ALLOW_MOCKS": "true"}):
+            output = self.invoke(*command)
+
+        result = json.loads(output)
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["generation_id"], bundle.parent.name)
+        self.assertEqual(result["bundle_id"], "fixture-m7")
+        self.assertEqual(result["fixture_sha256"], qualification["inspection"]["sha256"]["parity_fixtures"])
+        self.assertEqual(result["fixture_count"], 2)
+        self.assertEqual(result["expected_comparisons"], 6)
+        self.assertCountEqual(result["models"], qualification["inspection"]["trained_readiness"])
+        self.assertFalse(operator_db.exists())
+        self.assertEqual(
+            {path.relative_to(root): self.digest(path) for path in root.rglob("*") if path.is_file()}, files_before,
+        )
+
+    def test_served_installation_reports_safe_identity_and_contract_failures(self):
+        bundle_id = "fixture bundle"
+        root, bundle, receipt = self.prepare_served_installation(bundle_id)
+        output = self.invoke("verify-served-installation", "--install-dir", root, "--qualification-receipt", receipt)
+        self.assertEqual(json.loads(output)["bundle_id_sha256"], hashlib.sha256(bundle_id.encode()).hexdigest())
+        self.assertNotIn(bundle_id, output)
+        fixture_path = bundle / "evidence/parity_fixtures.json"
+        original_fixture, original_receipt = fixture_path.read_bytes(), receipt.read_bytes()
+        private_marker = "untrusted content included only in the test fixture"
+
+        def check_fails(reason, *, install=root):
+            output = self.invoke(
+                "verify-served-installation", "--install-dir", install, "--qualification-receipt", receipt, expected=1,
+            )
+            self.assertIn(f"[verify-served-installation] {reason}:", output)
+            self.assertNotIn(str(self.root), output)
+            self.assertNotIn(private_marker, output)
+            return output
+
+        def check_fixture_fails(fixture, reason):
+            fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
+            qualification = json.loads(original_receipt)
+            qualification["inspection"]["sha256"]["parity_fixtures"] = self.digest(fixture_path)
+            receipt.write_text(json.dumps(qualification), encoding="utf-8")
+            return check_fails(reason)
+
+        with self.subTest("unavailable installation"):
+            check_fails("installation_unavailable", install=self.root / "absent")
+        with self.subTest("stale generation"):
+            pointer = root / "current"
+            stale = "f" * 64
+            stale_dir = bundle.parent.with_name(stale)
+            bundle.parent.rename(stale_dir)
+            pointer.write_bytes(f"{stale}\n".encode("ascii"))
+            self.assertIn(stale, check_fails("generation_mismatch"))
+            stale_dir.rename(bundle.parent)
+            pointer.write_bytes(f"{bundle.parent.name}\n".encode("ascii"))
+        with self.subTest("changed fixture digest"):
+            fixture_path.write_bytes(original_fixture + b"\n")
+            self.assertIn(self.digest(fixture_path), check_fails("fixture_digest_mismatch"))
+            fixture_path.write_bytes(original_fixture)
+        with self.subTest("missing public registry family with mocks enabled in the environment"):
+            manifest = json.loads((bundle / "manifest.json").read_bytes())
+            ann = bundle / manifest["models"]["ann"]["path"]
+            artifact = ann.read_bytes()
+            ann.unlink()
+            with patch.dict(os.environ, {"PRISM_ALLOW_MOCKS": "true"}):
+                self.assertIn("ann", check_fails("registry_model_unavailable"))
+            ann.write_bytes(artifact)
+
+        for field, value, reason in (
+            ("schema_version", True, "fixture_schema_mismatch"),
+            ("feature_order", [], "fixture_feature_order_mismatch"),
+            ("class_order", ["malicious", "normal"], "fixture_class_order_mismatch"),
+            ("fixtures", {}, "fixture_identity_mismatch"),
+        ):
+            with self.subTest(field=field):
+                fixture = json.loads(original_fixture)
+                fixture[field] = value
+                check_fixture_fails(fixture, reason)
+
+        for field, value, reason in (
+            ("request_text", private_marker, "fixture_identity_mismatch"),
+            ("models", {}, "fixture_model_coverage_mismatch"),
+        ):
+            with self.subTest(field=field):
+                fixture = json.loads(original_fixture)
+                fixture["fixtures"]["get-status"][field] = value
+                self.assertIn("get-status", check_fixture_fails(fixture, reason))
+
+        for field, value, reason in (
+            ("confidence", None, "confidence_mismatch"),
+            ("probabilities", [-0.1, 1.1], "probability_mismatch"),
+            ("class_label", private_marker, "invalid_model_expectation"),
+            ("model_version", "sha256:" + "f" * 64, "fixture_revision_mismatch"),
+        ):
+            with self.subTest(field=field):
+                fixture = json.loads(original_fixture)
+                fixture["fixtures"]["get-status"]["models"]["ann"][field] = value
+                self.assertIn("get-status / ann", check_fixture_fails(fixture, reason))
+
+        fixture_path.write_bytes(original_fixture)
+        with self.subTest("mismatched bundle"):
+            qualification = json.loads(original_receipt)
+            qualification["inspection"]["bundle_id"] = "other-bundle"
+            receipt.write_text(json.dumps(qualification), encoding="utf-8")
+            check_fails("bundle_mismatch")
+        with self.subTest("mismatched served model revision"):
+            qualification = json.loads(original_receipt)
+            ann_readiness = next(row for row in qualification["inspection"]["trained_readiness"] if row["model_id"] == "ann")
+            ann_readiness["model_version"] = "sha256:" + "f" * 64
+            receipt.write_text(json.dumps(qualification), encoding="utf-8")
+            self.assertIn("ann", check_fails("registry_revision_mismatch"))
+
     def test_offline_cli_publishes_a_complete_installation_from_an_empty_root(self):
         self.prepare_evidence()
         handoff, m5, root = (self.root / name for name in ("verified", "m5", "offline"))

@@ -1,13 +1,14 @@
 """Export frozen training expectations and verify them with installed model handles."""
 
+import hashlib
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
 from core.bundle_loader import load_bundle, resolve_contained_file
-from core.contracts import MODEL_IDS, PARITY_ATOL, PARITY_RTOL, ArtifactValidationError
+from core.contracts import MODEL_IDS, PARITY_ATOL, PARITY_RTOL, ArtifactValidationError, LabelMap
 
 from .benchmark_verification import _read_object, _same_json
 from .data_prep.wamm import PreparationError
@@ -72,41 +73,99 @@ def write_parity_fixtures(handoff: Path, staged: Path, bundle_id: str, freeze: d
 
 
 def _vector_matches(actual: np.ndarray, expected: Any) -> bool:
-    return (
-        isinstance(expected, list)
-        and all(type(value) in (int, float) for value in expected)
-        and actual.shape == (len(expected),)
-        and np.allclose(actual, expected, rtol=PARITY_RTOL, atol=PARITY_ATOL)
+    return actual.shape == (len(expected),) and np.allclose(actual, expected, rtol=PARITY_RTOL, atol=PARITY_ATOL)
+
+
+def _finite_vector(value: Any, length: int) -> bool:
+    return isinstance(value, list) and len(value) == length and all(
+        type(item) in (int, float) and math.isfinite(item) for item in value
     )
+
+
+def read_parity_fixtures(
+    bundle_dir: Path, bundle_id: str, feature_order: Sequence[str], labels: LabelMap,
+    *, expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Read and validate the frozen fixture matrix before evaluating any predictions."""
+    try:
+        root = bundle_dir.resolve(strict=True)
+        path = resolve_contained_file(root, PARITY_FIXTURES, missing_code="PARITY_FIXTURES_MISSING")
+        contents = path.read_bytes()
+        if expected_sha256 is not None and (digest := hashlib.sha256(contents).hexdigest()) != expected_sha256:
+            raise PreparationError(STAGE, "fixture_digest_mismatch", f"Installed fixture SHA-256 is {digest}.")
+        report = _read_object(contents)
+        if not _same_json(report.get("schema_version"), SCHEMA_VERSION):
+            raise PreparationError(STAGE, "fixture_schema_mismatch", "Unsupported parity fixture schema version.")
+        if report.get("bundle_id") != bundle_id:
+            raise PreparationError(STAGE, "fixture_identity_mismatch", "Parity fixture bundle ID differs.")
+        if report.get("feature_order") != list(feature_order):
+            raise PreparationError(STAGE, "fixture_feature_order_mismatch", "Parity fixture feature order differs.")
+        if report.get("class_order") != [label.class_id for label in labels.classes]:
+            raise PreparationError(STAGE, "fixture_class_order_mismatch", "Parity fixture class order differs.")
+
+        fixtures = report.get("fixtures")
+        if not isinstance(fixtures, dict) or fixtures.keys() != SANITIZED_REQUESTS.keys():
+            raise PreparationError(STAGE, "fixture_identity_mismatch", "Parity fixture membership differs.")
+        for fixture_id, request_text in SANITIZED_REQUESTS.items():
+            fixture = fixtures[fixture_id]
+            if not isinstance(fixture, dict) or fixture.get("request_text") != request_text:
+                raise PreparationError(STAGE, "fixture_identity_mismatch", f"Request differs for {fixture_id}.")
+            if not _finite_vector(fixture.get("feature_vector"), len(feature_order)):
+                raise PreparationError(STAGE, "feature_mismatch", f"Invalid expected feature vector for {fixture_id}.")
+            models = fixture.get("models")
+            if not isinstance(models, dict) or models.keys() != set(MODEL_IDS):
+                raise PreparationError(STAGE, "fixture_model_coverage_mismatch", f"Model coverage differs for {fixture_id}.")
+            for model_id in MODEL_IDS:
+                expected = models[model_id]
+                context = f"{fixture_id} / {model_id}"
+                if not isinstance(expected, dict):
+                    raise PreparationError(STAGE, "invalid_model_expectation", f"Expected prediction is missing for {context}.")
+                probabilities = expected.get("probabilities")
+                if (
+                    not isinstance(probabilities, list)
+                    or not _finite_vector(probabilities, len(labels.classes))
+                    or not all(0 <= probability <= 1 for probability in probabilities)
+                    or not math.isclose(sum(probabilities), 1, abs_tol=PARITY_ATOL, rel_tol=0)
+                ):
+                    raise PreparationError(STAGE, "probability_mismatch", f"Invalid expected probabilities for {context}.")
+                winning_probability = max(probabilities)
+                label = labels.by_index(probabilities.index(winning_probability))
+                if (
+                    expected.get("class_id") != label.class_id
+                    or expected.get("class_label") != label.display_label
+                    or expected.get("classification") != labels.classification_for(label.class_id)
+                    or not isinstance(expected.get("model_version"), str) or not expected["model_version"].strip()
+                ):
+                    raise PreparationError(STAGE, "invalid_model_expectation", f"Invalid class or model revision for {context}.")
+                confidence = expected.get("confidence")
+                if (
+                    not isinstance(confidence, (int, float)) or isinstance(confidence, bool)
+                    or not 0 <= confidence <= 1
+                    or not math.isclose(confidence, winning_probability, rel_tol=0, abs_tol=PARITY_ATOL)
+                ):
+                    raise PreparationError(STAGE, "confidence_mismatch", f"Invalid expected confidence for {context}.")
+        return fixtures
+    except ArtifactValidationError as exc:
+        raise PreparationError(STAGE, exc.code.lower(), exc.safe_message) from None
+    except (OSError, OverflowError, RecursionError, ValueError):
+        raise PreparationError(STAGE, "invalid_fixtures", "Cannot read the installed parity fixtures.") from None
 
 
 def verify_parity_fixtures(bundle_dir: Path) -> None:
     """Reopen the installation and reject drift against its recorded training expectations."""
     try:
         root = bundle_dir.resolve(strict=True)
-        path = resolve_contained_file(root, PARITY_FIXTURES, missing_code="PARITY_FIXTURES_MISSING")
-        report = _read_object(path.read_bytes())
         bundle = load_bundle(root)
         manifest, preprocessor, labels = bundle.manifest, bundle.preprocessor, bundle.label_map
         if manifest is None or preprocessor is None or labels is None:
             raise PreparationError(STAGE, "bundle_invalid", "Cannot reopen the installed bundle and its shared artifacts.")
 
-        fixtures = report["fixtures"]
-        if (
-            not _same_json(report["schema_version"], SCHEMA_VERSION)
-            or report["bundle_id"] != manifest.bundle_id
-            or report["feature_order"] != list(preprocessor.feature_names)
-            or report["class_order"] != [label.class_id for label in labels.classes]
-            or fixtures.keys() != SANITIZED_REQUESTS.keys()
-        ):
-            raise PreparationError(STAGE, "fixture_identity_mismatch", "Parity fixture coverage or bundle identity differs.")
+        fixtures = read_parity_fixtures(root, manifest.bundle_id, preprocessor.feature_names, labels)
         # Match the backend inference service's floating-point failure policy.
         with np.errstate(over="raise", invalid="raise", divide="raise"):
 
             for fixture_id, request_text in SANITIZED_REQUESTS.items():
                 fixture = fixtures[fixture_id]
-                if fixture["request_text"] != request_text or fixture["models"].keys() != set(MODEL_IDS):
-                    raise PreparationError(STAGE, "fixture_identity_mismatch", f"Input or model coverage differs for {fixture_id}.")
                 vector = preprocessor.transform_one(request_text)
                 if not _vector_matches(vector, fixture["feature_vector"]):
                     raise PreparationError(STAGE, "feature_mismatch", f"Ordered feature vector differs for {fixture_id}.")
@@ -128,9 +187,7 @@ def verify_parity_fixtures(bundle_dir: Path) -> None:
                         or handle.model_version != expected["model_version"]
                     ):
                         raise PreparationError(STAGE, "prediction_mismatch", f"Class or model revision differs for {context}.")
-                    if type(expected["confidence"]) not in (int, float) or not math.isclose(
-                        confidence, expected["confidence"], rel_tol=0.0, abs_tol=PARITY_ATOL,
-                    ):
+                    if not math.isclose(confidence, expected["confidence"], rel_tol=0.0, abs_tol=PARITY_ATOL):
                         raise PreparationError(STAGE, "confidence_mismatch", f"Confidence differs for {context}.")
     except PreparationError:
         raise
