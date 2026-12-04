@@ -470,3 +470,16 @@ The verifier checks every ledger entry against the frozen references and model v
 M7 can use `benchmark.json`, the shared preprocessing and labels under `shared/`, and the winner paths and SHA-256 values in `verification.json`. The handoff also includes candidate results, the freeze, winning fit journals, the ledger and raw timings. `verification.json` records the associated bundle, dataset and split provenance, file digests, and replay commands. The command publishes the handoff only after every check succeeds.
 
 To replay verification, use the `replay.verify` command and its recorded working directory, with a fresh output directory. It uses the packaged exports and the original M1 handoff and M2 split. Update paths if you moved the handoff and use the recorded Python version for exact numerical replay. This replay performs no selection, fitting or timing. Run the [offline replay and benchmark-reader fixture](tests/test_benchmark_verification.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_benchmark_verification`.
+
+## Install Bundle v1 from a verified M6 handoff
+
+From `ML/`, supply the verified handoff directory and the `verification.json` SHA-256 recorded when M6 completed. The example uses the recorded [WAMM qualification handoff](../docs/PHASE_M6_QUALIFICATION.md#verification-and-handoff).
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml export-bundle `
+    --handoff-dir runs/m6-187-wamm-qualified/verified `
+    --verification-id 6e6c53d5d9d28e11d65991f851c762092fc62a2556f26b41cfa342231b67b6ed `
+    --output-dir runs/m7-bundle-v1
+```
+
+The command verifies the receipt against the frozen selection, then copies the original numeric archives, fitted preprocessing, class map and verified M6 benchmark. It writes `manifest.json` with the digests of the installed bytes and publishes the directory after all three models load through the runtime reader. Use a fresh output directory for each installation. Set `PRISM_BUNDLE_DIR` to its absolute path and `PRISM_ALLOW_MOCKS=false` before starting the backend. `GET /api/v1/readiness` reports the status, source and installed revision for each model.
