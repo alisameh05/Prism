@@ -83,11 +83,15 @@ class _Candidate:
         return ("group_id,rows\n" + lines).encode("ascii")
 
     def candidate_id(self, train_split_id: str) -> str:
-        return _candidate_id(train_split_id, hashlib.sha256(self.membership()).hexdigest())
+        return candidate_identity(train_split_id, hashlib.sha256(self.membership()).hexdigest())
 
 
-def _candidate_id(train_split_id: str, membership_sha256: str) -> str:
+def candidate_identity(train_split_id: str, membership_sha256: str) -> str:
     return _identity([train_split_id, membership_sha256])
+
+
+def candidate_artifact_identity(candidate_id: str, shared: dict[str, Any]) -> str:
+    return _identity([candidate_id, shared])
 
 
 def _fill_groups(
@@ -215,7 +219,7 @@ def _manifest(
     refs: dict[str, ComponentRef], preprocessor: Preprocessor, label_map: LabelMap,
 ) -> dict[str, Any]:
     split_ids = split.split_ids
-    candidate_id = _candidate_id(split_ids["train"], membership.sha256)
+    candidate_id = candidate_identity(split_ids["train"], membership.sha256)
     shared = {key: asdict(ref) for key, ref in refs.items()}
     return {
         "pilot_manifest_version": 1,
@@ -224,7 +228,7 @@ def _manifest(
         "candidate_rule_version": _RULE_VERSION,
         "candidate_id": candidate_id,
         "fitted_subset_id": candidate_id,
-        "artifact_id": _identity([candidate_id, shared]),
+        "artifact_id": candidate_artifact_identity(candidate_id, shared),
         "split_run_id": split.manifest["run_id"],
         "split_ids": split_ids,
         "target_rows": candidate.target,
