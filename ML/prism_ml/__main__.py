@@ -19,8 +19,8 @@ from .data_prep.prepare import prepare
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .experiment_inputs import prepare_experiment_inputs
 from .experiments import (
-    DEFAULT_ANN_SETTINGS, DEFAULT_ANN_WIDTHS, DEFAULT_LR_SETTINGS, REPORT,
-    run_ann_optimizer_study, run_ann_width_study, run_l2_study,
+    DEFAULT_ANN_SETTINGS, DEFAULT_ANN_WIDTHS, DEFAULT_LR_SETTINGS, DEFAULT_TREE_DEPTHS, DEFAULT_TREE_SPLITS, REPORT,
+    run_ann_optimizer_study, run_ann_width_study, run_l2_study, run_tree_complexity_study,
 )
 from .frozen_split import freeze_split, verify_split
 from .measure_baselines import measure_baselines
@@ -71,7 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
     regularization = studies.add_parser("l2-regularization", help="Compare weight-only L2 for Logistic Regression and ANN.")
     widths = studies.add_parser("ann-widths", help="Compare ANN learning curves across two hidden widths.")
-    for study in (optimizers, regularization, widths):
+    tree = studies.add_parser("tree-complexity", help="Compare Decision Tree scores across two controlled sweeps.")
+    for study in (optimizers, regularization, widths, tree):
         study.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
         study.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
         study.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for experiment evidence.")
@@ -91,6 +92,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     widths.add_argument("--epochs", type=int, default=DEFAULT_ANN_SETTINGS.epochs)
     widths.add_argument("--batch-size", type=int, default=DEFAULT_ANN_SETTINGS.batch_size)
+    tree.add_argument(
+        "--max-depths", type=int, nargs="+", metavar="DEPTH", default=DEFAULT_TREE_DEPTHS,
+        help="Distinct maximum depths at fixed minimum split size (default 4 8 12 16 20).",
+    )
+    tree.add_argument(
+        "--min-samples-splits", type=int, nargs="+", metavar="SAMPLES", default=DEFAULT_TREE_SPLITS,
+        help="Distinct minimum split sizes at fixed maximum depth (default 10 25 50 100).",
+    )
     for command in (split, verify, pilot, verify_export, measure, budget, verify_selected, binary, experiment_inputs):
         command.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
     split.add_argument("--output-dir", type=Path, required=True, help="Fresh local directory for the frozen split.")
@@ -231,6 +240,13 @@ def main(
                 [sys.executable, "-m", "prism_ml", *arguments],
             )
             print(f"ANN hidden-width comparison {report['status']}. Evidence: {REPORT}")
+            return 0 if report["status"] == "complete" else 1
+        elif args.command == "experiment" and args.study == "tree-complexity":
+            report = run_tree_complexity_study(
+                args.inputs_dir, args.inputs_id, args.output_dir, args.max_depths, args.min_samples_splits,
+                [sys.executable, "-m", "prism_ml", *arguments],
+            )
+            print(f"Decision Tree complexity comparison {report['status']}. Evidence: {REPORT}")
             return 0 if report["status"] == "complete" else 1
         else:
             if args.command == "pilot":

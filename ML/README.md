@@ -353,3 +353,36 @@ The qualified run used 493,265 training rows and 105,700 frozen validation rows,
 From epoch 1 to 30, validation loss fell from 0.425384 to 0.212140 at width 16 and from 0.384920 to 0.142578 at width 32. Final validation macro F1 was 0.505307 and 0.575185, respectively. From epoch 29 to 30, width 32's training loss fell from 0.061401 to 0.060119 while its validation loss rose from 0.139945 to 0.142578. That fluctuation leaves convergence and sustained overfitting inconclusive. At epoch 30, width 16 scored worse on both cohorts. Its higher training loss of 0.077317 is consistent with a capacity limit, but this one budget and seed also allow for slower optimization, so underfitting remains inconclusive.
 
 From `ML/`, run `..\.venv\Scripts\python.exe -m unittest tests.test_experiments.ExperimentCLITests.test_ann_widths_cli_exports_and_replays_equal_epoch_curves` to verify the controlled comparison on the deterministic fixture.
+
+## Measure Decision Tree depth and complexity
+
+From `ML/`, reuse the verified training and frozen validation snapshot and ID from [Compare ANN optimizers](#compare-ann-optimizers).
+
+```powershell
+$env:PYTHONPATH = '..'
+& $prismPython -m prism_ml experiment tree-complexity --inputs-dir $prismInputs --inputs-id $prismInputsId --max-depths 4 8 12 16 20 --min-samples-splits 10 25 50 100 --output-dir runs/m5-tree-complexity-01
+```
+
+The first sweep holds the minimum split size at 10 rows. The second holds maximum depth at 8. Both fix the entropy criterion, minimum leaf size of 5 rows, unweighted fitting, and the same verified inputs and feature order. Equal positive information gains favor the lowest feature index, then the lowest threshold. Equal predicted probabilities favor the first class in the recorded class order. The fit is deterministic and records the M2 baseline seed of 116.
+
+`experiment.json` and the per-variant records include the configured limits, realized depth (root depth zero), node and leaf counts, and separate training and validation macro F1 and confusion matrices. Macro F1 uses the ordered classes and the zero-denominator convention described in the optimizer study. `complexity.svg` plots both scores against realized node count in one panel per sweep. Each panel reads its points from the ordered variant IDs in `sweeps`. Coincident markers still represent separate fits, including the depth 8, minimum split 10 fit in both sweeps.
+
+Replay `command` from the recorded `working_directory` with a fresh `--output-dir`. Compare settings, model revisions, tree counts and confusion matrices exactly. Compare macro F1 within absolute tolerance `1e-12` and relative tolerance `1e-10`. Fit time and process memory can vary. From `ML/`, run the [deterministic fixture](tests/test_experiments.py) with `..\.venv\Scripts\python.exe -m unittest tests.test_experiments.ExperimentCLITests.test_tree_complexity_cli_replays_both_sweeps_and_retains_identical_fits`.
+
+### Measured WAMM result
+
+The qualified snapshot `1cfe831cb7157f05ebcb52c74bb2f524145b61e86439c4deea27e4ca4eda1373` supplied 493,265 training rows and 105,700 frozen validation rows, with all nine classes in both cohorts. All nine fits completed within the 1,800-second and 4 GiB per-fit limits. The table rounds macro F1 to six decimals.
+
+| Sweep | Max depth | Min split | Realized depth | Nodes | Leaves | Training macro F1 | Validation macro F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Depth | 4 | 10 | 4 | 31 | 16 | 0.396027 | 0.310073 |
+| Depth | 8 | 10 | 8 | 283 | 142 | 0.627865 | 0.503031 |
+| Depth | 12 | 10 | 12 | 1,113 | 557 | 0.749172 | 0.694660 |
+| Depth | 16 | 10 | 16 | 2,027 | 1,014 | 0.792515 | 0.747225 |
+| Depth | 20 | 10 | 20 | 2,509 | 1,255 | 0.820462 | 0.785686 |
+| Min split | 8 | 10 | 8 | 283 | 142 | 0.627865 | 0.503031 |
+| Min split | 8 | 25 | 8 | 273 | 137 | 0.627454 | 0.502400 |
+| Min split | 8 | 50 | 8 | 255 | 128 | 0.624628 | 0.495293 |
+| Min split | 8 | 100 | 8 | 241 | 121 | 0.622116 | 0.486229 |
+
+Validation macro F1 rose at every tested depth. Adding 830 nodes from depth 8 to 12 raised it by 0.192, while adding 914 nodes from depth 12 to 16 raised it by 0.053. At fixed depth 8, increasing the minimum split size from 10 to 25 removed 10 nodes and lowered validation macro F1 by 0.0006, a near-plateau on this cohort. Increasing it to 100 removed another 32 nodes and lowered the score to 0.486229. The two baseline fits had identical fitted parameter fingerprints and both appear in the report.
