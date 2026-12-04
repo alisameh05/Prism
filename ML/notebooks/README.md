@@ -45,6 +45,29 @@ New-Item -ItemType Directory -Force .\runs | Out-Null
 
 To inspect an existing qualified WAMM study, set `PRISM_M5_WAMM_RUN_DIR` to the directory with `experiment.json`, `PRISM_M5_WAMM_INPUTS_DIR` to its verified input snapshot directory, and `PRISM_M5_WAMM_INPUTS_ID` to the snapshot SHA-256 from the CLI receipt. Use absolute paths or paths relative to `ML/`. The notebook checks that the report matches the selected training candidate and frozen validation snapshot, then displays its recorded identities, settings and replay command. [Prepare and replay a WAMM study](../README.md#compare-ann-optimizers)
 
+## M6 selection and benchmarking
+
+The [M6 walkthrough](m6/01_selection_and_benchmarking.ipynb) compares six candidates on a local three-class fixture. It shows the plan, validation comparison and frozen winners before displaying the held-out scores, an ordered confusion matrix and measured costs. The notebook calls the offline CLI entry point and checks the displayed scores and measurements against its verified exports.
+
+With the notebooks extra installed, run from `ML/`. The executed copy and the retained CLI exports go under `runs/`.
+
+```powershell
+Remove-Item Env:PRISM_M6_WAMM_RUN_DIR -ErrorAction SilentlyContinue
+..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --ExecutePreprocessor.timeout=900 --output-dir=runs --output=m6-fixture notebooks/m6/01_selection_and_benchmarking.ipynb
+```
+
+To inspect the local WAMM handoff produced for [#185](https://github.com/alisameh05/Prism/issues/185), set the following values and rerun the notebook. The other directories must contain the original M1 handoff and M2 split used for the run. Use paths relative to `ML/` or absolute paths. For a different run, record the SHA-256 of its `verification.json` when the verifier finishes, using `(Get-FileHash -Algorithm SHA256 -LiteralPath <receipt-path>).Hash.ToLowerInvariant()`, then use that ID and the matching paths below.
+
+```powershell
+$env:PRISM_M6_WAMM_RUN_DIR = 'runs/m6-185-wamm-verified'
+$env:PRISM_M6_WAMM_VERIFICATION_ID = 'd76f8e366010927aebb0ccf8ad6a8792b7e06e560774f8937e4a2333d79357ac'
+$env:PRISM_M6_WAMM_HANDOFF_DIR = 'data/processed/m1-88-a'
+$env:PRISM_M6_WAMM_SPLIT_DIR = 'runs/m2-115-split-a'
+..\.venv\Scripts\python.exe -m nbconvert --to notebook --execute --ExecutePreprocessor.timeout=900 --output-dir=runs --output=m6-wamm notebooks/m6/01_selection_and_benchmarking.ipynb
+```
+
+The WAMM execution replays verification and displays the recorded scores and timings. Start JupyterLab with the same environment variables to use WAMM mode interactively. Keep the source data and runs local. [Create or replay a verified handoff](../README.md#verify-the-m6-benchmark-and-export-the-m7-handoff)
+
 ## Phase notebook status
 
 | Phase | Companion |
@@ -54,7 +77,7 @@ To inspect an existing qualified WAMM study, set `PRISM_M5_WAMM_RUN_DIR` to the 
 | M3 | [Binary milestone inputs](m3/01_binary_milestone_inputs.ipynb), [Binary Logistic Regression](m3/02_binary_logistic_regression.ipynb), [Binary Decision Tree](m3/03_binary_decision_tree.ipynb), [Binary ANN](m3/04_binary_ann.ipynb), and [WAMM qualification](m3/05_three_model_milestone.ipynb) |
 | M4 | Available — [Multiclass Logistic Regression](m4/01_multiclass_logistic_regression.ipynb), [Multiclass Decision Tree](m4/02_multiclass_decision_tree.ipynb), and [Multiclass ANN with gradient descent and Adam](m4/03_multiclass_ann.ipynb) |
 | M5 | [Four controlled studies](m5/01_controlled_studies.ipynb) |
-| M6 | Pending — validation selection and held-out benchmarking |
+| M6 | [Validation selection and held-out benchmarking](m6/01_selection_and_benchmarking.ipynb) |
 | M7 | Pending — bundle export, sample pack and parity fixtures |
 
 Run fixture examples without private datasets. When displaying real measurements, identify the local run and its recorded configuration.
