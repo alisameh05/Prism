@@ -20,7 +20,7 @@ from tests.test_prepare import _build_sqlite_xz
 from tests.test_training_budget import FixtureJobs
 
 
-class ExperimentCLITests(unittest.TestCase):
+class ExperimentCLIFixture:
     def setUp(self):
         scratch = TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -34,6 +34,7 @@ class ExperimentCLITests(unittest.TestCase):
             for _ in range(2)
         ]
         archive = _build_sqlite_xz(root / "inert.db.xz", [("combined_data", "col1", "col2", rows)])
+        self.archive = archive
         self.source = SourceSpec("inert", compute_archive_hashes(archive).git_blob_sha1, mapping)
         handoff, split, pilot, budget = (root / name for name in ("handoff", "split", "pilot", "budget"))
         self.handoff = handoff
@@ -47,11 +48,11 @@ class ExperimentCLITests(unittest.TestCase):
         self.prepare_args = (*paths, "--pilot-dir", pilot, "--budget-dir", budget)
         self.runtime = runtime
 
-    def invoke(self, *args, expected=0, runtime=None):
+    def invoke(self, *args, expected=0, runtime=None, **kwargs):
         stdout, stderr = StringIO(), StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             try:
-                code = main(tuple(map(str, args)), source=self.source, measurement_runtime=runtime)
+                code = main(tuple(map(str, args)), source=self.source, measurement_runtime=runtime, **kwargs)
             except SystemExit as exc:
                 code = exc.code
         self.assertEqual(code, expected, stderr.getvalue())
@@ -63,6 +64,8 @@ class ExperimentCLITests(unittest.TestCase):
         )
         return output.strip().split()[-1]
 
+
+class ExperimentCLITests(ExperimentCLIFixture, unittest.TestCase):
     def run_study(self, output, identity, *settings, expected=0):
         return self.invoke(
             "experiment", "ann-optimizers", "--inputs-dir", self.bundle, "--inputs-id", identity,

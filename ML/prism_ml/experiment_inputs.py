@@ -7,14 +7,20 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from zipfile import BadZipFile
 
 import numpy as np
 from numpy.typing import NDArray
 
+from core.bundle_loader import load_shared_artifacts, read_verified_component, resolve_contained_file
+from core.contracts import ArtifactValidationError, ComponentRef
+
 from .data_prep.prepare import _publish
 from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
+from .frozen_split import verify_split_membership
 from .measure_baselines import save_evidence
 from .training_budget import verify_selected_subset
+from .training_pilot import candidate_artifact_identity, candidate_identity
 
 COHORTS = ("train", "validation")
 INPUTS_MANIFEST = "inputs.json"
@@ -54,7 +60,7 @@ class ExperimentInputs:
             if (support == 0).any() or dict(zip(order, map(int, support), strict=True)) != expected["class_rows"]:
                 raise ValueError
             return features, labels
-        except (OSError, KeyError, TypeError, ValueError, OverflowError):
+        except (OSError, KeyError, TypeError, ValueError, OverflowError, BadZipFile, EOFError):
             raise PreparationError("experiment_inputs", "cohort_mismatch", f"Cannot verify the {name} arrays.") from None
 
 
@@ -76,6 +82,76 @@ def open_experiment_inputs(directory: Path, identity: str) -> ExperimentInputs:
     except (OSError, KeyError, TypeError, ValueError):
         raise PreparationError("experiment_inputs", "identity_mismatch", "Cannot verify the experiment inputs identity.") from None
     return ExperimentInputs(directory, identity, manifest)
+
+
+def _verify_training_membership(payload: bytes, assignments: dict[str, str], train: dict[str, Any]) -> None:
+    header, *groups = payload.decode("ascii").splitlines()
+    if header != "group_id,rows" or len(groups) != train["groups"]:
+        raise ValueError
+    total_rows = 0
+    previous_group = ""
+    for entry in groups:
+        group, count = entry.split(",")
+        rows = int(count)
+        if group <= previous_group or assignments.get(group) != "train" or rows <= 0:
+            raise ValueError
+        total_rows += rows
+        previous_group = group
+    if total_rows != train["rows"]:
+        raise ValueError
+
+
+def verify_selection_inputs(inputs: ExperimentInputs, split_dir: Path, selected_dir: Path) -> dict[str, Any]:
+    """Reconcile the pinned M2 snapshot with metadata and artifacts only."""
+    manifest = inputs.manifest
+    try:
+        split, assignments = verify_split_membership(split_dir, manifest["split_run_id"])
+        selected_dir = selected_dir.resolve(strict=True)
+        handoff_path = resolve_contained_file(selected_dir, "selected_subset.json", missing_code="COMPONENT_MISSING")
+        handoff = json.loads(handoff_path.read_bytes())
+        selected = handoff["candidate"]
+        shared = manifest["shared"]
+        partitions = split["partitions"]
+        split_ids = {name: partition["split_id"] for name, partition in partitions.items()}
+        train, validation = (manifest["cohorts"][name] for name in COHORTS)
+        membership = ComponentRef(**train["membership"])
+        if (
+            manifest["source_identity"] != split["source_identity"]
+            or manifest["class_order"] != split["classes"]
+            or train["split_id"] != split_ids["train"]
+            or any(validation[key] != partitions["validation"][key] for key in ("split_id", "rows", "groups", "class_rows"))
+            or train["candidate_id"] != candidate_identity(split_ids["train"], membership.sha256)
+            or train["artifact_id"] != candidate_artifact_identity(train["candidate_id"], shared)
+            or any(selected[key] != train[key] for key in ("candidate_id", "artifact_id", "membership", "rows", "groups", "class_rows"))
+            or selected["split_ids"] != split_ids
+            or selected["split_run_id"] != manifest["split_run_id"]
+            or selected["shared"] != shared
+            or handoff["authoritative_preprocessor"] != shared["preprocessor"]
+            or handoff["selected_subset_version"] != 1
+            or any(handoff[key] != manifest["selection"][key] for key in ("measurement_mode", "budget_log_canonical_sha256"))
+        ):
+            raise ValueError
+        _verify_training_membership(
+            read_verified_component(selected_dir, membership, missing_code="COMPONENT_MISSING"), assignments, train,
+        )
+        preprocessor, labels = load_shared_artifacts(
+            selected_dir, ComponentRef(**shared["preprocessor"]), ComponentRef(**shared["labels"]),
+            feature_schema_version=manifest["feature_schema_version"],
+            label_schema_version=manifest["label_schema_version"],
+        )
+        if (
+            list(preprocessor.feature_names) != manifest["feature_order"]
+            or [entry.class_id for entry in labels.classes] != manifest["class_order"]
+        ):
+            raise ValueError
+    except (OSError, KeyError, TypeError, ValueError, ArtifactValidationError):
+        raise PreparationError(
+            "experiment_inputs", "selection_provenance_mismatch",
+            "The split, training membership or shared state does not match the verified snapshot.",
+        ) from None
+    for name in COHORTS:
+        inputs.load_cohort(name)
+    return {**manifest, "split_ids": split_ids, "split_membership": split["membership"]}
 
 
 def prepare_experiment_inputs(

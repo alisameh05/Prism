@@ -28,6 +28,7 @@ from .split_allocation import DEFAULT_SEED
 from .trainers.train_ann import ANNSettings
 from .training_budget import qualify_training_budget, verify_selected_subset
 from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
+from .validation_selection import FREEZE_REPORT, SELECTION_REPORT, SelectionMeasurement, select_validation_winners
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -66,6 +67,14 @@ def build_parser() -> argparse.ArgumentParser:
     experiment_inputs = subparsers.add_parser(
         "prepare-experiment-inputs", help="Verify and export the selected training and frozen validation arrays.",
     )
+    selection = subparsers.add_parser(
+        "select-validation-winners", help="Fit and freeze three winners on verified training and validation inputs.",
+    )
+    selection.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
+    selection.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
+    selection.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split metadata.")
+    selection.add_argument("--selected-dir", type=Path, required=True, help="The selected directory published by training-budget.")
+    selection.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for selection evidence.")
     experiment = subparsers.add_parser("experiment", help="Replay a controlled offline training comparison.")
     studies = experiment.add_subparsers(dest="study", required=True)
     optimizers = studies.add_parser("ann-optimizers", help="Compare ANN gradient descent and Adam on verified inputs.")
@@ -128,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(
     argv: Sequence[str] | None = None, *, source: SourceSpec = WAMM_SOURCE,
     measurement_runtime: MeasurementRuntime | None = None,
+    selection_measurement: SelectionMeasurement | None = None,
 ) -> int:
     """Run the prism_ml CLI and return a process exit code."""
     parser = build_parser()
@@ -213,6 +223,19 @@ def main(
             )
             print(f"Verified experiment inputs ID: {identity}")
             return 0
+        elif args.command == "select-validation-winners":
+            try:
+                report = select_validation_winners(
+                    args.inputs_dir, args.inputs_id, args.split_dir, args.selected_dir, args.output_dir,
+                    [sys.executable, "-m", "prism_ml", *arguments], measurement=selection_measurement,
+                )
+            except OSError:
+                raise PreparationError("selection", "filesystem_error", "Could not read or write selection evidence.") from None
+            if report["status"] == "complete":
+                print(f"Three validation winners frozen. Evidence: {FREEZE_REPORT}")
+                return 0
+            print(f"[selection] {report['reason']}: See {SELECTION_REPORT}.", file=sys.stderr)
+            return 1
         elif args.command == "experiment" and args.study == "ann-optimizers":
             try:
                 settings = ANNSettings(

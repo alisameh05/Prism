@@ -21,6 +21,10 @@ _MANIFEST = "split_manifest.json"
 _MEMBERSHIP = "group_membership.csv"
 _HEADER = b"group_id,partition\n"
 _ID = re.compile(r"[0-9a-f]{64}")
+_PROVENANCE_FIELDS = (
+    "source_identity", "m1_handoff_version", "m1_artifact_sha256", "grouping_rule_version",
+    "split_rule_version", "seed", "classes", "target_percent",
+)
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,17 @@ def _json_bytes(value: object) -> bytes:
 
 def _identity(value: object) -> str:
     return hashlib.sha256(_json_bytes(value)).hexdigest()
+
+
+def _split_run_identity(provenance: dict[str, Any], membership_sha256: str) -> str:
+    return _identity({
+        "provenance": {key: provenance[key] for key in _PROVENANCE_FIELDS},
+        "membership_sha256": membership_sha256,
+    })
+
+
+def _partition_identities(run_id: str) -> dict[str, str]:
+    return {name: _identity([run_id, name]) for name in PARTITIONS}
 
 
 def _grouped_rows(handoff: VerifiedHandoff) -> list[Group]:
@@ -185,12 +200,13 @@ def _manifest(
         "classes": classes,
         "target_percent": dict(zip(PARTITIONS, TARGET_PERCENT)),
     }
-    run_id = _identity({"provenance": provenance, "membership_sha256": digest})
+    run_id = _split_run_identity(provenance, digest)
+    split_ids = _partition_identities(run_id)
     for name, percent in zip(PARTITIONS, TARGET_PERCENT):
         counts = partition_counts[name]
         rows = sum(counts.values())
         partitions[name] = {
-            "split_id": _identity([run_id, name]),
+            "split_id": split_ids[name],
             "target_proportion": percent / 100,
             "actual_proportion": rows / handoff.retained_rows,
             "rows": rows,
@@ -225,6 +241,33 @@ def _manifest(
         "class_rows": handoff.retained_class_counts,
         "partitions": partitions,
     }
+
+
+def verify_split_membership(split_dir: Path, expected_run_id: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """Verify the original split metadata and unique group assignments without reading requests."""
+    try:
+        manifest_path, membership_path = split_dir / _MANIFEST, split_dir / _MEMBERSHIP
+        if manifest_path.is_symlink() or membership_path.is_symlink():
+            raise ValueError
+        manifest = json.loads(manifest_path.read_bytes())
+        assignments, digest = _read_membership(membership_path)
+        groups = Counter(assignments.values())
+        if (
+            manifest["status"] != "complete" or manifest["split_manifest_version"] != _MANIFEST_VERSION
+            or manifest["membership"] != {"path": _MEMBERSHIP, "sha256": digest}
+            or manifest["run_id"] != expected_run_id
+            or _split_run_identity(manifest, digest) != expected_run_id
+            or manifest["groups"] != len(assignments)
+            or set(manifest["partitions"]) != set(PARTITIONS)
+        ):
+            raise ValueError
+        for name, split_id in _partition_identities(expected_run_id).items():
+            partition = manifest["partitions"][name]
+            if partition["split_id"] != split_id or partition["groups"] != groups[name] or groups[name] == 0:
+                raise ValueError
+    except (OSError, KeyError, TypeError, ValueError):
+        raise PreparationError("split", "split_manifest_mismatch", "Frozen split evidence does not match the snapshot.") from None
+    return manifest, assignments
 
 
 def verify_split(

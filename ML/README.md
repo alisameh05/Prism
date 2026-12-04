@@ -388,3 +388,22 @@ The qualified snapshot `1cfe831cb7157f05ebcb52c74bb2f524145b61e86439c4deea27e4ca
 Validation macro F1 rose at every tested depth. Adding 830 nodes from depth 8 to 12 raised it by 0.192, while adding 914 nodes from depth 12 to 16 raised it by 0.053. At fixed depth 8, increasing the minimum split size from 10 to 25 removed 10 nodes and lowered validation macro F1 by 0.0006, a near-plateau on this cohort. Increasing it to 100 removed another 32 nodes and lowered the score to 0.486229. The two baseline fits had identical fitted parameter fingerprints and both appear in the report.
 
 See the [M5 WAMM qualification and evidence handoff](../docs/PHASE_M5_QUALIFICATION.md) for the four-study replay, fit budgets and M6/M7 evidence.
+
+## Select and freeze validation winners
+
+Use the verified training and validation snapshot and its printed ID from [the experiment input preparation command](#compare-ann-optimizers). Supply the original M2 split directory and the qualified `selected` directory. The selection CLI verifies the snapshot against the group memberships, split identities and shared artifacts in those directories.
+
+From `ML/`, run the selection command with the verified snapshot and a fresh output directory. The original M1 handoff and the reserved test requests can be unavailable for this command.
+
+```powershell
+& $prismPython -m prism_ml select-validation-winners --inputs-dir $prismInputs --inputs-id $prismInputsId `
+    --split-dir runs/m2-115-split-a --selected-dir runs/m2-118-qualified-01/selected --output-dir runs/m6-selection-01
+```
+
+The candidate plan runs the M2 settings first for each family, then compares Logistic Regression L2 of `1.0`, Decision Tree depth of `12`, and ANN width of `16`. Each comparison changes one setting. Both ANN widths use the same independent, seeded shuffle stream so the weight shapes cannot change training order. All six fits are measured in separate processes. Duration covers the M4 trainer call. Process peak RAM covers startup and training array loading through the end of the fit. Fits above 1,800 seconds or 4 GiB, incomplete fits and fits without usable resource evidence are ineligible.
+
+`selection.json` records the plan before fitting and checkpoints the observed outcomes, including the settings, software revision, replay command and the reasons for exclusions. Each eligible candidate retains the serialized model and the validation score it earned. Selection compares full-precision validation macro F1 and records every exact tie, with the first tied plan entry winning. A scored report records the completed comparisons. The freeze is complete once `freeze.json` exists. It binds the selection report and exact winner archives by SHA-256, together with the input identities and the scoring and inference timing protocols.
+
+Replay the recorded `command` from its `working_directory` with a new `--output-dir`. Compare the validation scores, tied candidates, model revisions and artifact digests. Resource readings may vary between fits and can affect eligibility. Leave the original snapshot and selection output available for the held-out comparison.
+
+Run the [CLI acceptance fixtures](tests/test_validation_selection.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_validation_selection`.

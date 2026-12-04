@@ -19,7 +19,7 @@ from .data_prep.wamm import PreparationError, SourceSpec, WAMM_SOURCE
 from .training_pilot import ResolvedCandidate, resolve_candidate
 
 MEASUREMENT_REPORT = "measurement.json"
-_THREAD_SETTINGS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
+THREAD_SETTINGS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
 
 
 def save_evidence(path: Path, report: dict[str, Any]) -> None:
@@ -50,7 +50,7 @@ def _environment() -> dict[str, Any]:
         "python": platform.python_version(),
         "numpy": np.__version__,
         "thread_settings": {
-            name: value for name in _THREAD_SETTINGS
+            name: value for name in THREAD_SETTINGS
             if (value := os.environ.get(name, "")).isascii() and value.isdecimal()
         },
     }
