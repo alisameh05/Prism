@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from core.bundle_loader import load_shared_artifacts, read_verified_component
-from core.contracts import ArtifactValidationError, ComponentRef
+from core.contracts import ArtifactValidationError, ComponentRef, LabelMap
 from core.features import Preprocessor
 from core.metrics import classification_breakdown
 from core.models import ann, decision_tree, logistic_regression
@@ -96,7 +96,7 @@ def _load_winner(directory: Path, winner: dict[str, Any], features: int, classes
         raise PreparationError(stage, "winner_mismatch", "Cannot verify the frozen model artifact.") from None
 
 
-def _load_preprocessor(directory: Path, inputs: dict[str, Any], *, stage: str) -> Preprocessor:
+def _load_frozen_shared_state(directory: Path, inputs: dict[str, Any], *, stage: str) -> tuple[Preprocessor, LabelMap]:
     try:
         shared = inputs["shared"]
         preprocessor, labels = load_shared_artifacts(
@@ -111,6 +111,11 @@ def _load_preprocessor(directory: Path, inputs: dict[str, Any], *, stage: str) -
             raise ValueError
     except (ArtifactValidationError, KeyError, TypeError, ValueError):
         raise PreparationError(stage, "shared_state_mismatch", "Cannot verify the frozen preprocessing and classes.") from None
+    return preprocessor, labels
+
+
+def _load_preprocessor(directory: Path, inputs: dict[str, Any], *, stage: str) -> Preprocessor:
+    preprocessor, _ = _load_frozen_shared_state(directory, inputs, stage=stage)
     return preprocessor
 
 

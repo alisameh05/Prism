@@ -32,16 +32,19 @@ from core.features import Preprocessor
 from core.models.ann import (
     ANNParams,
     predict_one as predict_ann_one,
+    predict_proba as predict_ann_proba,
     validate_ann_arrays,
 )
 from core.models.decision_tree import (
     DecisionTreeParams,
     predict_one as predict_decision_tree_one,
+    predict_proba as predict_decision_tree_proba,
     validate_decision_tree_arrays,
 )
 from core.models.logistic_regression import (
     LogisticRegressionParams,
     predict_one as predict_logistic_regression_one,
+    predict_proba as predict_logistic_regression_proba,
     validate_logistic_regression_arrays,
 )
 
@@ -63,6 +66,12 @@ class ModelHandle(Protocol):
     def predict(self, features: np.ndarray) -> tuple[int, float]: ...
 
 
+class TrainedModelHandle(ModelHandle, Protocol):
+    """Loaded model with access to all class probabilities in label-map order."""
+
+    def predict_proba(self, features: np.ndarray) -> np.ndarray: ...
+
+
 @dataclass(frozen=True)
 class LoadedLogisticRegressionHandle:
     """Validated Logistic Regression model handle ready for inference."""
@@ -76,6 +85,9 @@ class LoadedLogisticRegressionHandle:
         """Run the Logistic Regression forward pass on one standardized feature vector."""
 
         return predict_logistic_regression_one(features, self.params)
+
+    def predict_proba(self, features: np.ndarray) -> np.ndarray:
+        return predict_logistic_regression_proba(features, self.params)
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,9 @@ class LoadedDecisionTreeHandle:
 
         return predict_decision_tree_one(features, self.params)
 
+    def predict_proba(self, features: np.ndarray) -> np.ndarray:
+        return predict_decision_tree_proba(features, self.params)
+
 
 @dataclass(frozen=True)
 class LoadedANNHandle:
@@ -107,6 +122,9 @@ class LoadedANNHandle:
 
         return predict_ann_one(features, self.params)
 
+    def predict_proba(self, features: np.ndarray) -> np.ndarray:
+        return predict_ann_proba(features, self.params)
+
 
 @dataclass(frozen=True)
 class LoadedModelOutcome:
@@ -118,7 +136,7 @@ class LoadedModelOutcome:
     source: Literal["trained", "mock"] | None
     reason_code: str | None
     reason_message: str | None
-    handle: ModelHandle | None = None
+    handle: TrainedModelHandle | None = None
 
 
 @dataclass(frozen=True)
@@ -334,7 +352,7 @@ def _load_npz_model(
     display_name: str,
     entry: ModelComponentRef | ArtifactValidationError | None,
     validator: Callable[[Mapping[str, np.ndarray]], _ParamsT],
-    handle_factory: Callable[[str, _ParamsT], ModelHandle],
+    handle_factory: Callable[[str, _ParamsT], TrainedModelHandle],
 ) -> LoadedModelOutcome:
     if entry is None:
         return LoadedModelOutcome(

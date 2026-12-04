@@ -132,6 +132,63 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
             self.assertEqual(held_out["status"], "current")
             self.assertEqual(held_out["result"]["metrics"], evidence["held_out"][family]["metrics"])
 
+        parity = json.loads((installed / "evidence/parity_fixtures.json").read_bytes())
+        self.assertEqual(parity["schema_version"], 1)
+        self.assertEqual(parity["bundle_id"], manifest["bundle_id"])
+        self.assertEqual(parity["feature_order"], evidence["feature_names"])
+        self.assertEqual(parity["class_order"], [label["class_id"] for label in evidence["classes"]])
+        self.assertGreaterEqual(len(parity["fixtures"]), 2)
+        preprocessor = json.loads((output / "shared/preprocessor.json").read_bytes())
+        length_index = parity["feature_order"].index("request_length")
+        for fixture in parity["fixtures"].values():
+            vector = fixture["feature_vector"]
+            self.assertEqual(len(vector), len(parity["feature_order"]))
+            self.assertEqual(
+                vector[length_index],
+                (len(fixture["request_text"]) - preprocessor["mean"][length_index]) / preprocessor["std"][length_index],
+            )
+            self.assertEqual(set(fixture["models"]), set(models))
+            for family, prediction in fixture["models"].items():
+                probabilities = prediction["probabilities"]
+                self.assertEqual(len(probabilities), len(parity["class_order"]))
+                self.assertAlmostEqual(sum(probabilities), 1.0)
+                winner = int(np.argmax(probabilities))
+                self.assertEqual(prediction["class_id"], parity["class_order"][winner])
+                self.assertEqual(prediction["class_label"], evidence["classes"][winner]["display_label"])
+                self.assertEqual(prediction["classification"], "normal" if prediction["class_id"] == "normal" else "malicious")
+                self.assertEqual(prediction["confidence"], probabilities[winner])
+                self.assertEqual(prediction["model_version"], models[family]["model_version"])
+
+        self.invoke("verify-parity", "--bundle-dir", installed)
+
+    def test_parity_rejects_probability_drift_with_the_same_winning_class(self):
+        self.prepare_evidence()
+        handoff, installed = (self.root / name for name in ("verified", "installed"))
+        self.verify(handoff)
+        self.export(handoff, installed)
+        path = installed / "evidence/parity_fixtures.json"
+        parity = json.loads(path.read_bytes())
+        fixture = parity["fixtures"]["get-status"]
+        prediction = fixture["models"]["logistic_regression"]
+        probabilities = prediction["probabilities"]
+        winner = int(np.argmax(probabilities))
+        loser = 1 - winner  # The inert handoff has two classes.
+        original = probabilities[loser]
+        direction = 1 if original < 0.25 else -1
+
+        probabilities[loser] = original + direction * 5e-7
+        path.write_text(json.dumps(parity), encoding="utf-8")
+        self.invoke("verify-parity", "--bundle-dir", installed)
+
+        probabilities[loser] = original + direction * 1e-4
+        self.assertEqual(int(np.argmax(probabilities)), winner)
+        self.assertEqual(probabilities[winner], prediction["confidence"])
+        path.write_text(json.dumps(parity), encoding="utf-8")
+        failure = self.invoke("verify-parity", "--bundle-dir", installed, expected=1)
+        self.assertIn("probability_mismatch", failure)
+        self.assertIn("get-status / logistic_regression", failure)
+        self.assertNotIn(fixture["request_text"], failure)
+
     def test_installs_m5_evidence_and_preserves_precision_through_benchmark_reader(self):
         self.prepare_evidence()
         handoff, installed, m5 = (self.root / name for name in ("verified", "installed", "m5"))
@@ -348,9 +405,12 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
                     receipt_path.write_bytes(receipt_bytes)
 
         self.export(handoff, installed)
-        original_files = {path.name: self.digest(path) for path in installed.iterdir()}
+        def installed_files():
+            return {path.relative_to(installed): self.digest(path) for path in installed.rglob("*") if path.is_file()}
+
+        original_files = installed_files()
         self.assertIn("output_dir_exists", self.export(handoff, installed, expected=1))
-        self.assertEqual({path.name: self.digest(path) for path in installed.iterdir()}, original_files)
+        self.assertEqual(installed_files(), original_files)
 
     def test_export_requires_receipt_pin_and_matching_identities(self):
         self.prepare_evidence()
