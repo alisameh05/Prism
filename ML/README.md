@@ -451,3 +451,20 @@ From `ML/`, use the same recorded freeze digest and inputs as for held-out scori
 Timing uses up to 256 rows per split in the SHA-256 row-ID order frozen before test access. Each model processes that order twice for warm-up and five times for measurement. It uses one request per latency sample and batches of up to 64 for test throughput. The timing worker starts with the frozen single-thread environment. `perf_counter_ns` measures fitted preprocessing and prediction, including the class choice. Input loading, batch assembly, HTTP and storage are outside the interval. Aggregates use only measured intervals, and p95 uses NumPy's linear percentile method. Throughput uses the total measured request count divided by the sum of measured batch durations.
 
 Replay the recorded command from its `working_directory` with a fresh `--output-dir`. Check the preserved identities and derive the aggregates from the new raw samples. Elapsed times may vary across runs. Run the [winner cost CLI fixtures](tests/test_winner_costs.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_winner_costs`.
+
+## Verify the M6 benchmark and export the M7 handoff
+
+From `ML/`, use the same recorded freeze digest, original M1 handoff and frozen M2 split. Choose the bundle ID that M7 will use in the Bundle v1 manifest.
+
+```powershell
+& $prismPython -m prism_ml verify-m6-benchmark --freeze-dir $freezeDir --freeze-id $freezeId `
+    --handoff-dir $handoffDir --split-dir $splitDir --selected-dir runs/m2-118-qualified-01/selected `
+    --held-out-dir runs/m6-held-out-01 --costs-dir runs/m6-winner-costs-01 `
+    --bundle-id prism-wamm-v1 --output-dir runs/m6-verified-01
+```
+
+The verifier checks every ledger entry against the frozen references and model versions. It recomputes the held-out summary, per-class metrics and confusion matrix, and derives inference latency and throughput from measured samples. It reconciles file sizes and training resources against the frozen artifacts and fit journals. Pass `--benchmark` to compare an existing M6 `benchmark.json` before display rounding. Omit it to assemble the v1 benchmark from the checked exports.
+
+M7 can use `benchmark.json`, the shared preprocessing and labels under `shared/`, and the winner paths and SHA-256 values in `verification.json`. The handoff also includes candidate results, the freeze, winning fit journals, the ledger and raw timings. `verification.json` records the associated bundle, dataset and split provenance, file digests, and replay commands. The command publishes the handoff only after every check succeeds.
+
+To replay verification, use the `replay.verify` command and its recorded working directory, with a fresh output directory. It uses the packaged exports and the original M1 handoff and M2 split. Update paths if you moved the handoff and use the recorded Python version for exact numerical replay. This replay performs no selection, fitting or timing. Run the [offline replay and benchmark-reader fixture](tests/test_benchmark_verification.py) from `ML/` with `..\.venv\Scripts\python.exe -m unittest tests.test_benchmark_verification`.

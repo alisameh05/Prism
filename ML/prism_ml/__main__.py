@@ -8,6 +8,7 @@ import sys
 from typing import Sequence
 
 from .baseline_jobs import MeasurementRuntime
+from .benchmark_verification import BENCHMARK, VERIFICATION, verify_m6_benchmark
 from .binary_milestone import (
     BINARY_DECISION_TREE_REPORT,
     BINARY_INPUTS_REPORT,
@@ -79,7 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for selection evidence.")
     held_out = subparsers.add_parser("score-held-out", help="Verify the validation freeze and score its common test split.")
     costs = subparsers.add_parser("measure-winner-costs", help="Measure frozen winners and export validation and resource records.")
-    for evaluation in (held_out, costs):
+    benchmark = subparsers.add_parser("verify-m6-benchmark", help="Verify frozen M6 evidence and publish a replayable M7 handoff.")
+    benchmark.add_argument("--held-out-dir", type=Path, required=True, help="Directory published by score-held-out.")
+    benchmark.add_argument("--costs-dir", type=Path, required=True, help="Directory published by measure-winner-costs.")
+    benchmark.add_argument("--bundle-id", required=True, help="Bundle v1 ID to associate with the verified evidence.")
+    benchmark.add_argument("--benchmark", type=Path, help="Existing M6 benchmark.json to check. Omit to assemble it.")
+    for evaluation in (held_out, costs, benchmark):
         evaluation.add_argument("--freeze-dir", type=Path, required=True, help="Directory published by select-validation-winners.")
         evaluation.add_argument("--freeze-id", required=True, help="Recorded SHA-256 of the completed freeze.json.")
         evaluation.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
@@ -260,6 +266,14 @@ def main(
                 [sys.executable, "-m", "prism_ml", *arguments], source=source,
             )
             print(f"Winner costs complete. Evidence: {VALIDATION}, {COMPUTATIONAL}, {WINNER_COSTS}.")
+            return 0
+        elif args.command == "verify-m6-benchmark":
+            verify_m6_benchmark(
+                args.freeze_dir, args.freeze_id, args.handoff_dir, args.split_dir, args.selected_dir, args.output_dir,
+                held_out_dir=args.held_out_dir, costs_dir=args.costs_dir, bundle_id=args.bundle_id,
+                benchmark=args.benchmark, source=source,
+            )
+            print(f"M6 benchmark verified. M7 handoff includes {BENCHMARK} and {VERIFICATION}.")
             return 0
         elif args.command == "experiment" and args.study == "ann-optimizers":
             try:
