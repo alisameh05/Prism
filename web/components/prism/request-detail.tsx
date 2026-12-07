@@ -10,6 +10,7 @@ import {
 import {
   isOpaqueId, readRequestDetail, RequestHistoryError, type SavedRequestDetail,
 } from '@/lib/prism/request-history'
+import { sanitizeThreatReturnQuery } from '@/lib/prism/threat-service'
 
 const allowedTrafficReturnKeys = new Set([
   'run_id', 'view', 'range', 'from_ts', 'to_ts', 'provider', 'mode',
@@ -66,10 +67,10 @@ export function TrafficRequestDetail({
 
   const validAlertReturn = isOpaqueId(fromAlertId)
   const validRunReturn = isOpaqueId(fromRunId)
-  const normalizedReturnScope = returnScope ? new URLSearchParams(returnScope).toString() : ''
+  const safeAlertScope = sanitizeThreatReturnQuery(returnScope)
   const safeTrafficScope = safeTrafficReturnQuery(returnScope)
   const returnHref = validAlertReturn
-    ? `/threats/alerts/${encodeURIComponent(fromAlertId)}${normalizedReturnScope ? `?${normalizedReturnScope}` : ''}`
+    ? `/threats/alerts/${encodeURIComponent(fromAlertId)}${safeAlertScope ? `?${safeAlertScope}` : ''}`
     : validRunReturn
       ? `/traffic?${new URLSearchParams({ view: 'history', run_id: fromRunId })}`
       : safeTrafficScope
