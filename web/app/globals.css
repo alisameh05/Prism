@@ -470,7 +470,19 @@ button.mobile-menu-trigger { display: none; }
 .overview-heading h1 { margin-bottom: 8px; }
 .overview-lede, .overview-description { margin: 0; color: var(--prism-color-muted); font-size: 13px; }
 .overview-heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
+.overview-secondary-button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--prism-color-control-border); border-radius: 8px; background: var(--prism-color-overlay-soft); padding: 0 16px; color: var(--prism-color-ink); font-size: 13px; font-weight: 510; cursor: pointer; }
+.overview-secondary-button:hover:not(:disabled) { background: var(--prism-color-surface-high); }
+.overview-secondary-button:disabled { border-color: var(--prism-color-hairline); background: var(--prism-color-surface); color: var(--prism-color-action-disabled-fg); cursor: wait; }
+.overview-secondary-button svg { width: 15px; height: 15px; }
 .overview-primary-action { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 9px; border: 1px solid var(--prism-color-ink); border-radius: 8px; background: var(--prism-color-ink); padding: 0 16px; color: var(--prism-color-canvas); font-size: 13px; font-weight: 590; text-decoration: none; }
+.overview-read-time { color: var(--prism-color-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.overview-stale-banner, .overview-simulation-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--prism-color-hairline-strong); border-radius: 8px; background: var(--prism-color-surface-panel); padding: 12px 16px; font-size: 12px; }
+.overview-stale-banner { border-color: var(--prism-color-status-warning-bg); background: var(--prism-color-status-warning-bg); color: var(--prism-color-status-warning); justify-content: flex-start; }
+.overview-stale-banner svg { width: 16px; height: 16px; flex: none; }
+.overview-stale-banner span { flex: 1; min-width: 0; }
+.overview-simulation-banner > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.overview-simulation-banner strong { color: var(--prism-color-ink); font-size: 12px; font-weight: 590; }
+.overview-simulation-banner span { color: var(--prism-color-muted); font-size: 11px; }
 .overview-primary-action:hover { background: var(--prism-color-body); }
 .overview-primary-action svg, .overview-panel-link svg { width: 16px; height: 16px; }
 .overview-section, .overview-activity { display: flex; flex-direction: column; gap: 16px; }
@@ -485,6 +497,9 @@ button.mobile-menu-trigger { display: none; }
 .overview-readiness-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
 .overview-readiness-copy strong { color: var(--prism-color-body); font-size: 12px; font-weight: 590; }
 .overview-readiness-copy > span { overflow: hidden; color: var(--prism-color-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.overview-readiness-link { width: fit-content; color: var(--prism-color-primary); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
+.overview-readiness-link:hover { color: var(--prism-color-secondary); }
+.overview-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .overview-readiness-card .prism-status { flex: none; font-size: 10px; }
 .overview-range-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
 .overview-range-control label { color: var(--prism-color-muted); font-size: 12px; }
@@ -548,9 +563,18 @@ button.mobile-menu-trigger { display: none; }
 .overview-evidence-unavailable > span { color: var(--prism-color-body); font-size: 12px; }
 .overview-evidence-unavailable > strong { color: var(--prism-color-muted); font-size: 14px; font-variant-numeric: tabular-nums; text-align: right; }
 .overview-evidence-unavailable > small { margin-top: 6px; color: var(--prism-color-muted); font-size: 10px; }
+.overview-evidence-loaded { display: flex; flex-direction: column; gap: 14px; border-top: 1px solid var(--prism-color-hairline); margin-top: 16px; padding-top: 16px; }
+.overview-evidence-provenance { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--prism-color-muted); font-size: 12px; }
+.overview-evidence-provenance code { color: var(--prism-color-body); font-family: var(--prism-font-mono); font-size: 11px; }
+.overview-benchmark-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 0; }
+.overview-benchmark-metrics > div { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--prism-color-hairline); border-radius: 8px; background: var(--prism-color-surface-panel); padding: 12px 14px; }
+.overview-benchmark-metrics dt { color: var(--prism-color-muted); font-size: 11px; }
+.overview-benchmark-metrics dd { margin: 0; color: var(--prism-color-ink); font-size: 18px; font-weight: 590; font-variant-numeric: tabular-nums; }
+.overview-benchmark-metrics small { color: var(--prism-color-muted); font-size: 10px; }
+.overview-benchmark-note { color: var(--prism-color-muted); font-size: 11px; }
 .overview-inline-state { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; color: var(--prism-color-body); font-size: 12px; }
 .overview-inline-state > span + span { color: var(--prism-color-muted); }
-.overview-text-button { min-height: 44px; border: 0; background: none; padding: 4px 6px; color: var(--prism-color-primary); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.overview-text-button { display: inline-flex; width: fit-content; min-height: 44px; align-items: center; border: 0; background: none; padding: 4px 6px; color: var(--prism-color-primary); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .overview-footnote { display: flex; align-items: flex-start; gap: 9px; margin: -8px 0 0; color: var(--prism-color-muted); font-size: 11px; }
 .overview-footnote svg { width: 15px; height: 15px; flex: none; color: var(--prism-color-status-warning); }
 @media (max-width: 1279px) {
