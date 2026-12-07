@@ -719,8 +719,8 @@ export function RequestHistoryPanel({
 
     {missingRun && <div className="traffic-state">
       <UnavailableState
-        title="Run not found"
-        detail="No saved run matches this run ID."
+        title={mode === 'bulk' ? 'Batch not found' : 'Run not found'}
+        detail={mode === 'bulk' ? 'This bulk batch could not be found.' : 'No saved run matches this run ID.'}
         action={<Link className="traffic-text-button" href="/traffic">Go to Request History</Link>}
       />
     </div>}
@@ -735,7 +735,7 @@ export function RequestHistoryPanel({
 
     {!missingRun && records && outcome === 'empty' && !error && <div className="traffic-state">
       <EmptyState
-        title={runId ? 'No saved requests for this run' : 'No requests analyzed yet'}
+        title={runId ? (mode === 'bulk' ? 'No saved requests for this batch' : 'No saved requests for this run') : 'No requests analyzed yet'}
         detail={runId ? 'Predictions committed for this run will appear here.' : 'Run a manual request, simulation, or bulk batch in Testing Lab to inspect saved predictions.'}
         action={runId
           ? <Link className="traffic-text-button" href="/traffic">Browse all request history</Link>

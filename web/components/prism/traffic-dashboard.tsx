@@ -157,12 +157,13 @@ export function TrafficDashboard({
         <h1 tabIndex={-1}>Live Traffic &amp; Request History</h1>
         <p className="traffic-lede">
           {runId
-            ? <>Saved predictions for run <code>{runId}</code>.</>
+            ? <>{detectedRunMode === 'bulk' ? 'Bulk batch' : 'Simulation run'} <code>{runId}</code>.</>
             : 'Inspect saved predictions, follow simulation activity, and trace each result to its request.'}
         </p>
       </div>
       <div className="lab-control-row">
         {runId && view === 'history' && <Link className="lab-button" href="/traffic">All request history</Link>}
+        {runId && detectedRunMode === 'bulk' && <Link className="lab-button" href="/testing?mode=bulk">Bulk analysis</Link>}
         {showSimulationChrome && <Link className="lab-button" href={simulationControlsHref}>Simulation controls</Link>}
       </div>
     </header>

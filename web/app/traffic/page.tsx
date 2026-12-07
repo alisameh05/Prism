@@ -100,7 +100,7 @@ export default async function TrafficPage({ searchParams }: { searchParams: Prom
   }
 
   return <TrafficDashboard
-    key={`${runId ?? 'all'}:${initialView}`}
+    key={`${runId ?? 'all'}:${initialView}:${mode ?? 'any'}`}
     runId={runId}
     initialView={initialView}
     initialScope={initialScope}
