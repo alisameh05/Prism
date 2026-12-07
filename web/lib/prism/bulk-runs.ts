@@ -343,6 +343,16 @@ export async function recoverBulkStart(operationKey: string): Promise<BulkRecove
     if (body.state === 'committed') {
       const snapshot = parseBulkRunSnapshot(body.result)
       if (snapshot) return { kind: 'committed', snapshot }
+    } else if (
+      (body.state === 'failed_uncommitted' || body.state === 'interrupted') &&
+      body.retry_eligible === true && body.result === null
+    ) {
+      return {
+        kind: 'not_found',
+        message: 'The original batch start did not commit. You can retry the original start.',
+      }
+    } else if (body.state === 'failed_uncommitted' || body.state === 'interrupted') {
+      return { kind: 'blocked', message: 'The batch start ended without a confirmed result and cannot be retried automatically.' }
     } else if (body.state === 'active') {
       return { kind: 'blocked', message: 'The batch start is still being admitted. Check batch status again.' }
     } else if (body.state === 'uncertain') {

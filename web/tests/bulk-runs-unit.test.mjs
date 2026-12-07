@@ -140,6 +140,24 @@ test('reads paginated bulk outcomes and maps expired stage and model mismatches 
           result: null,
         })
       }
+      if (mode === 'interrupted-blocked') {
+        return Response.json({
+          operation_key: 'bulk-start-key-2',
+          kind: 'bulk_start',
+          state: 'interrupted',
+          retry_eligible: false,
+          result: null,
+        })
+      }
+      if (mode === 'failed-retryable') {
+        return Response.json({
+          operation_key: 'bulk-start-key-2',
+          kind: 'bulk_start',
+          state: 'failed_uncommitted',
+          retry_eligible: true,
+          result: null,
+        })
+      }
       return Response.json({ error: { code: 'RECORD_NOT_FOUND', message: 'Absent' } }, { status: 404 })
     }
     assert.equal(url, '/api/v1/runs/bulk/run_bulk_1?page=2&page_size=50')
@@ -160,6 +178,10 @@ test('reads paginated bulk outcomes and maps expired stage and model mismatches 
   assert.equal((await startBulkRun(start)).kind, 'stage_used')
   mode = 'uncertain'
   assert.equal((await recoverBulkStart(start.operation_key)).kind, 'blocked')
+  mode = 'interrupted-blocked'
+  assert.equal((await recoverBulkStart(start.operation_key)).kind, 'blocked')
+  mode = 'failed-retryable'
+  assert.equal((await recoverBulkStart(start.operation_key)).kind, 'not_found')
   mode = 'absent'
   assert.equal((await recoverBulkStart(start.operation_key)).kind, 'not_found')
 

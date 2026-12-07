@@ -72,6 +72,11 @@ export function BulkStaging() {
     setRunNotice('')
     setPageError('')
     setStartStatus('idle')
+    setUpload((previous) => (
+      previous.status === 'staged' && previous.stage.staging_id === snapshot.input_source.staging_id
+        ? { ...previous, stageInvalidReason: 'used' }
+        : previous
+    ))
     try {
       retainBulkBinding(window.sessionStorage, { runId: snapshot.run_id })
     } catch {
@@ -104,22 +109,22 @@ export function BulkStaging() {
     if (showBusy) setPaging(true)
     setPageError('')
     const result = await readBulkRun(runId, page, defaultBulkPageSize, controller.signal)
-    if (result.kind === 'aborted' || controller.signal.aborted) return false
+    if (result.kind === 'aborted' || controller.signal.aborted) return { ok: false, message: '' }
     if (showBusy) setPaging(false)
     if (result.kind === 'run') {
       currentPage.current = result.snapshot.items.page
       setRun(result.snapshot)
       unconfirmedRunId.current = null
-      return true
+      return { ok: true, message: '' }
     }
     if (result.kind === 'not_found') {
       unconfirmedRunId.current = null
       try { clearBulkBinding(window.sessionStorage) } catch { /* Ignore */ }
       setRunError(result.message)
-      return false
+      return { ok: false, message: result.message }
     }
     setPageError(result.message)
-    return false
+    return { ok: false, message: result.message }
   }, [])
 
   useEffect(() => {
@@ -159,31 +164,40 @@ export function BulkStaging() {
 
   const runId = run?.run_id
   const runState = run?.state
+  const pollingInFlight = useRef(false)
   useEffect(() => {
     if (!runId || (runState !== 'starting' && runState !== 'running') || startStatus !== 'idle') return
     let active = true
-    const timer = window.setTimeout(() => {
-      if (!active) return
-      void loadRunPage(runId, currentPage.current, { showBusy: false })
+    const interval = window.setInterval(() => {
+      if (!active || pollingInFlight.current) return
+      pollingInFlight.current = true
+      void loadRunPage(runId, currentPage.current, { showBusy: false }).finally(() => {
+        pollingInFlight.current = false
+      })
     }, 600)
     return () => {
       active = false
-      window.clearTimeout(timer)
+      pollingInFlight.current = false
+      window.clearInterval(interval)
     }
-  }, [runId, runState, run?.updated_at, startStatus, loadRunPage])
+  }, [runId, runState, startStatus, loadRunPage])
 
-  async function chooseFile(file?: File) {
-    if (!file || busyWithRun) return
-    validation.current?.abort()
+  function resetRunState() {
     pageAbort.current?.abort()
-    const controller = new AbortController()
-    validation.current = controller
-    setRetainedFile(file)
     setRun(null)
     setRunError('')
     setRunNotice('')
     setPageError('')
     try { clearBulkBinding(window.sessionStorage) } catch { /* Ignore */ }
+  }
+
+  async function chooseFile(file?: File) {
+    if (!file || busyWithRun) return
+    validation.current?.abort()
+    const controller = new AbortController()
+    validation.current = controller
+    setRetainedFile(file)
+    resetRunState()
 
     if (file.size > maxCsvBytes) {
       setUpload({ status: 'failed', file, message: 'CSV exceeds the 5 MiB limit.' })
@@ -201,14 +215,9 @@ export function BulkStaging() {
   function removeFile() {
     if (busyWithRun) return
     validation.current?.abort()
-    pageAbort.current?.abort()
     setUpload({ status: 'empty' })
     setRetainedFile(null)
-    setRun(null)
-    setRunError('')
-    setRunNotice('')
-    setPageError('')
-    try { clearBulkBinding(window.sessionStorage) } catch { /* Ignore */ }
+    resetRunState()
     chooseButton.current?.focus()
   }
 
@@ -259,10 +268,10 @@ export function BulkStaging() {
     if (
       busyWithRun || storageUnavailable ||
       upload.status !== 'staged' || upload.stageInvalidReason ||
+      upload.stage.staging_id === run?.input_source.staging_id ||
       upload.stage.usable_records < 1 || selectedModel?.status !== 'ready'
     ) return
 
-    setRun(null)
     void dispatchStart({
       operation_key: crypto.randomUUID(),
       staging_id: upload.stage.staging_id,
@@ -284,7 +293,12 @@ export function BulkStaging() {
     if (unconfirmedRunId.current) {
       setStartStatus('checking')
       const loaded = await loadRunPage(unconfirmedRunId.current, currentPage.current)
-      setStartStatus(loaded || unconfirmedRunId.current === null ? 'idle' : 'uncertain')
+      if (loaded.ok || unconfirmedRunId.current === null) {
+        setStartStatus('idle')
+      } else {
+        setStartStatus('uncertain')
+        if (loaded.message) setRunNotice(loaded.message)
+      }
     }
   }
 
@@ -297,6 +311,7 @@ export function BulkStaging() {
   const canStart = Boolean(
     !busyWithRun && !storageUnavailable &&
     upload.status === 'staged' && !upload.stageInvalidReason &&
+    upload.stage.staging_id !== run?.input_source.staging_id &&
     upload.stage.usable_records >= 1 && selectedModel?.status === 'ready',
   )
   const canRevalidate = Boolean(
@@ -313,10 +328,10 @@ export function BulkStaging() {
   else if (startStatus === 'checking') startHint = 'Checking batch status…'
   else if (activeRun) startHint = 'Batch is running. New uploads and starts are held until it settles.'
   else if (upload.status === 'staged' && upload.stageInvalidReason === 'expired') startHint = 'This stage expired before admission. Revalidate or choose a CSV for a new stage.'
-  else if (upload.status === 'staged' && upload.stageInvalidReason === 'used') startHint = 'This stage has already been claimed. Revalidate or choose a CSV for a new batch.'
+  else if (upload.status === 'staged' && (upload.stageInvalidReason === 'used' || upload.stage.staging_id === run?.input_source.staging_id)) startHint = 'This stage has already been claimed. Revalidate or choose a CSV for a new batch.'
+  else if (run && !activeRun && upload.status !== 'staged') startHint = 'Deliberate reruns require a newly validated stage and a fresh start.'
   else if (selectedModel?.status !== 'ready') startHint = `${unavailableReason ?? 'No model is ready.'} Choose a ready model to analyze a CSV.`
   else if (upload.status === 'staged') startHint = `Ready to analyze ${upload.stage.usable_records} usable ${upload.stage.usable_records === 1 ? 'request' : 'requests'} with ${selectedModel.label} (${selectedModel.revision}).`
-  else if (run && !activeRun) startHint = 'Deliberate reruns require a newly validated stage and a fresh start.'
 
   return (
     <div className="lab-bulk-workspace">
@@ -390,7 +405,7 @@ export function BulkStaging() {
                 {startStatus === 'submitting' ? 'Starting…' : 'Analyze CSV'}
               </button>
             </div>
-            <p id="bulk-start-status" className="lab-format-hint" role="status">{startHint}</p>
+            <p id="bulk-start-status" className="lab-format-hint">{startHint}</p>
           </PrismCardContent>
         </PrismCard>
         <PrismCard>

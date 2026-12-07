@@ -78,10 +78,10 @@ export function BulkResults({
           </p>
           <p className="lab-status-message" role="status">{stateInfo.summary}</p>
           {run.progress_incomplete && (
-            <p className="lab-inline-error" role="status">
-              <AlertCircle aria-hidden="true" />
-              <span>Incomplete progress: claimed or pending rows did not confirm an outcome. Counts and evaluation reflect confirmed results only.</span>
-            </p>
+            <div className="lab-incomplete-note" role="status">
+              <StatusIndicator status="warning" label="Incomplete progress" />
+              <span>Claimed or pending rows did not confirm an outcome. Counts and evaluation reflect confirmed results only.</span>
+            </div>
           )}
           <div className="lab-progress-meta">
             <span>Usable request progress</span>
@@ -291,9 +291,7 @@ export function BulkResults({
                       <td>
                         {prediction ? (
                           <div className="lab-row-prediction">
-                            <span className={`lab-class-pill ${malicious ? 'is-malicious' : 'is-legitimate'}`}>
-                              {malicious ? 'Malicious' : 'Normal'}
-                            </span>
+                            <StatusIndicator status={malicious ? 'malicious' : 'legitimate'} />
                             <span>{prediction.class_label}</span>
                             <small>{(prediction.confidence * 100).toFixed(1)}% · {prediction.inference_time_ms.toFixed(3)} ms</small>
                           </div>

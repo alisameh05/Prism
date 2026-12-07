@@ -28,6 +28,8 @@ export function SimulationTrafficNav({ view, runId }: { view: 'stream' | 'histor
   </nav>
 }
 
+class RunHistoryNotFoundError extends Error {}
+
 export function SimulationRunHistory({ runId, mode = 'simulation' }: { runId: string; mode?: 'simulation' | 'bulk' }) {
   const [read, setRead] = useState<{ page: number; cutoff?: number }>({ page: 1 })
   const [records, setRecords] = useState<History | null>(null)
@@ -43,7 +45,9 @@ export function SimulationRunHistory({ runId, mode = 'simulation' }: { runId: st
           method: 'POST', cache: 'no-store', signal, headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ run_id: runId, mode, page: read.page, as_of_commit_seq: read.cutoff }),
         })
-        if (response.status === 404) throw new Error(mode === 'bulk' ? 'This bulk batch could not be found.' : 'This simulation run could not be found.')
+        if (response.status === 404) {
+          throw new RunHistoryNotFoundError(mode === 'bulk' ? 'This bulk batch could not be found.' : 'This simulation run could not be found.')
+        }
         if (!response.ok) throw new Error('Saved run requests could not be loaded.')
         const result: History = await response.json()
         if (!Array.isArray(result.rows)) throw new Error('Saved run requests could not be read. Try again.')
@@ -54,8 +58,7 @@ export function SimulationRunHistory({ runId, mode = 'simulation' }: { runId: st
         }
       } catch (failure) {
         if (!controller.signal.aborted) {
-          const notFoundMessage = mode === 'bulk' ? 'This bulk batch could not be found.' : 'This simulation run could not be found.'
-          setError(failure instanceof Error && failure.message === notFoundMessage
+          setError(failure instanceof RunHistoryNotFoundError
             ? failure.message : 'Saved run requests could not be loaded. Try again.')
         }
       } finally {
