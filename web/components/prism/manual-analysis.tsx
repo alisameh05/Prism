@@ -1,6 +1,7 @@
 'use client'
 
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { AlertCircle, FlaskConical, LoaderCircle } from 'lucide-react'
 import { PrismCard, PrismCardContent, PrismCardHeader, PrismCardTitle } from '@/components/prism/shared-ui'
 import { manualExample } from '@/lib/prism/manual-example'
@@ -20,7 +21,7 @@ function matchesModel(attempt: ManualAttempt, model: ModelAvailability | null) {
     model.revision === attempt.expected_model_version && model.source === attempt.expected_source
 }
 
-function PredictionPanel({ prediction, previous }: { prediction: ManualPrediction; previous: boolean }) {
+export function PredictionPanel({ prediction, previous }: { prediction: ManualPrediction; previous: boolean }) {
   const receipt = prediction.save_receipt
   const malicious = prediction.classification === 'malicious'
   return <section className="lab-result" aria-label="Manual prediction result">
@@ -35,10 +36,10 @@ function PredictionPanel({ prediction, previous }: { prediction: ManualPredictio
     </div>
     <p className="lab-result-footnote">{modelFamilies.find((model) => model.id === prediction.model_id)?.label} · {prediction.source === 'trained' ? 'Trained model' : 'Development mock'} · Revision <code className="[overflow-wrap:anywhere]">{prediction.model_version}</code></p>
     {receipt.save_status === 'saved' ? <>
-      <p className="lab-status-message">Prediction saved. Links open the local API records.</p>
+      <p className="lab-status-message">Prediction saved. Links open the saved dashboard records.</p>
       <div className="lab-control-row">
-        <a className="lab-button" href={`/api/v1/requests/${receipt.request_id}`}>View saved request</a>
-        {receipt.alert_id && <a className="lab-button" href={`/api/v1/alerts/${receipt.alert_id}`}>View alert</a>}
+        <Link className="lab-button" href={`/traffic/requests/${encodeURIComponent(receipt.request_id)}`}>View saved request</Link>
+        {receipt.alert_id && <Link className="lab-button" href={`/threats/alerts/${encodeURIComponent(receipt.alert_id)}`}>View alert</Link>}
       </div>
     </> : <p className="lab-status-message">{receipt.save_status === 'failed'
       ? 'Prediction complete. Result could not be saved.'
