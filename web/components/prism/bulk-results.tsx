@@ -306,21 +306,21 @@ export function BulkResults({
                       <td>
                         {item.save_state === 'saved' && item.request_id ? (
                           <div className="lab-control-row">
-                            <a
+                            <Link
                               className="lab-button"
-                              href={`/api/v1/requests/${encodeURIComponent(item.request_id)}`}
+                              href={`/traffic/requests/${encodeURIComponent(item.request_id)}?${new URLSearchParams({ fromRun: run.run_id })}`}
                               aria-label={`View saved request for record ${item.record_number}`}
                             >
                               View saved request
-                            </a>
+                            </Link>
                             {item.alert_id && (
-                              <a
+                              <Link
                                 className="lab-button"
-                                href={`/api/v1/alerts/${encodeURIComponent(item.alert_id)}`}
+                                href={`/threats/alerts/${encodeURIComponent(item.alert_id)}`}
                                 aria-label={`View alert for record ${item.record_number}`}
                               >
                                 View alert
-                              </a>
+                              </Link>
                             )}
                           </div>
                         ) : item.save_state === 'failed' ? (
