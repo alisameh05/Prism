@@ -160,6 +160,28 @@ test('I2.12 integrated trained-installation verification across all modes, pages
     return data
   }
 
+  const validateCsv = async (fileName, body, contentType = 'text/csv; charset=utf-8') => {
+    const headers = { 'Content-Type': contentType, Origin: origin }
+    if (contentType.startsWith('text/csv')) headers['X-Prism-File-Name'] = fileName
+    const res = await fetch(`${origin}/api/v1/bulk/validate`, {
+      method: 'POST',
+      headers,
+      body,
+    })
+    const data = await res.json()
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    return { status: res.status, data }
+  }
+
+  const waitForBulkRun = async (initialRun) => {
+    let current = initialRun
+    for (let i = 0; i < 40 && (current.state === 'starting' || current.state === 'running'); i += 1) {
+      await new Promise((r) => setTimeout(r, 200))
+      current = await getJson(`/api/v1/runs/bulk/${encodeURIComponent(initialRun.run_id)}?page=1&page_size=50`)
+    }
+    return current
+  }
+
   // 1. Origin / Host boundary checks
   const badOriginRes = await fetch(`${origin}/api/v1/requests/query`, {
     method: 'POST',
@@ -207,11 +229,19 @@ test('I2.12 integrated trained-installation verification across all modes, pages
       assert.equal(pred.save_receipt.save_status, 'saved')
       parityCount += 1
 
-      // Recover original committed receipt via operation_key (no duplicate commit)
+      // Recover original committed receipt via operation_key and idempotent POST replay (no duplicate commit)
       const op = await getJson(`/api/v1/operations/${opKey}`)
       assert.equal(op.state, 'committed')
       assert.equal(op.result.save_receipt.request_id, pred.save_receipt.request_id)
       assert.equal(op.result.save_receipt.alert_id, pred.save_receipt.alert_id)
+      const replayed = await postJson('/api/v1/predictions', {
+        operation_key: opKey,
+        request_text: fixture.request_text,
+        model_id: modelId,
+        expected_model_version: EXPECTED_REVISIONS[modelId],
+        expected_source: 'trained',
+      })
+      assert.equal(replayed.save_receipt.request_id, pred.save_receipt.request_id)
 
       if (pred.save_receipt.alert_id) {
         manualRequestId = pred.save_receipt.request_id
@@ -231,15 +261,22 @@ test('I2.12 integrated trained-installation verification across all modes, pages
   }, 409)
   assert.equal(staleRes.error.code, 'MODEL_REVISION_MISMATCH')
 
-  // 4. Simulation + Live Stream cursor catch-up + mid-run restart recovery
-  const simStart = await postJson('/api/v1/runs/simulation', {
+  // 4. Simulation + operation_key recovery + Live Stream cursor catch-up + mid-run restart recovery
+  const simPayload = {
     operation_key: 'i2-sim-start-1',
     model_id: 'logistic_regression',
     expected_model_version: EXPECTED_REVISIONS.logistic_regression,
     expected_source: 'trained',
     requests_per_second: 0.5,
-  }, 201)
+  }
+  const simStart = await postJson('/api/v1/runs/simulation', simPayload, 201)
   assert.equal(simStart.source, 'trained')
+  const simOp = await getJson('/api/v1/operations/i2-sim-start-1')
+  assert.equal(simOp.kind, 'simulation_start')
+  assert.equal(simOp.state, 'committed')
+  assert.equal(simOp.result.run_id, simStart.run_id)
+  const simReplay = await postJson('/api/v1/runs/simulation', simPayload, 200)
+  assert.equal(simReplay.run_id, simStart.run_id)
 
   // Wait for 1st save, bootstrap cursor, wait for 2nd save while paused, verify count_only=true
   let bootstrap = null
@@ -279,7 +316,7 @@ test('I2.12 integrated trained-installation verification across all modes, pages
   }
   assert.equal(seenIds.size, interrupted.saved_count)
 
-  // 5. Bulk CSV staging (boundaries, rejections, multiline, demo_bulk.csv), unlabeled & labeled runs, and recovery
+  // 5. Bulk CSV staging (5 MiB, 1,000-row, 64 KiB request limits, multipart, demo_bulk.csv), runs, and recovery
   const maxBytes = 5 * 1024 * 1024
   const csvHeader = Buffer.from('Full_HTTP_Request\n', 'utf8')
   const rowCount = 100
@@ -294,42 +331,52 @@ test('I2.12 integrated trained-installation verification across all modes, pages
   }
   const exactLimitCsv = Buffer.concat([csvHeader, Buffer.from(rows.join(''), 'utf8')])
   assert.equal(exactLimitCsv.length, maxBytes)
-  const exactRes = await fetch(`${origin}/api/v1/bulk/validate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', Origin: origin, 'X-Prism-File-Name': 'exact-5mib.csv' },
-    body: exactLimitCsv,
-  })
-  assert.equal(exactRes.status, 200)
-  const overLimitCsv = Buffer.concat([exactLimitCsv, Buffer.from('x', 'utf8')])
-  const overRes = await fetch(`${origin}/api/v1/bulk/validate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', Origin: origin, 'X-Prism-File-Name': 'over-5mib.csv' },
-    body: overLimitCsv,
-  })
-  assert.equal(overRes.status, 413)
+  assert.equal((await validateCsv('exact-5mib.csv', exactLimitCsv)).status, 200)
+  assert.equal((await validateCsv('over-5mib.csv', Buffer.concat([exactLimitCsv, Buffer.from('x', 'utf8')]))).status, 413)
+
+  const exactRecordsCsv = Buffer.concat([
+    Buffer.from('Full_HTTP_Request\r\n"GET /demo HTTP/1.1\r\nX-Note: multiline"\r\n', 'utf8'),
+    Buffer.from('\r\n'.repeat(999), 'utf8'),
+  ])
+  const exactRecordsRes = await validateCsv('exact-1000.csv', exactRecordsCsv)
+  assert.equal(exactRecordsRes.status, 200)
+  assert.equal(exactRecordsRes.data.data_records, 1000)
+  assert.equal(exactRecordsRes.data.usable_records, 1)
+  const overRecordsRes = await validateCsv('over-1000.csv', Buffer.concat([exactRecordsCsv, Buffer.from('\r\n', 'utf8')]))
+  assert.equal(overRecordsRes.status, 413)
+  assert.equal(overRecordsRes.data.error.code, 'PAYLOAD_TOO_LARGE')
+
+  const exactReqUtf8 = Buffer.from('é'.repeat(32_768), 'utf8')
+  const rowSizeCsv = Buffer.concat([
+    Buffer.from('Full_HTTP_Request\n"', 'utf8'),
+    exactReqUtf8,
+    Buffer.from('"\n"', 'utf8'),
+    exactReqUtf8,
+    Buffer.from('x"\nGET /later HTTP/1.1\n', 'utf8'),
+  ])
+  const rowSizeRes = await validateCsv('row-limit.csv', rowSizeCsv)
+  assert.equal(rowSizeRes.status, 200)
+  assert.equal(rowSizeRes.data.usable_records, 2)
+  assert.deepEqual(rowSizeRes.data.rejections, [{ record_number: 3, reason: 'request_too_large' }])
 
   const mixedRejectCsv = Buffer.from('Full_HTTP_Request,Label\n"GET /ok HTTP/1.1\nHost: demo.local\n",normal\n"",normal\n"GET /unk HTTP/1.1",unknown_cls\n', 'utf8')
-  const mixedStageRes = await fetch(`${origin}/api/v1/bulk/validate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', Origin: origin, 'X-Prism-File-Name': 'mixed.csv' },
-    body: mixedRejectCsv,
-  })
-  assert.equal(mixedStageRes.status, 200)
-  const mixedStage = await mixedStageRes.json()
-  assert.equal(mixedStage.data_records, 3)
-  assert.equal(mixedStage.usable_records, 2)
-  assert.equal(mixedStage.rejected_records, 1)
-  assert.equal(mixedStage.rejections[0].record_number, 3)
-  assert.equal(mixedStage.label_coverage.eligible_count, 1)
-  assert.equal(mixedStage.label_coverage.unrecognized_count, 1)
+  const mixedRes = await validateCsv('mixed.csv', mixedRejectCsv)
+  assert.equal(mixedRes.status, 200)
+  assert.equal(mixedRes.data.data_records, 3)
+  assert.equal(mixedRes.data.usable_records, 2)
+  assert.equal(mixedRes.data.rejected_records, 1)
+  assert.equal(mixedRes.data.rejections[0].record_number, 3)
+  assert.equal(mixedRes.data.label_coverage.eligible_count, 1)
+  assert.equal(mixedRes.data.label_coverage.unrecognized_count, 1)
 
-  const stageRes = await fetch(`${origin}/api/v1/bulk/validate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', Origin: origin, 'X-Prism-File-Name': 'demo_bulk.csv' },
-    body: demoCsvBytes,
-  })
-  assert.equal(stageRes.status, 200)
-  const staged = await stageRes.json()
+  const boundary = 'prism-i2-multipart'
+  const multipartBody = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="demo_bulk.csv"\r\nContent-Type: text/csv\r\n\r\n`),
+    demoCsvBytes,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ])
+  const { status: stageStatus, data: staged } = await validateCsv('demo_bulk.csv', multipartBody, `multipart/form-data; boundary=${boundary}`)
+  assert.equal(stageStatus, 200)
   assert.equal(staged.usable_records, 9)
   assert.equal(staged.rejected_records, 0)
   assert.equal(staged.label_coverage.eligible_count, 9)
@@ -345,11 +392,7 @@ test('I2.12 integrated trained-installation verification across all modes, pages
   assert.equal(bulkOp.state, 'committed')
   assert.equal(bulkOp.result.run_id, bulkStart.run_id)
 
-  let bulkDone = bulkStart
-  for (let i = 0; i < 40 && (bulkDone.state === 'starting' || bulkDone.state === 'running'); i += 1) {
-    await new Promise((r) => setTimeout(r, 200))
-    bulkDone = await getJson(`/api/v1/runs/bulk/${encodeURIComponent(bulkStart.run_id)}?page=1&page_size=50`)
-  }
+  const bulkDone = await waitForBulkRun(bulkStart)
   assert.equal(bulkDone.state, 'completed')
   assert.equal(bulkDone.counts.saved, 9)
   assert.equal(bulkDone.evaluation.eligible_for_evaluation, 9)
@@ -357,13 +400,8 @@ test('I2.12 integrated trained-installation verification across all modes, pages
 
   // Unlabeled CSV run yields null evaluation (N/A)
   const unlabeledCsv = Buffer.from('Full_HTTP_Request\n"GET /health HTTP/1.1\nHost: demo.local\n\n"\n', 'utf8')
-  const unlabeledStageRes = await fetch(`${origin}/api/v1/bulk/validate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', Origin: origin, 'X-Prism-File-Name': 'unlabeled.csv' },
-    body: unlabeledCsv,
-  })
-  assert.equal(unlabeledStageRes.status, 200)
-  const unlabeledStage = await unlabeledStageRes.json()
+  const { status: unlabeledStatus, data: unlabeledStage } = await validateCsv('unlabeled.csv', unlabeledCsv)
+  assert.equal(unlabeledStatus, 200)
   const unlabeledRun = await postJson('/api/v1/runs/bulk', {
     operation_key: 'i2-bulk-unlabeled-1',
     staging_id: unlabeledStage.staging_id,
@@ -371,11 +409,7 @@ test('I2.12 integrated trained-installation verification across all modes, pages
     expected_model_version: EXPECTED_REVISIONS.ann,
     expected_source: 'trained',
   }, 201)
-  let unlabeledDone = unlabeledRun
-  for (let i = 0; i < 40 && (unlabeledDone.state === 'starting' || unlabeledDone.state === 'running'); i += 1) {
-    await new Promise((r) => setTimeout(r, 200))
-    unlabeledDone = await getJson(`/api/v1/runs/bulk/${encodeURIComponent(unlabeledRun.run_id)}?page=1&page_size=50`)
-  }
+  const unlabeledDone = await waitForBulkRun(unlabeledRun)
   assert.equal(unlabeledDone.state, 'completed')
   assert.equal(unlabeledDone.evaluation.eligible_for_evaluation, 0)
   assert.equal(unlabeledDone.evaluation.accuracy, null)

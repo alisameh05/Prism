@@ -37,9 +37,9 @@ On December 7–8, 2026, integrated verification exercised the Next.js dashboard
 Running `node --test --test-concurrency=1 --test-force-exit tests/i2-trained-dashboard.test.mjs` against `ML/runs/m7-200-wamm-install` verifies:
 - `403 ORIGIN_FORBIDDEN` and valid same-origin mutations through Next.js.
 - All 3 trained models and component readiness (`service`, `storage`, `sample_pack`, `benchmark_evidence`).
-- `6 / 6` I1 parity predictions (`get-status`, `post-note` × 3 models) through `/api/v1/predictions` matching expected class, verdict, and confidence within `1e-6`, `GET /api/v1/operations/{operation_key}` recovery, and `409 MODEL_REVISION_MISMATCH`.
-- Simulation start, Live Stream `count_only=true` waiting count, mid-run backend stop/restart to `interrupted`, and gap-free cursor catch-up.
-- Exact `5 MiB` (`5,242,880` bytes) raw CSV upload (`200`) vs `5 MiB + 1` byte (`413`), quoted multiline + blank row rejection (`record_number: 3`) + unrecognized label coverage, labeled `demo_bulk.csv` evaluation, unlabeled CSV `null` (`N/A`) evaluation, and `operation_key` Bulk Start recovery.
+- `6 / 6` I1 parity predictions (`get-status`, `post-note` × 3 models) through `/api/v1/predictions` matching expected class, verdict, and confidence within `1e-6`, `GET /api/v1/operations/{operation_key}` recovery, idempotent `POST` replay, and `409 MODEL_REVISION_MISMATCH`.
+- Simulation start, `GET /api/v1/operations/{operation_key}` (`kind: "simulation_start"`) and idempotent replay, Live Stream `count_only=true` waiting count, mid-run backend stop/restart to `interrupted`, and gap-free cursor catch-up.
+- Exact `5 MiB` (`5,242,880` bytes) vs `5 MiB + 1` byte (`413`), exact `1,000` data records (`200`) vs `1,001` records (`413 PAYLOAD_TOO_LARGE`), `65,536` vs `65,537` UTF-8 byte per-request rejection (`request_too_large`), multipart `demo_bulk.csv` upload, quoted multiline + blank row rejection (`record_number: 3`) + unrecognized label coverage, labeled evaluation, unlabeled CSV `null` (`N/A`) evaluation, and `operation_key` Bulk Start recovery.
 - Overview held-out summary for selected model, pinned Request History `as_of_commit_seq` across inserts, Threat Summary count parity, and Alert Detail -> Request Detail resolution excluded by opposing History filters.
 - Byte-for-byte SHA-256 parity and `Cache-Control: no-store` for all 15 indexed evidence files downloaded through `/api/v1/evidence/files/{file_id}`, HTTP `200` on all 7 dashboard routes, and `502 BACKEND_UNREACHABLE` when FastAPI stops.
 
