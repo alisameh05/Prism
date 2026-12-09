@@ -1,14 +1,26 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import Link from 'next/link'
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import {
-  Activity, AlertCircle, ArrowLeft, ArrowRight, ChevronLeft, ChevronRight,
-  Clock3, ExternalLink, ShieldAlert, X,
+  AlertCircle, ArrowLeft, ArrowRight, ChevronRight, CircleHelp, ListFilter, RefreshCw, X,
 } from 'lucide-react'
+import { NumberTicker } from '@/components/magicui/number-ticker'
 import { EmptyState, ErrorState, LoadingState, StatusIndicator, UnavailableState } from '@/components/prism/status-indicator'
-import { formatTrafficFullTimestamp, formatTrafficTimestamp, modeLabels } from '@/components/prism/traffic-shared'
-import { modelFamilies } from '@/lib/prism/model-discovery'
+import { PrismFigureCaption, PrismTab, PrismTabs } from '@/components/prism/shared-ui'
+import {
+  formatTrafficFullTimestamp, formatTrafficTimestamp, MockTag, ModelMark, modeLabels, modelLabel,
+} from '@/components/prism/traffic-shared'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Meter } from '@/components/ui/meter'
+import { Pagination, PaginationContent, PaginationItem, PaginationNext, PaginationPrevious } from '@/components/ui/pagination'
+import { Popover, PopoverDescription, PopoverPopup, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip'
+import { shortRevision } from '@/lib/prism/model-identity'
+import { prismDuration, prismSpring } from '@/lib/prism/motion'
 import {
   buildAlertDetailHref,
   buildRequestFromAlertHref,
@@ -31,6 +43,7 @@ import {
   type ThreatSummary,
   type ThreatTimelineBin,
 } from '@/lib/prism/threat-service'
+import { cn } from '@/lib/utils'
 
 export type InitialThreatScope = {
   range?: ThreatRangePreset
@@ -53,6 +66,20 @@ const providerLabels: Record<AlertProvider, string> = {
   all: 'All sources',
 }
 
+const providerFilterLabels: Record<AlertProviderFilter, string> = {
+  auto: 'Default source',
+  trained: 'Trained',
+  mock: 'Development mock',
+  all: 'All sources',
+}
+
+const rangeTabs: Array<{ value: Exclude<ThreatRangePreset, 'custom'>; short: string; label: string }> = [
+  { value: '24h', short: '24h', label: 'Last 24 hours' },
+  { value: '7d', short: '7d', label: 'Last 7 days' },
+  { value: '30d', short: '30d', label: 'Last 30 days' },
+  { value: 'all', short: 'All', label: 'All recorded time' },
+]
+
 const categoryPalette = [
   'var(--prism-color-chart-category-1)',
   'var(--prism-color-chart-category-2)',
@@ -61,6 +88,7 @@ const categoryPalette = [
   'var(--prism-color-chart-category-5)',
 ]
 
+// Same fixed slots as the Overview's attack distribution, so a category keeps its colour on every page.
 const canonicalCategoryColors: Record<string, string> = {
   sql_injection: categoryPalette[0],
   command_injection: categoryPalette[1],
@@ -69,6 +97,9 @@ const canonicalCategoryColors: Record<string, string> = {
   path_traversal: categoryPalette[3],
   ssrf: categoryPalette[4],
 }
+
+const otherColor = 'var(--prism-color-chart-other)'
+const unknownEndpointColor = 'var(--prism-color-status-warning)'
 
 function assignCategoryColors(categories: Array<{ category: string }>): Map<string, string> {
   const assigned = new Map<string, string>()
@@ -87,7 +118,7 @@ function assignCategoryColors(categories: Array<{ category: string }>): Map<stri
   }
   const free = categoryPalette.filter((color) => !used.has(color))
   unmapped.forEach((id, index) => {
-    assigned.set(id, free[index] ?? 'var(--prism-color-chart-other)')
+    assigned.set(id, free[index] ?? otherColor)
   })
   return assigned
 }
@@ -96,7 +127,7 @@ function formatTime(value: string, timeZone: string, options: Intl.DateTimeForma
   return new Intl.DateTimeFormat(undefined, { timeZone, ...options }).format(new Date(value))
 }
 
-function formatBinRange(bin: ThreatTimelineBin, timeZone: string) {
+function formatBinRange(bin: { from_ts: string; to_ts: string | null }, timeZone: string) {
   const start = formatTime(bin.from_ts, timeZone, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
   if (!bin.to_ts) return `From ${start}`
   const end = formatTime(bin.to_ts, timeZone, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -108,6 +139,18 @@ function formatBinTick(bin: ThreatTimelineBin, intervalMinutes: number | null, t
     return formatTime(bin.from_ts, timeZone, { hour: 'numeric', minute: '2-digit' })
   }
   return formatTime(bin.from_ts, timeZone, { month: 'short', day: 'numeric' })
+}
+
+function formatSpan(minutes: number) {
+  if (minutes < 60) return `${minutes} min`
+  if (minutes < 1440) {
+    const hours = Math.floor(minutes / 60)
+    const rest = minutes % 60
+    return rest ? `${hours} h ${rest} min` : `${hours} h`
+  }
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  return hours ? `${days} d ${hours} h` : `${days} d`
 }
 
 function toLocalDatetimeInput(iso: string | null | undefined) {
@@ -157,8 +200,8 @@ function endpointLabel(endpoint: string | null) {
   return endpoint || 'Endpoint unknown'
 }
 
-function modelLabel(modelId: SavedAlertSummary['model_id']) {
-  return modelFamilies.find((family) => family.id === modelId)?.label ?? modelId
+function shortId(id: string) {
+  return id.length > 8 ? id.slice(0, 8) : id
 }
 
 export type ThreatAnalysisViewProps = {
@@ -197,7 +240,9 @@ export type ThreatAnalysisViewProps = {
   onPageChange: (page: number) => void
 }
 
-function ThreatSummaryCards({
+/* ── Scope totals ─────────────────────────────────────────────────────────────────────────── */
+
+function ScopeReadouts({
   summary,
   isMockScope,
   onDrillDown,
@@ -212,38 +257,79 @@ function ThreatSummaryCards({
 }) {
   const unknownFilter = summary.unknown_endpoint_filter
   const unknownActive = endpointActive && summary.scope.endpoint === 'unknown'
-  return <section className="threat-summary-grid" aria-label="Scoped alert totals">
-    <article className="threat-summary-card">
-      <span className="threat-summary-label">Total alerts{isMockScope ? ' (Mock)' : ''}</span>
-      <strong>{summary.total_alerts.toLocaleString()}</strong>
-      <span>{isMockScope ? 'Saved mock malicious predictions in scope' : 'Saved malicious predictions in scope'}</span>
-    </article>
-    <article className="threat-summary-card">
-      <span className="threat-summary-label">Detected categories</span>
-      <strong>{summary.distinct_categories.toLocaleString()}</strong>
-      <span>Distinct predicted attack types</span>
-    </article>
-    <article className="threat-summary-card">
-      <span className="threat-summary-label">Endpoint unknown</span>
-      <strong>{summary.unknown_endpoint_count.toLocaleString()}</strong>
-      <span>
-        Alerts without a parsed endpoint
-        {unknownFilter && (
-          <>
-            {' · '}
-            <button
-              type="button"
-              className="threat-card-action"
-              aria-pressed={unknownActive}
-              onClick={() => (unknownActive ? onClearEndpoint() : onDrillDown(unknownFilter))}
-            >
-              {unknownActive ? 'Clear unknown filter' : 'Inspect unknown endpoints'}
-            </button>
-          </>
-        )}
-      </span>
-    </article>
-  </section>
+  return <dl className="ta-readouts" aria-label="Scoped alert totals">
+    <div className="ta-readout">
+      <dt>Total alerts{isMockScope && <Badge variant="mock" size="sm">Mock</Badge>}</dt>
+      <dd className="ta-readout-value"><NumberTicker value={summary.total_alerts} /></dd>
+      <dd className="ta-readout-meta">{isMockScope ? 'Saved mock malicious predictions in scope' : 'Saved malicious predictions in scope'}</dd>
+    </div>
+    <div className="ta-readout">
+      <dt>Detected categories</dt>
+      <dd className="ta-readout-value"><NumberTicker value={summary.distinct_categories} /></dd>
+      <dd className="ta-readout-meta">Distinct predicted attack types</dd>
+    </div>
+    <div className="ta-readout" data-tone="warning">
+      <dt><CircleHelp aria-hidden="true" />Endpoint unknown</dt>
+      <dd className="ta-readout-value"><NumberTicker value={summary.unknown_endpoint_count} /></dd>
+      <dd className="ta-readout-meta">
+        <span>Alerts without a parsed endpoint</span>
+        {unknownFilter && <Button
+          variant="link"
+          size="sm"
+          className="ta-readout-action"
+          aria-pressed={unknownActive}
+          onClick={() => (unknownActive ? onClearEndpoint() : onDrillDown(unknownFilter))}
+        >
+          {unknownActive ? 'Clear unknown filter' : 'Inspect unknown endpoints'}
+        </Button>}
+      </dd>
+    </div>
+  </dl>
+}
+
+/* ── Timeline: bars per bin, long quiet stretches folded into labelled gaps ──────────────── */
+
+const foldThreshold = 3
+
+type TimelineSegment =
+  | { kind: 'bin'; key: string; bin: ThreatTimelineBin; startsCluster: boolean; clusterIndex: number }
+  | { kind: 'gap'; key: string; fromTs: string; toTs: string | null; binCount: number; minutes: number | null }
+
+function foldTimeline(bins: ThreatTimelineBin[], intervalMinutes: number | null): TimelineSegment[] {
+  const segments: TimelineSegment[] = []
+  let index = 0
+  let clusterIndex = 0
+  let afterGap = true
+  const pushBin = (bin: ThreatTimelineBin) => {
+    segments.push({ kind: 'bin', key: bin.from_ts, bin, startsCluster: afterGap, clusterIndex: afterGap ? 0 : clusterIndex })
+    clusterIndex = afterGap ? 1 : clusterIndex + 1
+    afterGap = false
+  }
+  while (index < bins.length) {
+    if (bins[index].count > 0) {
+      pushBin(bins[index])
+      index += 1
+      continue
+    }
+    let end = index
+    while (end < bins.length && bins[end].count === 0) end += 1
+    const run = end - index
+    if (run >= foldThreshold) {
+      segments.push({
+        kind: 'gap',
+        key: `gap-${bins[index].from_ts}`,
+        fromTs: bins[index].from_ts,
+        toTs: bins[end - 1].to_ts,
+        binCount: run,
+        minutes: intervalMinutes !== null ? run * intervalMinutes : null,
+      })
+      afterGap = true
+    } else {
+      for (let k = index; k < end; k += 1) pushBin(bins[k])
+    }
+    index = end
+  }
+  return segments
 }
 
 function isTimelineBinSelected(
@@ -255,12 +341,20 @@ function isTimelineBinSelected(
   return activeBinFrom === bin.from_ts || (binCount === 1 && Boolean(scopeFromTs) && scopeFromTs === bin.from_ts)
 }
 
-function ThreatTimelinePanel({
+function ChartData({ summary, children }: { summary: string; children: ReactNode }) {
+  return <details className="ta-chart-data">
+    <summary>{summary}</summary>
+    {children}
+  </details>
+}
+
+function TimelineSection({
   summary,
   alerts,
   returnScope,
   timeZone,
   activeBinFrom,
+  colorMap,
   onDrillDown,
   onClearTime,
 }: {
@@ -269,86 +363,91 @@ function ThreatTimelinePanel({
   returnScope: string
   timeZone: string
   activeBinFrom: string | null
+  colorMap: Map<string, string>
   onDrillDown: (filter: AlertQueryFilter) => void
   onClearTime: () => void
 }) {
   const { timeline } = summary
   const bins = timeline.bins
   const maxCount = Math.max(1, ...bins.map((bin) => bin.count))
-  const labelStride = Math.max(1, Math.ceil(bins.length / 8))
+  const segments = useMemo(() => foldTimeline(bins, timeline.interval_minutes), [bins, timeline.interval_minutes])
+  const foldedCount = segments.filter((segment) => segment.kind === 'gap').length
   const intervalText = timeline.interval_minutes !== null
-    ? `${timeline.interval_minutes}-minute ${timeline.zone} bins · Displayed in ${timeZone}`
+    ? `${timeline.interval_minutes}-minute ${timeline.zone} bins · displayed in ${timeZone}`
     : `No matching time bins · ${timeZone}`
-  const hasSelectedBin = bins.some((bin) =>
-    isTimelineBinSelected(bin, bins.length, activeBinFrom, summary.scope.from_ts),
-  )
+  const hasSelectedBin = bins.some((bin) => isTimelineBinSelected(bin, bins.length, activeBinFrom, summary.scope.from_ts))
+  const timeFiltered = activeBinFrom !== null || summary.scope.from_ts !== null || summary.scope.to_ts !== null
 
-  return <section className="threat-panel threat-timeline-panel" aria-labelledby="threat-timeline-title">
-    <div className="threat-panel-heading">
-      <div>
-        <p className="eyebrow">TIMELINE · {timeline.zone}</p>
-        <h2 id="threat-timeline-title">Threat timeline</h2>
-        <p>{intervalText}</p>
+  return <section className="ta-section ta-timeline-section" aria-labelledby="threat-timeline-title">
+    <div className="ta-section-head">
+      <div className="ta-section-title">
+        <h2 id="threat-timeline-title">Alerts over time</h2>
+        <p>{intervalText}. Choose a bar to filter everything to that time.</p>
       </div>
-      <Clock3 aria-hidden="true" />
+      {timeFiltered && <Button variant="ghost" size="sm" onClick={onClearTime}><X aria-hidden="true" />Clear time filter</Button>}
     </div>
 
     {bins.length > 0 ? (
       <>
-        <div className="threat-timeline-scroll" tabIndex={0} aria-label="Scrollable threat timeline chart">
-          <div
-            className="threat-timeline"
-            role="group"
-            aria-label="Alert counts by time bin"
-            style={{ gridTemplateColumns: `repeat(${Math.max(1, bins.length)}, minmax(44px, 1fr))` }}
-          >
-            {bins.map((bin, index) => {
-              const selected = isTimelineBinSelected(bin, bins.length, activeBinFrom, summary.scope.from_ts)
-              const rangeLabel = formatBinRange(bin, timeZone)
-              const tickLabel = formatBinTick(bin, timeline.interval_minutes, timeZone)
-              const showTick = index === 0 || index === bins.length - 1 || index % labelStride === 0 || bin.count > 0
-              return (
-                <button
-                  key={bin.from_ts}
-                  type="button"
-                  className={`threat-timeline-bin${bin.count ? ' has-alerts' : ''}${selected ? ' is-selected' : ''}`}
-                  aria-pressed={selected}
-                  aria-label={`${bin.count} ${bin.count === 1 ? 'alert' : 'alerts'} during ${rangeLabel}. Filter to this bin.`}
-                  title={`${bin.count} ${bin.count === 1 ? 'alert' : 'alerts'} · ${rangeLabel}`}
-                  onClick={() => (selected ? onClearTime() : onDrillDown(bin.alert_filter))}
-                >
-                  <span className="threat-timeline-count">{bin.count || ''}</span>
-                  <span className="threat-timeline-track">
-                    <span
-                      className="threat-timeline-bar"
-                      style={{ height: `${Math.max(bin.count ? 16 : 0, (bin.count / maxCount) * 100)}%` }}
-                    />
-                  </span>
-                  <span className="threat-timeline-label">{showTick ? tickLabel : ''}</span>
-                </button>
-              )
-            })}
-          </div>
+        <div className="ta-timeline-scroll" tabIndex={0} role="region" aria-label="Scrollable threat timeline chart">
+          <LayoutGroup id="threat-timeline">
+            <ol className="ta-timeline" aria-label="Alert counts by time bin">
+              {segments.map((segment) => {
+                if (segment.kind === 'gap') {
+                  const span = segment.minutes !== null ? formatSpan(segment.minutes) : `${segment.binCount} bins`
+                  return <li key={segment.key} className="ta-gap">
+                    <span className="ta-gap-line" aria-hidden="true" />
+                    <span className="ta-gap-label" aria-hidden="true">{span}<br />no alerts</span>
+                    <span className="sr-only">{span} with no alerts, {formatBinRange({ from_ts: segment.fromTs, to_ts: segment.toTs }, timeZone)}, folded</span>
+                  </li>
+                }
+                const { bin } = segment
+                const selected = isTimelineBinSelected(bin, bins.length, activeBinFrom, summary.scope.from_ts)
+                const rangeLabel = formatBinRange(bin, timeZone)
+                const showTick = segment.startsCluster || segment.clusterIndex % 3 === 0
+                const share = bin.count / maxCount
+                const noun = bin.count === 1 ? 'alert' : 'alerts'
+                return <li key={segment.key} className="ta-bin-item">
+                  <button
+                    type="button"
+                    className={cn('ta-bin', bin.count > 0 && 'has-alerts', selected && 'is-selected')}
+                    aria-pressed={selected}
+                    aria-label={`${bin.count} ${noun} during ${rangeLabel}. ${selected ? 'Clear this time filter.' : 'Filter to this bin.'}`}
+                    title={`${bin.count} ${noun} · ${rangeLabel}`}
+                    onClick={() => (selected ? onClearTime() : onDrillDown(bin.alert_filter))}
+                  >
+                    {selected && <motion.span layoutId="threat-bin-selection" className="ta-bin-plate" transition={prismSpring.glide} aria-hidden="true" />}
+                    <span className="ta-bin-count" aria-hidden="true">{bin.count > 0 ? bin.count.toLocaleString() : ''}</span>
+                    <span className="ta-bin-track" aria-hidden="true">
+                      <span
+                        className="ta-bin-bar"
+                        style={{ '--ta-bar-share': bin.count ? Math.max(0.06, share) : 0 } as CSSProperties}
+                      />
+                    </span>
+                    <span className="ta-bin-tick" aria-hidden="true">{showTick ? formatBinTick(bin, timeline.interval_minutes, timeZone) : ''}</span>
+                  </button>
+                </li>
+              })}
+            </ol>
+          </LayoutGroup>
         </div>
 
-        <div className="threat-timeline-footer">
-          <span>{summary.total_alerts.toLocaleString()} matching {summary.total_alerts === 1 ? 'alert' : 'alerts'} across scope</span>
-          {(activeBinFrom !== null || summary.scope.from_ts !== null || summary.scope.to_ts !== null) && (
-            <button type="button" className="threat-inline-link" onClick={onClearTime}>
-              Clear time filter
-            </button>
-          )}
-        </div>
+        <PrismFigureCaption figure="1" className="ta-caption">
+          <span>Saved alerts per {timeline.interval_minutes !== null ? `${timeline.interval_minutes}-minute` : ''} bin · count · n = {summary.total_alerts.toLocaleString()}</span>
+          {foldedCount > 0 && <span>Stretches of {foldThreshold}+ empty bins are folded and labelled</span>}
+        </PrismFigureCaption>
 
         {hasSelectedBin && (
-          <div className="threat-bin-alerts" aria-live="polite">
+          <div className="ta-bin-alerts" aria-live="polite">
             <strong>Alerts in selected time bin ({alerts.matching_count.toLocaleString()})</strong>
             {alerts.rows.length > 0 ? (
               <ul>
                 {alerts.rows.map((alert) => (
                   <li key={alert.alert_id}>
-                    <Link href={buildAlertDetailHref(alert.alert_id, returnScope)}>
-                      {alert.category_label ?? alert.category} · {endpointLabel(alert.endpoint)}
+                    <Link className="ta-bin-alert" href={buildAlertDetailHref(alert.alert_id, returnScope)}>
+                      <span className="ta-swatch" style={{ background: colorMap.get(alert.category) ?? otherColor }} aria-hidden="true" />
+                      {alert.category_label ?? alert.category}
+                      <span className="ta-bin-alert-endpoint">{endpointLabel(alert.endpoint)}</span>
                       <span className="sr-only"> · View alert {alert.alert_id}</span>
                     </Link>
                   </li>
@@ -360,9 +459,8 @@ function ThreatTimelinePanel({
           </div>
         )}
 
-        <details className="threat-chart-data">
-          <summary>View timeline data table</summary>
-          <div className="prism-table-wrap" tabIndex={0} aria-label="Scrollable threat timeline data">
+        <ChartData summary="View timeline data table">
+          <div className="prism-table-wrap" tabIndex={0} role="region" aria-label="Scrollable threat timeline data">
             <table className="prism-table">
               <caption className="sr-only">Alert counts by time bin</caption>
               <thead>
@@ -382,14 +480,14 @@ function ThreatTimelinePanel({
                       <td><code>{bin.from_ts}</code> → <code>{bin.to_ts ?? 'open'}</code></td>
                       <td className="numeric">{bin.count.toLocaleString()}</td>
                       <td>
-                        <button
-                          type="button"
-                          className="threat-table-action"
+                        <Button
+                          variant="outline"
+                          size="sm"
                           aria-pressed={selected}
                           onClick={() => (selected ? onClearTime() : onDrillDown(bin.alert_filter))}
                         >
                           {selected ? 'Clear bin' : 'Filter to bin'}
-                        </button>
+                        </Button>
                       </td>
                     </tr>
                   )
@@ -397,15 +495,17 @@ function ThreatTimelinePanel({
               </tbody>
             </table>
           </div>
-        </details>
+        </ChartData>
       </>
     ) : (
-      <div className="threat-chart-empty">No alerts fall within a timeline bin for this scope.</div>
+      <p className="ta-chart-empty">No alerts fall within a timeline bin for this scope.</p>
     )}
   </section>
 }
 
-type DistributionItem = {
+/* ── Rankings: bar lists for categories and endpoints ─────────────────────────────────────── */
+
+type RankItem = {
   key: string
   label: string
   count: number
@@ -415,11 +515,14 @@ type DistributionItem = {
   isUnknown?: boolean
 }
 
-function DistributionPanel({
-  titleId,
+function RankingSection({
+  id,
   title,
-  subtitle,
+  description,
+  figure,
+  caption,
   items,
+  mono = false,
   emptyText,
   tableSummaryLabel,
   tableAriaLabel,
@@ -430,10 +533,13 @@ function DistributionPanel({
   onDrillDown,
   onClear,
 }: {
-  titleId: string
+  id: string
   title: string
-  subtitle: string
-  items: DistributionItem[]
+  description: string
+  figure: string
+  caption: string
+  items: RankItem[]
+  mono?: boolean
   emptyText: string
   tableSummaryLabel: string
   tableAriaLabel: string
@@ -445,51 +551,67 @@ function DistributionPanel({
   onClear: () => void
 }) {
   const max = Math.max(1, ...items.map((item) => item.count))
-  const total = items.reduce((sum, item) => sum + item.count, 0)
+  const titleId = `${id}-title`
+  const toggle = (item: RankItem) => {
+    if (item.selected) onClear()
+    else if (item.filter) onDrillDown(item.filter)
+  }
 
-  return <section className="threat-panel threat-distribution-panel" aria-labelledby={titleId}>
-    <div className="threat-panel-heading">
-      <div>
-        <p className="eyebrow">DISTRIBUTION</p>
+  return <section className="ta-section ta-rank-section" aria-labelledby={titleId}>
+    <div className="ta-section-head">
+      <div className="ta-section-title">
         <h2 id={titleId}>{title}</h2>
-        <p>{subtitle}</p>
+        <p>{description}</p>
       </div>
-      <span>{total.toLocaleString()} {total === 1 ? 'alert' : 'alerts'}</span>
     </div>
 
     {items.length > 0 ? (
       <>
-        <div className="threat-distribution-list">
-          {items.map((item, index) => (
-            <div className="threat-distribution-row" key={item.key}>
-              <button
-                className="threat-distribution-action"
-                type="button"
-                aria-pressed={item.selected}
-                onClick={() => {
-                  if (item.selected) onClear()
-                  else if (item.filter) onDrillDown(item.filter)
-                }}
-              >
-                <span className="threat-distribution-rank">{String(index + 1).padStart(2, '0')}</span>
-                <span
-                  className={`threat-distribution-label${item.isUnknown ? ' threat-endpoint-unknown' : ''}`}
-                  title={item.label}
+        <LayoutGroup id={id}>
+          <ol className="ta-ranks" aria-label={`${title}, ranked by alert count`}>
+            <AnimatePresence initial={false}>
+              {items.map((item) => (
+                <motion.li
+                  key={item.key}
+                  layout="position"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0, transition: { duration: prismDuration.fast } }}
+                  transition={{ layout: prismSpring.glide, opacity: { duration: prismDuration.base } }}
                 >
-                  {item.label}
-                </span>
-                <span className="threat-distribution-count">{item.count.toLocaleString()}</span>
-              </button>
-              <div className="threat-distribution-track" aria-hidden="true">
-                <span style={{ width: `${(item.count / max) * 100}%`, backgroundColor: item.color }} />
-              </div>
-            </div>
-          ))}
-        </div>
+                  <button
+                    type="button"
+                    className={cn('ta-rank', item.selected && 'is-selected', item.isUnknown && 'is-unknown')}
+                    aria-pressed={item.selected}
+                    onClick={() => toggle(item)}
+                  >
+                    {item.selected && <motion.span layoutId={`${id}-selection`} className="ta-rank-plate" transition={prismSpring.glide} aria-hidden="true" />}
+                    <span className="ta-rank-track">
+                      <span
+                        className="ta-rank-fill"
+                        style={{ '--ta-bar-share': item.count / max, '--ta-bar-color': item.color } as CSSProperties}
+                        aria-hidden="true"
+                      />
+                      <span className={cn('ta-rank-label', mono && 'is-mono')} title={item.label}>
+                        {item.isUnknown
+                          ? <CircleHelp aria-hidden="true" className="ta-rank-icon" />
+                          : <span className="ta-swatch" style={{ background: item.color }} aria-hidden="true" />}
+                        <span className="ta-rank-text">{item.label}</span>
+                      </span>
+                    </span>
+                    <span className="ta-rank-count">{item.count.toLocaleString()}</span>
+                    <span className="sr-only">{item.selected ? `, selected. ${clearLabel}.` : `. ${filterLabel}.`}</span>
+                  </button>
+                </motion.li>
+              ))}
+            </AnimatePresence>
+          </ol>
+        </LayoutGroup>
 
-        <details className="threat-chart-data">
-          <summary>{tableSummaryLabel}</summary>
-          <div className="prism-table-wrap" tabIndex={0} aria-label={tableAriaLabel}>
+        <PrismFigureCaption figure={figure} className="ta-caption"><span>{caption}</span></PrismFigureCaption>
+
+        <ChartData summary={tableSummaryLabel}>
+          <div className="prism-table-wrap" tabIndex={0} role="region" aria-label={tableAriaLabel}>
             <table className="prism-table">
               <caption className="sr-only">{tableCaption}</caption>
               <thead>
@@ -503,111 +625,140 @@ function DistributionPanel({
                 {items.map((item) => (
                   <tr key={item.key}>
                     <th scope="row">
-                      <span className={item.isUnknown ? 'threat-endpoint-unknown' : undefined}>{item.label}</span>
+                      <span className={cn(mono && 'tr-mono', item.isUnknown && 'ta-unknown')}>{item.label}</span>
                     </th>
                     <td className="numeric">{item.count.toLocaleString()}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="threat-table-action"
-                        aria-pressed={item.selected}
-                        onClick={() => {
-                          if (item.selected) onClear()
-                          else if (item.filter) onDrillDown(item.filter)
-                        }}
-                      >
+                      <Button variant="outline" size="sm" aria-pressed={item.selected} onClick={() => toggle(item)}>
                         {item.selected ? clearLabel : filterLabel}
-                      </button>
+                      </Button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </details>
+        </ChartData>
       </>
     ) : (
-      <p className="threat-chart-empty">{emptyText}</p>
+      <p className="ta-chart-empty">{emptyText}</p>
     )}
   </section>
 }
 
-function AlertTable({
+/* ── Alert ledger ─────────────────────────────────────────────────────────────────────────── */
+
+function AlertIdCell({ alert }: { alert: SavedAlertSummary }) {
+  return <Tooltip>
+    <TooltipTrigger render={<span className="ta-alert-id" />}>
+      <span aria-hidden="true">{shortId(alert.alert_id)}</span>
+      <span className="sr-only">Alert {alert.alert_id}, request {alert.request_id}</span>
+    </TooltipTrigger>
+    <TooltipPopup side="top" className="tr-model-tooltip">
+      <span>Alert <span className="tr-mono">{alert.alert_id}</span></span>
+      <span>Request <span className="tr-mono">{alert.request_id}</span></span>
+    </TooltipPopup>
+  </Tooltip>
+}
+
+function AlertLedger({
   rows,
   returnScope,
-  timeZone,
   colorMap,
 }: {
   rows: SavedAlertSummary[]
   returnScope: string
-  timeZone: string
   colorMap: Map<string, string>
 }) {
-  return <div className="threat-table-wrap" tabIndex={0} aria-label="Scrollable security alerts table">
-    <table className="threat-table">
+  return <div className="tr-table-scroll" tabIndex={0} role="region" aria-label="Scrollable security alerts table">
+    <table className="prism-table tr-table ta-ledger">
       <caption className="sr-only">Saved security alert records and their linked request IDs</caption>
       <thead>
         <tr>
-          <th scope="col">Alert</th>
+          <th scope="col">Time</th>
           <th scope="col">Predicted category</th>
           <th scope="col">Endpoint</th>
-          <th scope="col">Analyzed</th>
-          <th scope="col" className="threat-number">Confidence</th>
-          <th scope="col">Source · model</th>
-          <th scope="col"><span className="sr-only">Open detail</span></th>
+          <th scope="col" className="numeric">Confidence</th>
+          <th scope="col">Model · mode</th>
+          <th scope="col">Alert</th>
+          <th scope="col" className="tr-go"><span className="sr-only">Open</span></th>
         </tr>
       </thead>
       <tbody>
-        {rows.map((alert) => {
-          const categoryText = alert.category_label ?? alert.category
-          const fullTime = formatTrafficFullTimestamp(alert.analyzed_at)
-          const shortTime = formatTime(alert.analyzed_at, timeZone, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-          const endpointText = endpointLabel(alert.endpoint)
-          const detailHref = buildAlertDetailHref(alert.alert_id, returnScope)
-          const isMock = alert.source === 'mock'
-          return (
-            <tr key={alert.alert_id}>
-              <td>
-                <span className="threat-alert-id">{alert.alert_id}</span>
-                <small>Request {alert.request_id}</small>
-              </td>
-              <td>
-                <span className="threat-category-value">
-                  <span aria-hidden="true" style={{ backgroundColor: colorMap.get(alert.category) ?? 'var(--prism-color-chart-other)' }} />
-                  {categoryText}
-                </span>
-              </td>
-              <td>
-                <span className={!alert.endpoint ? 'threat-endpoint-unknown' : ''}>{endpointText}</span>
-              </td>
-              <td>
-                <time dateTime={alert.analyzed_at} title={fullTime} aria-label={fullTime}>{shortTime}</time>
-              </td>
-              <td className="threat-number">
-                {(alert.confidence * 100).toFixed(1)}%
-                {isMock && <span className="threat-mock-value">mock</span>}
-              </td>
-              <td>
-                <span>{modeLabels[alert.mode]}</span>
-                <small>
-                  {modelLabel(alert.model_id)} · {alert.model_version}
-                  {isMock && <> · <span className="threat-mock-value">mock</span></>}
-                </small>
-              </td>
-              <td>
-                <Link
-                  className="threat-view-link"
-                  href={detailHref}
-                  aria-label={`View alert ${alert.alert_id}, ${categoryText}, ${endpointText}, request ${alert.request_id}`}
-                >
-                  View alert<ArrowRight aria-hidden="true" />
-                </Link>
-              </td>
-            </tr>
-          )
-        })}
+        <AnimatePresence initial={false}>
+          {rows.map((alert) => {
+            const categoryText = alert.category_label ?? alert.category
+            const fullTime = formatTrafficFullTimestamp(alert.analyzed_at)
+            const endpointText = endpointLabel(alert.endpoint)
+            const detailHref = buildAlertDetailHref(alert.alert_id, returnScope)
+            const isMock = alert.source === 'mock'
+            return (
+              <motion.tr
+                key={alert.alert_id}
+                layout="position"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0, transition: { duration: prismDuration.fast } }}
+                transition={{ layout: prismSpring.glide, opacity: { duration: prismDuration.base } }}
+              >
+                <td>
+                  <time className="tr-time" dateTime={alert.analyzed_at} title={fullTime} aria-label={fullTime}>
+                    {formatTrafficTimestamp(alert.analyzed_at)}
+                  </time>
+                </td>
+                <td className="ta-category-cell">
+                  <Link
+                    className="tr-row-link ta-row-link"
+                    href={detailHref}
+                    aria-label={`View alert ${alert.alert_id}, ${categoryText}, ${endpointText}, request ${alert.request_id}`}
+                  >
+                    <span className="ta-swatch" style={{ background: colorMap.get(alert.category) ?? otherColor }} aria-hidden="true" />
+                    <span className="ta-category-name">{categoryText}</span>
+                  </Link>
+                </td>
+                <td className="ta-endpoint-cell">
+                  {alert.endpoint
+                    ? <span className="tr-endpoint" title={alert.endpoint}>{alert.endpoint}</span>
+                    : <span className="ta-unknown"><CircleHelp aria-hidden="true" />Endpoint unknown</span>}
+                </td>
+                <td className="numeric">{(alert.confidence * 100).toFixed(1)}%</td>
+                <td>
+                  <span className="tr-model-cell">
+                    <ModelMark modelId={alert.model_id} version={alert.model_version} source={alert.source} />
+                    <span className="tr-mode">{modeLabels[alert.mode]}</span>
+                    {isMock && <MockTag />}
+                  </span>
+                </td>
+                <td><AlertIdCell alert={alert} /></td>
+                <td className="tr-go" aria-hidden="true"><ChevronRight /></td>
+              </motion.tr>
+            )
+          })}
+        </AnimatePresence>
       </tbody>
     </table>
+  </div>
+}
+
+/* ── Scope controls: range tabs, Filters popover, chips ───────────────────────────────────── */
+
+type ScopeChip = { key: string; label: string; onRemove: () => void; removeLabel: string }
+
+function FilterSelect({ id, label, value, items, onChange }: {
+  id: string
+  label: string
+  value: string
+  items: Array<{ value: string; label: string }>
+  onChange: (next: string) => void
+}) {
+  return <div className="tr-filter-field">
+    <span id={id} className="tr-filter-label">{label}</span>
+    <Select value={value} items={items} onValueChange={(next) => { if (next) onChange(String(next)) }}>
+      <SelectTrigger aria-labelledby={id} className="tr-filter-trigger"><SelectValue /></SelectTrigger>
+      <SelectPopup align="start">
+        {items.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+      </SelectPopup>
+    </Select>
   </div>
 }
 
@@ -658,26 +809,26 @@ export function ThreatAnalysisView({
     ? (endpointOptions.find((item) => item.value === endpoint)?.label ?? null)
     : null
 
-  const categoryItems: DistributionItem[] = useMemo(
+  const categoryItems: RankItem[] = useMemo(
     () => (summary?.categories ?? []).map((entry) => ({
       key: entry.category,
       label: entry.category_label ?? entry.category,
       count: entry.count,
       selected: category === entry.category,
-      color: colorMap.get(entry.category) ?? 'var(--prism-color-chart-other)',
+      color: colorMap.get(entry.category) ?? otherColor,
       filter: entry.alert_filter,
     })),
     [category, colorMap, summary?.categories],
   )
 
-  const endpointItems: DistributionItem[] = useMemo(() => {
+  const endpointItems: RankItem[] = useMemo(() => {
     if (!summary) return []
-    const items: DistributionItem[] = summary.known_endpoints.map((entry) => ({
+    const items: RankItem[] = summary.known_endpoints.map((entry) => ({
       key: entry.endpoint_filter,
       label: entry.endpoint,
       count: entry.count,
       selected: endpoint === entry.endpoint_filter || (activeEndpointLabel !== null && entry.endpoint === activeEndpointLabel),
-      color: 'var(--prism-color-chart-other)',
+      color: otherColor,
       filter: entry.alert_filter,
       isUnknown: false,
     }))
@@ -687,7 +838,7 @@ export function ThreatAnalysisView({
         label: 'Endpoint unknown',
         count: summary.unknown_endpoint_count,
         selected: endpoint === 'unknown',
-        color: 'var(--prism-color-status-warning)',
+        color: unknownEndpointColor,
         filter: summary.unknown_endpoint_filter,
         isUnknown: true,
       })
@@ -695,302 +846,316 @@ export function ThreatAnalysisView({
     return items
   }, [activeEndpointLabel, endpoint, summary])
 
-  return <div className="page-stack traffic-page threat-page">
-    <header className="page-heading traffic-heading">
-      <div>
-        <p className="eyebrow">PRISM WORKSPACE · LOCAL DEMONSTRATION</p>
-        <h1 tabIndex={-1}>Threat Analysis</h1>
-        <p className="traffic-lede">
-          Trace saved malicious predictions across time bins, attack categories, and targeted endpoints to their exact requests.
-        </p>
-      </div>
-      <div className="lab-control-row">
+  const categorySelectItems = [{ value: 'all', label: 'All categories' }, ...categoryOptions.map((item) => ({ value: item.category, label: item.label }))]
+  const endpointSelectItems = [{ value: 'all', label: 'All endpoints' }, { value: 'unknown', label: 'Endpoint unknown' }, ...endpointOptions]
+  const providerSelectItems = (Object.keys(providerFilterLabels) as AlertProviderFilter[]).map((value) => ({ value, label: providerFilterLabels[value] }))
+  const panelFilterCount = [range === 'custom', category !== 'all', endpoint !== 'all', provider !== 'auto'].filter(Boolean).length
+
+  const timeChipLabel = (() => {
+    if (range !== 'custom') return null
+    const fromTs = summary?.scope.from_ts ?? fromLocalDatetimeInput(customFrom)
+    const toTs = summary?.scope.to_ts ?? fromLocalDatetimeInput(customTo)
+    if (fromTs && toTs) return `Time: ${formatBinRange({ from_ts: fromTs, to_ts: toTs }, timeZone)}`
+    if (fromTs) return `Time: from ${formatTime(fromTs, timeZone, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+    if (toTs) return `Time: until ${formatTime(toTs, timeZone, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+    return 'Time: custom range'
+  })()
+
+  const chips: ScopeChip[] = []
+  if (timeChipLabel) chips.push({ key: 'time', label: timeChipLabel, removeLabel: 'Remove time filter', onRemove: () => onRangeChange('all') })
+  if (category !== 'all') {
+    const label = categoryOptions.find((item) => item.category === category)?.label ?? category
+    chips.push({ key: 'category', label: `Category: ${label}`, removeLabel: `Remove category filter ${label}`, onRemove: () => onCategoryChange('all') })
+  }
+  if (endpoint !== 'all') {
+    const label = endpoint === 'unknown' ? 'Endpoint unknown' : (activeEndpointLabel ?? endpoint)
+    chips.push({ key: 'endpoint', label: `Endpoint: ${label}`, removeLabel: `Remove endpoint filter ${label}`, onRemove: () => onEndpointChange('all') })
+  }
+  if (provider !== 'auto') {
+    chips.push({ key: 'provider', label: `Source: ${providerFilterLabels[provider]}`, removeLabel: 'Remove model source filter', onRemove: () => onProviderChange('auto') })
+  }
+  if (runId) chips.push({ key: 'run', label: `Run: ${runId}`, removeLabel: 'Show all runs', onRemove: onClearRun })
+
+  const showBoard = !missingRun && summary && alerts && outcome !== 'empty'
+
+  return <div className="page-stack tr-page ta-page">
+    <header className="page-heading tr-heading">
+      <h1 tabIndex={-1}>Threat Analysis</h1>
+      <p className="tr-lede">
+        Saved malicious predictions by time, attack category and endpoint. Choose any bar to narrow everything to it, then open an alert to reach its exact request.
+      </p>
+      <div className="tr-heading-actions ta-heading-actions">
         {isMockScope && <StatusIndicator status="warning" label="Development mock scope" compact />}
-        {runId && (
-          <Link className="lab-button" href={`/traffic?${new URLSearchParams({ view: 'history', run_id: runId })}`}>
-            View run history
-          </Link>
-        )}
-        <button
-          type="button"
-          className="traffic-refresh-button"
-          aria-disabled={loading}
+        {runId && <Button variant="outline" render={<Link href={`/traffic?${new URLSearchParams({ view: 'history', run_id: runId })}`} />}>
+          View run history
+        </Button>}
+        <Button
+          variant="outline"
+          aria-disabled={loading || undefined}
+          className={loading ? 'is-busy' : undefined}
           onClick={() => { if (!loading) onRefresh() }}
         >
-          <Activity aria-hidden="true" />Refresh alerts
-        </button>
+          <RefreshCw aria-hidden="true" className="tr-refresh-icon" />Refresh alerts
+        </Button>
       </div>
     </header>
 
-    <section className="threat-filter-panel" aria-label="Alert scope filters">
-      <div className="threat-filter-title">
-        <div>
-          <p className="eyebrow">ALERT SCOPE</p>
-          <h2>Filter detections</h2>
-        </div>
-        {filtersActive && (
-          <button className="threat-clear-button" type="button" onClick={onClearFilters}>
-            <X aria-hidden="true" />Clear filters
-          </button>
-        )}
+    <section className="ta-scope" aria-label="Alert scope filters">
+      <div className="ta-toolbar">
+        <PrismTabs label="Time range" className="ta-range">
+          {rangeTabs.map((item) => (
+            <PrismTab
+              key={item.value}
+              selected={range === item.value}
+              aria-label={item.label}
+              title={item.label}
+              tabIndex={range === item.value || (range === 'custom' && item.value === 'all') ? 0 : -1}
+              onClick={() => onRangeChange(item.value)}
+            >
+              {item.short}
+            </PrismTab>
+          ))}
+        </PrismTabs>
+
+        <Popover>
+          <PopoverTrigger render={<Button variant="secondary" className="tr-filters-trigger" />}>
+            <ListFilter aria-hidden="true" />Filters
+            {panelFilterCount > 0 && <span className="tr-filters-count" aria-label={`${panelFilterCount} applied`}>{panelFilterCount}</span>}
+          </PopoverTrigger>
+          <PopoverPopup className="tr-filters-popup" align="end">
+            <div className="tr-filters-head">
+              <PopoverTitle>Filters</PopoverTitle>
+              <PopoverDescription>Each change applies at once to the totals, charts and alerts.</PopoverDescription>
+            </div>
+            <FilterSelect id="threat-filter-category" label="Predicted category" value={category} items={categorySelectItems} onChange={onCategoryChange} />
+            <FilterSelect id="threat-filter-endpoint" label="Targeted endpoint" value={endpoint} items={endpointSelectItems} onChange={onEndpointChange} />
+            <FilterSelect id="threat-filter-source" label="Model source" value={provider} items={providerSelectItems} onChange={(value) => onProviderChange(value as AlertProviderFilter)} />
+            <div className="tr-custom-range">
+              <span className="tr-filter-label">Custom time range</span>
+              <label>
+                <span className="tr-filter-label">From ({timeZone})</span>
+                <input
+                  type="datetime-local"
+                  step="1"
+                  value={customFrom}
+                  aria-invalid={Boolean(rangeError)}
+                  aria-describedby={rangeError ? 'threat-range-error' : undefined}
+                  onChange={(event) => onCustomFromChange(event.target.value)}
+                />
+              </label>
+              <label>
+                <span className="tr-filter-label">To ({timeZone})</span>
+                <input
+                  type="datetime-local"
+                  step="1"
+                  value={customTo}
+                  aria-invalid={Boolean(rangeError)}
+                  aria-describedby={rangeError ? 'threat-range-error' : undefined}
+                  onChange={(event) => onCustomToChange(event.target.value)}
+                />
+              </label>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  if (range !== 'custom') onRangeChange('custom')
+                  onApplyCustomRange()
+                }}
+              >
+                Apply range
+              </Button>
+              {rangeError && <p id="threat-range-error" className="tr-inline-error" role="alert"><AlertCircle aria-hidden="true" />{rangeError}</p>}
+            </div>
+            {filtersActive && <div className="tr-filters-foot">
+              <Button variant="ghost" size="sm" onClick={onClearFilters}><X aria-hidden="true" />Clear filters</Button>
+            </div>}
+          </PopoverPopup>
+        </Popover>
       </div>
 
-      <div className="threat-filter-controls threat-filter-controls-4">
-        <label>
-          <span>Time range</span>
-          <select value={range} onChange={(event) => onRangeChange(event.target.value as ThreatRangePreset)}>
-            <option value="all">All recorded time</option>
-            <option value="24h">Last 24 hours</option>
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-            <option value="custom">Custom range</option>
-          </select>
-        </label>
+      {rangeError && <p className="tr-inline-error ta-inline-error" role="alert"><AlertCircle aria-hidden="true" />{rangeError}</p>}
 
-        <label>
-          <span>Predicted category</span>
-          <select value={category} onChange={(event) => onCategoryChange(event.target.value)}>
-            <option value="all">All categories</option>
-            {categoryOptions.map((item) => (
-              <option key={item.category} value={item.category}>{item.label}</option>
-            ))}
-          </select>
-        </label>
+      {(chips.length > 0 || filtersActive) && <div className="ta-chips-row">
+        <ul className="tr-chips" aria-label="Active filters">
+          {chips.map((chip) => <li key={chip.key} className="tr-chip">
+            <span>{chip.label}</span>
+            <button type="button" className="tr-chip-remove" aria-label={chip.removeLabel} onClick={chip.onRemove}>
+              <X aria-hidden="true" />
+            </button>
+          </li>)}
+        </ul>
+        {filtersActive && <Button variant="ghost" size="sm" onClick={onClearFilters}>Clear filters</Button>}
+      </div>}
 
-        <label>
-          <span>Targeted endpoint</span>
-          <select value={endpoint} onChange={(event) => onEndpointChange(event.target.value)}>
-            <option value="all">All endpoints</option>
-            <option value="unknown">Endpoint unknown</option>
-            {endpointOptions.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-          <span>Model source</span>
-          <select value={provider} onChange={(event) => onProviderChange(event.target.value as AlertProviderFilter)}>
-            <option value="auto">Default source</option>
-            <option value="trained">Trained</option>
-            <option value="mock">Development mock</option>
-            <option value="all">All sources</option>
-          </select>
-        </label>
-      </div>
-
-      {range === 'custom' && (
-        <div className="traffic-custom-range threat-custom-range">
-          <label>
-            <span>From ({timeZone})</span>
-            <input
-              type="datetime-local"
-              step="1"
-              value={customFrom}
-              aria-invalid={Boolean(rangeError)}
-              aria-describedby={rangeError ? 'threat-range-error' : undefined}
-              onChange={(event) => onCustomFromChange(event.target.value)}
-            />
-          </label>
-          <label>
-            <span>To ({timeZone})</span>
-            <input
-              type="datetime-local"
-              step="1"
-              value={customTo}
-              aria-invalid={Boolean(rangeError)}
-              aria-describedby={rangeError ? 'threat-range-error' : undefined}
-              onChange={(event) => onCustomToChange(event.target.value)}
-            />
-          </label>
-          <button type="button" className="traffic-refresh-button" onClick={onApplyCustomRange}>
-            Apply range
-          </button>
-        </div>
-      )}
-      {rangeError && (
-        <p id="threat-range-error" className="traffic-inline-error" role="alert">
-          <AlertCircle aria-hidden="true" />{rangeError}
-        </p>
-      )}
-
-      {runId && (
-        <div className="traffic-active-filters threat-run-chip-bar">
-          <div className="traffic-filter-chips" aria-label="Active run scope">
-            <span className="traffic-filter-chip">Run: {runId}</span>
-          </div>
-          <button type="button" className="threat-clear-button" onClick={onClearRun}>
-            <X aria-hidden="true" />Show all runs
-          </button>
-        </div>
-      )}
-
-      <p className="threat-scope-caption" role="status">
-        {effectiveProvider ? `Source: ${providerLabels[effectiveProvider]}` : 'Resolving source'}
-        {snapshotCutoff !== null ? ` · Snapshot #${snapshotCutoff}` : ''}
-        {` · Displayed in ${timeZone}`}
-        {lastRefreshedAt ? ` · Updated ${lastRefreshedAt}` : ''}
+      <p className="ta-meta" role="status">
+        <span>{effectiveProvider ? `Source: ${providerLabels[effectiveProvider]}` : 'Resolving source'}</span>
+        {snapshotCutoff !== null && <span className="tr-mono">Snapshot #{snapshotCutoff}</span>}
+        <span>Times in {timeZone}</span>
+        {lastRefreshedAt && <span>Updated {lastRefreshedAt}</span>}
       </p>
     </section>
 
     {loading && !summary && (
-      <div className="threat-state-panel">
-        <LoadingState label="Loading scoped alerts" detail="Reading saved threat summary and alert records…" />
+      <div className="tr-panel tr-state">
+        <LoadingState label="Loading scoped alerts" detail="Reading saved threat summary and alert records…" skeletonRows={4} />
       </div>
     )}
 
     {missingRun && (
-      <div className="threat-state-panel">
+      <div className="tr-panel tr-state">
         <UnavailableState
           title="Run not found"
           detail="No saved run matches this run ID in local storage."
-          action={<Link className="threat-view-link" href="/threats">View all Threat Analysis<ArrowRight aria-hidden="true" /></Link>}
+          action={<Button variant="outline" render={<Link href="/threats" />}>View all Threat Analysis<ArrowRight aria-hidden="true" /></Button>}
         />
       </div>
     )}
 
     {error && (
-      <div className="threat-state-panel">
+      <div className="tr-panel tr-state">
         <ErrorState
           title="Alert records could not be loaded"
           detail={summary ? `${error} Any displayed totals and alerts below are last known.` : error}
-          action={<button type="button" className="threat-inline-link" onClick={onRetry}>Retry</button>}
+          action={<Button variant="outline" onClick={onRetry}>Retry</Button>}
         />
       </div>
     )}
 
-    {!missingRun && summary && alerts && (
-      <>
-        <ThreatSummaryCards
-          summary={summary}
-          isMockScope={isMockScope}
-          onDrillDown={onDrillDown}
-          onClearEndpoint={() => onEndpointChange('all')}
-          endpointActive={endpoint !== 'all'}
+    {!missingRun && summary && alerts && outcome === 'empty' && !error && (
+      <div className="tr-panel tr-state">
+        <EmptyState
+          title="No predictions have been saved"
+          detail="Analyze a request in Testing Lab to create local activity."
+          action={<Button render={<Link href="/testing" />}>Open Testing Lab<ArrowRight aria-hidden="true" /></Button>}
         />
+      </div>
+    )}
 
-        {outcome === 'empty' && !error && (
-          <EmptyState
-            title="No predictions have been saved"
-            detail="Analyze a request in Testing Lab to create local activity."
-            action={<Link className="threat-view-link" href="/testing">Open Testing Lab<ArrowRight aria-hidden="true" /></Link>}
+    {showBoard && (
+      <>
+        <div className={cn('ta-board', loading && 'is-loading')} aria-busy={loading}>
+          <ScopeReadouts
+            summary={summary}
+            isMockScope={isMockScope}
+            onDrillDown={onDrillDown}
+            onClearEndpoint={() => onEndpointChange('all')}
+            endpointActive={endpoint !== 'all'}
           />
-        )}
+          <TimelineSection
+            summary={summary}
+            alerts={alerts}
+            returnScope={returnScope}
+            timeZone={timeZone}
+            activeBinFrom={activeBinFrom}
+            colorMap={colorMap}
+            onDrillDown={onDrillDown}
+            onClearTime={() => onRangeChange('all')}
+          />
+          <div className="ta-rankings">
+            <RankingSection
+              id="threat-categories"
+              title="Attack categories"
+              description="Predicted categories ranked by alerts. Choose one to filter."
+              figure="2"
+              caption={`Saved alerts by predicted category · count · n = ${summary.total_alerts.toLocaleString()}`}
+              items={categoryItems}
+              emptyText="No categories in this scope."
+              tableSummaryLabel="View category data table"
+              tableAriaLabel="Scrollable attack category distribution data"
+              tableCaption="Predicted attack categories and alert counts"
+              columnLabel="Category"
+              filterLabel="Filter category"
+              clearLabel="Clear category"
+              onDrillDown={onDrillDown}
+              onClear={() => onCategoryChange('all')}
+            />
+            <RankingSection
+              id="threat-endpoints"
+              title="Targeted endpoints"
+              description="Known endpoints ranked by alerts, with unknown counted apart."
+              figure="3"
+              caption={`Saved alerts by endpoint · count · ${summary.unknown_endpoint_count.toLocaleString()} unknown`}
+              items={endpointItems}
+              mono
+              emptyText="No endpoints in this scope."
+              tableSummaryLabel="View endpoint data table"
+              tableAriaLabel="Scrollable targeted endpoint distribution data"
+              tableCaption="Targeted endpoints and alert counts"
+              columnLabel="Endpoint"
+              filterLabel="Filter endpoint"
+              clearLabel="Clear endpoint"
+              onDrillDown={onDrillDown}
+              onClear={() => onEndpointChange('all')}
+            />
+          </div>
+        </div>
 
-        {outcome !== 'empty' && (
-          <>
-            <div className="threat-analysis-grid">
-              <ThreatTimelinePanel
-                summary={summary}
-                alerts={alerts}
-                returnScope={returnScope}
-                timeZone={timeZone}
-                activeBinFrom={activeBinFrom}
-                onDrillDown={onDrillDown}
-                onClearTime={() => onRangeChange('all')}
-              />
-              <DistributionPanel
-                titleId="threat-categories-title"
-                title="Attack category distribution"
-                subtitle="Ranked predicted categories · horizontal count bars"
-                items={categoryItems}
-                emptyText="No categories in this scope."
-                tableSummaryLabel="View category data table"
-                tableAriaLabel="Scrollable attack category distribution data"
-                tableCaption="Predicted attack categories and alert counts"
-                columnLabel="Category"
-                filterLabel="Filter category"
-                clearLabel="Clear category"
-                onDrillDown={onDrillDown}
-                onClear={() => onCategoryChange('all')}
-              />
-              <DistributionPanel
-                titleId="threat-endpoints-title"
-                title="Targeted endpoints"
-                subtitle="Known endpoints ranked by alert count · plain text"
-                items={endpointItems}
-                emptyText="No endpoints in this scope."
-                tableSummaryLabel="View endpoint data table"
-                tableAriaLabel="Scrollable targeted endpoint distribution data"
-                tableCaption="Targeted endpoints and alert counts"
-                columnLabel="Endpoint"
-                filterLabel="Filter endpoint"
-                clearLabel="Clear endpoint"
-                onDrillDown={onDrillDown}
-                onClear={() => onEndpointChange('all')}
+        <section className="tr-panel ta-alerts" aria-labelledby="security-alerts-title" aria-busy={loading}>
+          <div className="tr-panel-head">
+            <div className="tr-panel-title">
+              <h2 id="security-alerts-title">Security alerts</h2>
+              <p>Newest first. Each row opens the alert and the exact request it was saved with.</p>
+            </div>
+          </div>
+          <p className="tr-meta" aria-live="polite">
+            <span className="tr-meta-count"><NumberTicker value={alerts.matching_count} className="tr-num" /> {alerts.matching_count === 1 ? 'alert' : 'alerts'} in scope</span>
+            <span className="tr-mono">Snapshot #{alerts.as_of_commit_seq}</span>
+          </p>
+
+          {outcome === 'no-alerts' && !error ? (
+            <div className="tr-state ta-ledger-state">
+              <EmptyState
+                title="No alerts have been saved in this scope"
+                detail="There are saved predictions, but none were classified as malicious in this scope."
+                action={<Button variant="outline" render={<Link href="/testing" />}>Open Testing Lab<ArrowRight aria-hidden="true" /></Button>}
               />
             </div>
+          ) : outcome === 'filtered-empty' && !error ? (
+            <div className="tr-state ta-ledger-state">
+              <EmptyState
+                title="No alerts match these filters"
+                detail="Clear one or more filters to return to the full recorded scope."
+                action={<Button variant="outline" onClick={onClearFilters}>Clear filters</Button>}
+              />
+            </div>
+          ) : alerts.rows.length === 0 ? (
+            <div className="tr-state ta-ledger-state">
+              <EmptyState
+                title="No alerts on this page"
+                detail="Return to an earlier page or refresh to inspect the latest snapshot."
+                action={<Button variant="outline" onClick={() => onPageChange(1)}>Go to page 1</Button>}
+              />
+            </div>
+          ) : (
+            <div className={loading ? 'tr-table-frame is-loading' : 'tr-table-frame'}>
+              <AlertLedger rows={alerts.rows} returnScope={returnScope} colorMap={colorMap} />
+            </div>
+          )}
 
-            <section className="threat-alerts-panel" aria-labelledby="security-alerts-title" aria-busy={loading}>
-              <header className="threat-alerts-header">
-                <div>
-                  <p className="eyebrow">SAVED DETECTIONS</p>
-                  <h2 id="security-alerts-title">Security alerts</h2>
-                  <p>
-                    Newest first · {alerts.matching_count.toLocaleString()} {alerts.matching_count === 1 ? 'alert' : 'alerts'} in scope
-                    {` · Snapshot #${alerts.as_of_commit_seq}`}
-                  </p>
-                </div>
-                <span className="threat-alert-total">
-                  <ShieldAlert aria-hidden="true" />
-                  {alerts.matching_count.toLocaleString()} total
-                </span>
-              </header>
-
-              {outcome === 'no-alerts' && !error ? (
-                <EmptyState
-                  title="No alerts have been saved in this scope"
-                  detail="There are saved predictions, but none were classified as malicious in this scope."
-                  action={<Link className="threat-view-link" href="/testing">Open Testing Lab<ArrowRight aria-hidden="true" /></Link>}
+          <Pagination className="tr-pagination">
+            <span className="tr-page-label">
+              {alerts.total_pages > 0
+                ? `Page ${alerts.page} of ${alerts.total_pages} · ${alerts.matching_count.toLocaleString()} ${alerts.matching_count === 1 ? 'result' : 'results'}`
+                : `${alerts.matching_count.toLocaleString()} results`}
+            </span>
+            <PaginationContent>
+              <PaginationItem>
+                <PaginationPrevious
+                  disabled={alerts.page <= 1}
+                  aria-disabled={loading || alerts.page <= 1 || undefined}
+                  onClick={() => { if (!loading && alerts.page > 1) onPageChange(alerts.page - 1) }}
                 />
-              ) : outcome === 'filtered-empty' && !error ? (
-                <EmptyState
-                  title="No alerts match these filters"
-                  detail="Clear one or more filters to return to the full recorded scope."
-                  action={<button type="button" className="threat-inline-link" onClick={onClearFilters}>Clear filters</button>}
+              </PaginationItem>
+              <PaginationItem>
+                <PaginationNext
+                  disabled={alerts.page >= alerts.total_pages}
+                  aria-disabled={loading || alerts.page >= alerts.total_pages || undefined}
+                  onClick={() => { if (!loading && alerts.page < alerts.total_pages) onPageChange(alerts.page + 1) }}
                 />
-              ) : alerts.rows.length === 0 ? (
-                <EmptyState
-                  title="No alerts on this page"
-                  detail="Return to an earlier page or refresh to inspect the latest snapshot."
-                  action={<button type="button" className="threat-inline-link" onClick={() => onPageChange(1)}>Go to page 1</button>}
-                />
-              ) : (
-                <AlertTable rows={alerts.rows} returnScope={returnScope} timeZone={timeZone} colorMap={colorMap} />
-              )}
-
-              <div className="threat-pagination">
-                <span>
-                  {alerts.total_pages > 0
-                    ? `Page ${alerts.page} of ${alerts.total_pages} · ${alerts.matching_count.toLocaleString()} ${alerts.matching_count === 1 ? 'result' : 'results'}`
-                    : `${alerts.matching_count.toLocaleString()} results`}
-                </span>
-                <div>
-                  <button
-                    type="button"
-                    className="threat-page-button"
-                    aria-label="Previous page"
-                    disabled={alerts.page <= 1}
-                    aria-disabled={loading || alerts.page <= 1}
-                    onClick={() => { if (!loading && alerts.page > 1) onPageChange(alerts.page - 1) }}
-                  >
-                    <ChevronLeft aria-hidden="true" />Previous
-                  </button>
-                  <button
-                    type="button"
-                    className="threat-page-button"
-                    aria-label="Next page"
-                    disabled={alerts.page >= alerts.total_pages}
-                    aria-disabled={loading || alerts.page >= alerts.total_pages}
-                    onClick={() => { if (!loading && alerts.page < alerts.total_pages) onPageChange(alerts.page + 1) }}
-                  >
-                    Next<ChevronRight aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </section>
-          </>
-        )}
+              </PaginationItem>
+            </PaginationContent>
+          </Pagination>
+        </section>
       </>
     )}
   </div>
@@ -1435,6 +1600,33 @@ export type ThreatAlertDetailViewProps = {
   onRetry: () => void
 }
 
+function AlertBackLink({ href }: { href: string }) {
+  return <Button variant="ghost" size="sm" className="tr-back" render={<Link href={href} />}>
+    <ArrowLeft aria-hidden="true" />Back to Threat Analysis
+  </Button>
+}
+
+function AlertStateShell({ backHref, title, alertId, children }: { backHref: string; title: string; alertId: string; children: ReactNode }) {
+  return <div className="page-stack tr-page tr-detail ta-detail">
+    <header className="tr-detail-head">
+      <AlertBackLink href={backHref} />
+      <h1 tabIndex={-1}>{title}</h1>
+      <p className="tr-detail-meta"><span>Informational detection record</span><span className="tr-mono">{alertId}</span></p>
+    </header>
+    <div className="tr-panel tr-state">{children}</div>
+  </div>
+}
+
+function AlertRevision({ value }: { value: string }) {
+  return <Tooltip>
+    <TooltipTrigger render={<span className="tr-mono tr-revision" />}>
+      <span aria-hidden="true">{shortRevision(value)}</span>
+      <span className="sr-only">Revision {value}</span>
+    </TooltipTrigger>
+    <TooltipPopup side="top" className="tr-model-tooltip"><span className="tr-mono">{value}</span></TooltipPopup>
+  </Tooltip>
+}
+
 export function ThreatAlertDetailView({
   alertId,
   returnScope,
@@ -1443,174 +1635,150 @@ export function ThreatAlertDetailView({
   errorMessage,
   onRetry,
 }: ThreatAlertDetailViewProps) {
-  const timeZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local time', [])
   const backHref = `/threats${returnScope}`
 
   if (status === 'loading') {
-    return <div className="page-stack traffic-page threat-page threat-detail-page">
-      <header className="threat-detail-header">
-        <Link className="traffic-back-link" href={backHref}><ArrowLeft aria-hidden="true" />Back to Threat Analysis</Link>
-        <p className="eyebrow">ALERT DETAIL · LOADING</p>
-        <h1 tabIndex={-1}>Alert detail</h1>
-        <p>Informational detection record · {alertId}</p>
-      </header>
-      <div className="threat-state-panel">
-        <LoadingState label="Loading alert detail" detail="Resolving the alert and its exact stored request…" />
-      </div>
-    </div>
+    return <AlertStateShell backHref={backHref} title="Alert detail" alertId={alertId}>
+      <LoadingState label="Loading alert detail" detail="Resolving the alert and its exact stored request…" skeletonRows={3} />
+    </AlertStateShell>
   }
 
   if (status === 'missing' || status === 'invalid') {
     const isInvalid = status === 'invalid'
-    return <div className="page-stack traffic-page threat-page threat-detail-page">
-      <header className="threat-detail-header">
-        <Link className="traffic-back-link" href={backHref}><ArrowLeft aria-hidden="true" />Back to Threat Analysis</Link>
-        <p className="eyebrow">ALERT DETAIL · LOOKUP</p>
-        <h1 tabIndex={-1}>{isInvalid ? 'Invalid alert ID' : 'Alert not found'}</h1>
-        <p>Informational detection record · {alertId}</p>
-      </header>
-      <div className="threat-state-panel">
-        <UnavailableState
-          title={isInvalid ? 'Invalid alert ID' : 'Alert not found'}
-          detail={isInvalid ? 'This alert ID is not valid. Return to Threat Analysis to choose a saved alert.' : 'No saved alert matches this ID in local storage.'}
-          action={<Link className="threat-view-link" href={backHref}><ArrowLeft aria-hidden="true" />Go to Threat Analysis</Link>}
-        />
-      </div>
-    </div>
+    const title = isInvalid ? 'Invalid alert ID' : 'Alert not found'
+    return <AlertStateShell backHref={backHref} title={title} alertId={alertId}>
+      <UnavailableState
+        title={title}
+        detail={isInvalid ? 'This alert ID is not valid. Return to Threat Analysis to choose a saved alert.' : 'No saved alert matches this ID in local storage.'}
+        action={<Button variant="outline" render={<Link href={backHref} />}><ArrowLeft aria-hidden="true" />Go to Threat Analysis</Button>}
+      />
+    </AlertStateShell>
   }
 
   if (status === 'error' || !detail) {
-    return <div className="page-stack traffic-page threat-page threat-detail-page">
-      <header className="threat-detail-header">
-        <Link className="traffic-back-link" href={backHref}><ArrowLeft aria-hidden="true" />Back to Threat Analysis</Link>
-        <p className="eyebrow">ALERT DETAIL</p>
-        <h1 tabIndex={-1}>Alert detail</h1>
-        <p>Informational detection record · {alertId}</p>
-      </header>
-      <div className="threat-state-panel">
-        <ErrorState
-          title="Alert detail could not be loaded"
-          detail={errorMessage || 'The local detail read failed. The alert ID has been preserved.'}
-          action={<button type="button" className="threat-inline-link" onClick={onRetry}>Retry</button>}
-        />
-      </div>
-    </div>
+    return <AlertStateShell backHref={backHref} title="Alert detail" alertId={alertId}>
+      <ErrorState
+        title="Alert detail could not be loaded"
+        detail={errorMessage || 'The local detail read failed. The alert ID has been preserved.'}
+        action={<Button variant="outline" onClick={onRetry}>Retry</Button>}
+      />
+    </AlertStateShell>
   }
 
   const { summary, request, request_availability: requestAvailability } = detail
   const isMock = summary.source === 'mock'
   const categoryDisplay = summary.category_label ?? summary.category
+  const categoryColor = assignCategoryColors([{ category: summary.category }]).get(summary.category) ?? otherColor
   const fullTime = formatTrafficFullTimestamp(summary.analyzed_at)
-  const shortTime = formatTime(summary.analyzed_at, timeZone, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
   const requestHref = buildRequestFromAlertHref(summary.request_id, summary.alert_id, returnScope)
   const linkedAvailable = requestAvailability === 'available' && request !== null
+  const modelName = request?.model_name || modelLabel(summary.model_id)
 
-  return <div className="page-stack traffic-page threat-page threat-detail-page">
-    <header className="threat-detail-header">
-      <Link className="traffic-back-link" href={backHref}><ArrowLeft aria-hidden="true" />Back to Threat Analysis</Link>
-      <StatusIndicator status={isMock ? 'warning' : 'success'} label={isMock ? 'Mock' : 'Trained'} />
-      <p className="eyebrow">ALERT DETAIL · {isMock ? 'MOCK' : 'SAVED DETECTION'}</p>
-      <h1 tabIndex={-1}>Alert detail</h1>
-      <p>Informational detection record · {summary.alert_id}</p>
+  return <div className="page-stack tr-page tr-detail ta-detail">
+    <header className="tr-detail-head">
+      <AlertBackLink href={backHref} />
+      <div className="ta-detail-badges">
+        <StatusIndicator status="information" label="Informational model detection" compact />
+        {isMock && <MockTag />}
+      </div>
+      <h1 tabIndex={-1} className="ta-detail-title">
+        <span className="ta-swatch is-large" style={{ background: categoryColor }} aria-hidden="true" />
+        {categoryDisplay}
+      </h1>
+      <p className="tr-detail-meta">
+        <span>Analyzed <time dateTime={summary.analyzed_at} title={fullTime} aria-label={fullTime}>{formatTrafficTimestamp(summary.analyzed_at)}</time></span>
+        <span>Alert <span className="tr-mono">{summary.alert_id}</span></span>
+      </p>
+      <p className="ta-detail-note">
+        This record describes a malicious model prediction. It does not mean the request was blocked, and the prediction is not ground truth.
+      </p>
     </header>
 
-    <section className="threat-detail-hero">
-      <div className="threat-detail-hero-icon"><ShieldAlert aria-hidden="true" /></div>
-      <div>
-        <StatusIndicator status="information" label="Informational model detection" />
-        <h2>{categoryDisplay}</h2>
-        <p>
-          This record describes a malicious model prediction; it does not indicate that a request was blocked or that the prediction is ground truth.
-        </p>
+    <section className="tr-summary is-strip" aria-label="Alert attributes">
+      <dl className="tr-readouts ta-detail-readouts">
+        <div className="tr-readout">
+          <dt>Predicted category</dt>
+          <dd className="tr-readout-text">{categoryDisplay}</dd>
+          <dd className="tr-readout-meta">ID <span className="tr-mono">{summary.category}</span></dd>
+        </div>
+        <div className="tr-readout">
+          <dt>Confidence estimate{isMock ? ' (mock)' : ''}</dt>
+          <dd className="tr-readout-value">{(summary.confidence * 100).toFixed(1)}%</dd>
+          <dd><Meter value={summary.confidence} label="Model confidence estimate" className="tr-meter-ink" /></dd>
+        </div>
+        <div className="tr-readout">
+          <dt>Targeted endpoint</dt>
+          <dd className="ta-detail-endpoint">
+            {summary.endpoint
+              ? <span className="tr-mono">{summary.endpoint}</span>
+              : <span className="ta-unknown"><CircleHelp aria-hidden="true" />Endpoint unknown</span>}
+          </dd>
+        </div>
+        <div className="tr-readout">
+          <dt>Input mode</dt>
+          <dd className="tr-readout-text">{modeLabels[summary.mode]}</dd>
+        </div>
+      </dl>
+      <dl className="tr-provenance">
+        <div className="tr-provenance-model">
+          <dt className="sr-only">Model</dt>
+          <dd>
+            <ModelMark modelId={summary.model_id} name={modelName} version={summary.model_version} source={summary.source} />
+            <strong>{modelName}</strong>
+          </dd>
+        </div>
+        <div><dt>Revision</dt><dd><AlertRevision value={summary.model_version} /></dd></div>
+        <div><dt>Provider</dt><dd>{isMock ? <MockTag /> : 'Trained'}</dd></div>
+        <div><dt>Model ID</dt><dd className="tr-mono">{summary.model_id}</dd></div>
+        {summary.run_id && <div>
+          <dt>Run</dt>
+          <dd>
+            <Link className="tr-inline-link tr-mono" href={`/traffic?${new URLSearchParams({ view: 'history', run_id: summary.run_id })}`}>
+              {summary.run_id}<span className="sr-only">, view run history</span>
+            </Link>
+          </dd>
+        </div>}
+      </dl>
+    </section>
+
+    <section className="tr-panel ta-linked" aria-labelledby="alert-linked-request-heading">
+      <div className="tr-panel-head">
+        <div className="tr-panel-title">
+          <h2 id="alert-linked-request-heading">Linked request</h2>
+          <p>The exact stored prediction this alert was saved with.</p>
+        </div>
+        {linkedAvailable && <Button render={<Link href={requestHref} aria-label={`View exact stored request ${summary.request_id}`} />}>
+          View exact stored request<ArrowRight aria-hidden="true" />
+        </Button>}
       </div>
-    </section>
 
-    <section className="threat-detail-facts" aria-label="Alert attributes">
-      <article>
-        <span>Analyzed</span>
-        <strong><time dateTime={summary.analyzed_at} title={fullTime} aria-label={fullTime}>{shortTime}</time></strong>
-      </article>
-      <article>
-        <span>Targeted endpoint</span>
-        <strong className={!summary.endpoint ? 'threat-endpoint-unknown' : undefined}>{endpointLabel(summary.endpoint)}</strong>
-      </article>
-      <article>
-        <span>Model confidence estimate{isMock ? ' (mock)' : ''}</span>
-        <strong>{(summary.confidence * 100).toFixed(1)}%</strong>
-      </article>
-      <article>
-        <span>Input mode</span>
-        <strong>{modeLabels[summary.mode]}</strong>
-      </article>
-    </section>
-
-    <section className="threat-detail-grid">
-      <article className="threat-panel threat-detail-card">
-        <p className="eyebrow">MODEL PROVENANCE</p>
-        <h2>{request?.model_name ?? modelLabel(summary.model_id)}</h2>
-        <dl>
-          <div><dt>Model ID</dt><dd><code>{summary.model_id}</code></dd></div>
-          <div>
-            <dt>Revision</dt>
+      {linkedAvailable ? (
+        <dl className="ta-linked-facts">
+          <div className="ta-linked-request">
+            <dt>Request</dt>
             <dd>
-              <code>{summary.model_version}</code>
-              {isMock && <span className="threat-mock-value">mock</span>}
+              <span className="tr-method">{request.method === 'UNKNOWN' ? 'Unknown' : request.method}</span>
+              <span className={cn('tr-endpoint', !request.endpoint && 'ta-unknown')}>{request.endpoint || 'Unknown endpoint'}</span>
             </dd>
           </div>
-          <div><dt>Model source</dt><dd>{isMock ? 'Mock' : 'Trained'}</dd></div>
-          <div><dt>Predicted category ID</dt><dd><code>{summary.category}</code></dd></div>
-          {summary.run_id && (
-            <div>
-              <dt>Run</dt>
-              <dd>
-                <code>{summary.run_id}</code>{' '}
-                <Link className="traffic-inline-link" href={`/traffic?${new URLSearchParams({ view: 'history', run_id: summary.run_id })}`}>
-                  View run history
-                </Link>
-              </dd>
-            </div>
-          )}
+          <div><dt>Stored request ID</dt><dd className="tr-mono">{summary.request_id}</dd></div>
+          <div><dt>Predicted class</dt><dd>{request.class_label ?? request.class_id}</dd></div>
+          <div><dt>Inference duration</dt><dd className="tr-num">{request.inference_time_ms.toFixed(3)}<span className="tr-unit"> ms</span></dd></div>
         </dl>
-      </article>
-
-      <article className="threat-panel threat-detail-card">
-        <p className="eyebrow">LINKED REQUEST</p>
-        <h2>
-          {linkedAvailable
-            ? `${request.method === 'UNKNOWN' ? 'Unknown' : request.method} ${request.endpoint || 'Unknown endpoint'}`
-            : 'Related request evidence unavailable'}
-        </h2>
-        <dl>
-          <div><dt>Alert ID</dt><dd><code>{summary.alert_id}</code></dd></div>
-          <div><dt>Stored request ID</dt><dd><code>{summary.request_id}</code></dd></div>
-          <div>
-            <dt>Request endpoint</dt>
-            <dd>{linkedAvailable ? endpointLabel(request.endpoint) : endpointLabel(summary.endpoint)}</dd>
-          </div>
-          {linkedAvailable && (
-            <>
-              <div><dt>Inference duration</dt><dd>{request.inference_time_ms.toFixed(3)} ms</dd></div>
-              <div><dt>Predicted class</dt><dd>{request.class_label ?? request.class_id}</dd></div>
-            </>
-          )}
-        </dl>
-        {linkedAvailable ? (
-          <Link
-            className="threat-view-link threat-request-cta"
-            href={requestHref}
-            aria-label={`View exact stored request ${summary.request_id}`}
-          >
-            <ExternalLink aria-hidden="true" />View exact stored request
-          </Link>
-        ) : (
-          <div className="threat-missing-evidence-box">
+      ) : (
+        <>
+          <dl className="ta-linked-facts">
+            <div><dt>Stored request ID</dt><dd className="tr-mono">{summary.request_id}</dd></div>
+            <div><dt>Endpoint</dt><dd>{endpointLabel(summary.endpoint)}</dd></div>
+          </dl>
+          <div className="tr-evidence-unavailable ta-linked-unavailable">
             <UnavailableState
               title="Related request evidence unavailable"
-              detail="Primary alert metadata remains available above, but the linked request summary could not be retrieved from local storage."
+              detail="The alert details above are still available, but the linked request summary could not be retrieved from local storage."
             />
           </div>
-        )}
-      </article>
+        </>
+      )}
     </section>
   </div>
 }
