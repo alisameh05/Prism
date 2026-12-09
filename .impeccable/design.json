@@ -1,0 +1,338 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-09T11:18:01+00:00",
+  "title": "Design System: Prism",
+  "extensions": {
+    "colorMeta": {
+      "model.lr": {
+        "role": "primary",
+        "displayName": "LR Band Cyan",
+        "canonical": "#0A8AA8",
+        "dark": "#2EC4E6"
+      },
+      "model.dt": {
+        "role": "secondary",
+        "displayName": "DT Band Blue",
+        "canonical": "#3451F0",
+        "dark": "#7088FF"
+      },
+      "model.ann": {
+        "role": "tertiary",
+        "displayName": "ANN Band Violet",
+        "canonical": "#8A3FE8",
+        "dark": "#B07CFF"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Plate Ink",
+        "canonical": "#0B0F14",
+        "dark": "#F2F5F8"
+      },
+      "body": {
+        "role": "neutral",
+        "displayName": "Slate Body",
+        "canonical": "#2A323D",
+        "dark": "#C9D1DC"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Cool Muted",
+        "canonical": "#5B6573",
+        "dark": "#8C97A6"
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Cool Paper",
+        "canonical": "#F5F7FA",
+        "dark": "#0B0F14"
+      },
+      "canvas-deep": {
+        "role": "neutral",
+        "displayName": "Rail Grey",
+        "canonical": "#EDF0F4",
+        "dark": "#080B0F"
+      },
+      "surface-panel": {
+        "role": "neutral",
+        "displayName": "Plate",
+        "canonical": "#FFFFFF",
+        "dark": "#10151B"
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#DCE1E8",
+        "dark": "#222A34"
+      },
+      "status.legitimate": {
+        "role": "semantic",
+        "displayName": "Legitimate Green",
+        "canonical": "#1B7A4B",
+        "dark": "#6CCB95"
+      },
+      "status.malicious": {
+        "role": "semantic",
+        "displayName": "Malicious Red",
+        "canonical": "#B3242B",
+        "dark": "#FF7B84"
+      },
+      "status.mock": {
+        "role": "semantic",
+        "displayName": "Mock Amber",
+        "canonical": "#6B4E00",
+        "dark": "#F0C46A"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The single page h1; receives focus after navigation."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Panel and card titles."
+      },
+      "body-md": {
+        "displayName": "Body",
+        "purpose": "Base text, tabular figures."
+      },
+      "caption": {
+        "displayName": "Figure caption",
+        "purpose": "Mono 'Fig. n —' captions and meta lines."
+      },
+      "label": {
+        "displayName": "Status label",
+        "purpose": "Mono uppercase 11px, status badges only."
+      },
+      "numeric": {
+        "displayName": "Numeric",
+        "purpose": "Measured values, revisions, IDs."
+      },
+      "code": {
+        "displayName": "Evidence",
+        "purpose": "Plain-text HTTP request evidence."
+      }
+    },
+    "shadows": [
+      {
+        "name": "popover",
+        "value": "0 12px 32px -12px rgb(11 15 20 / 22%), 0 2px 6px -2px rgb(11 15 20 / 10%)",
+        "dark": "0 16px 40px -12px rgb(0 0 0 / 60%), 0 2px 6px -2px rgb(0 0 0 / 40%)",
+        "purpose": "Only for floating layers: select popup, menus. Panels stay flat."
+      }
+    ],
+    "motion": [
+      {
+        "name": "duration-instant",
+        "value": "100ms",
+        "purpose": "Press feedback."
+      },
+      {
+        "name": "duration-fast",
+        "value": "150ms",
+        "purpose": "Hover, status cross-fade, popups, tooltip."
+      },
+      {
+        "name": "duration-base",
+        "value": "220ms",
+        "purpose": "Sidebar collapse, selection, tab indicator."
+      },
+      {
+        "name": "duration-entrance",
+        "value": "320ms",
+        "purpose": "Panel entrance (rise 8px + fade)."
+      },
+      {
+        "name": "stagger",
+        "value": "40ms",
+        "purpose": "Gap between entering panels, capped at 200ms."
+      },
+      {
+        "name": "duration-draw",
+        "value": "600ms",
+        "purpose": "Dispersion rays, chart series, number count-up."
+      },
+      {
+        "name": "duration-theme",
+        "value": "450ms",
+        "purpose": "Theme circle reveal."
+      },
+      {
+        "name": "duration-highlight",
+        "value": "1200ms",
+        "purpose": "New-row highlight fade."
+      },
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Everything that arrives or settles."
+      },
+      {
+        "name": "ease-in-out",
+        "value": "cubic-bezier(0.65, 0, 0.35, 1)",
+        "purpose": "Moves between two resting places."
+      },
+      {
+        "name": "spring-glide",
+        "value": "spring(stiffness 520, damping 42, mass 0.9)",
+        "purpose": "Nav plate, tab indicator, band marker."
+      },
+      {
+        "name": "spring-arrive",
+        "value": "spring(stiffness 350, damping 40)",
+        "purpose": "New list rows settling."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce",
+        "purpose": "MotionConfig reducedMotion='user' + global CSS collapse; final states shown instantly."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-shell",
+        "value": "1023px",
+        "purpose": "Sidebar becomes a dialog menu."
+      },
+      {
+        "name": "stack-heading",
+        "value": "767px"
+      },
+      {
+        "name": "small",
+        "value": "639px",
+        "purpose": "16px padding, smaller dispersion figure."
+      },
+      {
+        "name": "coarse-pointer",
+        "value": "pointer: coarse",
+        "purpose": "44px minimum hit areas."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Ink action; one per panel at most.",
+      "html": "<button class=\"ds-btn\">Analyze request</button>",
+      "css": ".ds-btn{height:36px;padding:0 14px;border:1px solid var(--prism-color-ink);border-radius:6px;background:var(--prism-color-ink);color:var(--prism-color-canvas);font:500 14px/1 var(--prism-font-sans);cursor:pointer;transition:background 150ms cubic-bezier(.16,1,.3,1)}.ds-btn:hover{background:var(--prism-color-action-ink-hover)}.ds-btn:active{background:var(--prism-color-action-ink-pressed)}.ds-btn:focus-visible{outline:2px solid var(--prism-color-focus-ring);outline-offset:2px;box-shadow:0 0 0 2px var(--prism-color-focus-offset)}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Neutral action on surfaces.",
+      "html": "<button class=\"ds-btn-2\">Load sample</button>",
+      "css": ".ds-btn-2{height:36px;padding:0 14px;border:1px solid var(--prism-color-hairline-strong);border-radius:6px;background:var(--prism-color-surface);color:var(--prism-color-ink);font:500 14px/1 var(--prism-font-sans);cursor:pointer}.ds-btn-2:hover{background:var(--prism-color-surface-high)}.ds-btn-2:focus-visible{outline:2px solid var(--prism-color-focus-ring);outline-offset:2px}"
+    },
+    {
+      "name": "Status Label",
+      "kind": "chip",
+      "refersTo": "status-label",
+      "description": "Verdict or state: mono caps, icon plus word.",
+      "html": "<span class=\"ds-status ds-mal\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/><path d=\"M12 8v4M12 16h.01\"/></svg>Malicious</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:2px 8px;border-radius:4px;font:600 11px/1.2 var(--prism-font-mono);letter-spacing:.04em;text-transform:uppercase}.ds-mal{background:var(--prism-color-status-malicious-bg);color:var(--prism-color-status-malicious)}"
+    },
+    {
+      "name": "Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Flat plate: hairline, 8px, no shadow; caption in mono.",
+      "html": "<section class=\"ds-panel\"><h2>Prediction</h2><p>No request analyzed yet.</p><p class=\"ds-cap\"><b>Fig. 2</b> — Class probabilities, n = 1</p></section>",
+      "css": ".ds-panel{border:1px solid var(--prism-color-hairline);border-radius:8px;background:var(--prism-color-surface-panel);padding:20px 24px 24px;color:var(--prism-color-body);font:400 13.5px/1.5 var(--prism-font-sans)}.ds-panel h2{margin:0 0 6px;color:var(--prism-color-ink);font-size:16px;font-weight:600;letter-spacing:-.012em}.ds-cap{margin-top:12px;color:var(--prism-color-muted);font:400 12px/1.5 var(--prism-font-mono)}.ds-cap b{color:var(--prism-color-ink)}"
+    },
+    {
+      "name": "Nav Link",
+      "kind": "nav",
+      "refersTo": "nav-link",
+      "description": "Sidebar item; active item sits on a gliding plate.",
+      "html": "<nav class=\"ds-nav\"><a href=\"#\">Overview</a><a href=\"#\" aria-current=\"page\">Testing Lab</a></nav>",
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:2px;width:240px}.ds-nav a{display:flex;align-items:center;min-height:40px;padding:0 12px 0 15px;border:1px solid transparent;border-radius:6px;color:var(--prism-color-body);font:500 14px/1.3 var(--prism-font-sans);text-decoration:none}.ds-nav a:hover{background:var(--prism-color-overlay-soft);color:var(--prism-color-ink)}.ds-nav a[aria-current]{border-color:var(--prism-color-hairline-strong);background:var(--prism-color-surface);color:var(--prism-color-ink);font-weight:600}.ds-nav a:focus-visible{outline:2px solid var(--prism-color-focus-ring);outline-offset:2px}"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "text-input",
+      "description": "Labelled field with control-border outline.",
+      "html": "<input class=\"ds-input\" placeholder=\"Requests per second\">",
+      "css": ".ds-input{min-height:40px;padding:8px 12px;border:1px solid var(--prism-color-control-border);border-radius:6px;background:var(--prism-color-surface);color:var(--prism-color-ink);font:400 15px/1.4 var(--prism-font-sans)}.ds-input:hover{border-color:var(--prism-color-muted)}.ds-input:focus-visible{outline:2px solid var(--prism-color-focus-ring);outline-offset:2px}"
+    },
+    {
+      "name": "Dispersion Strip",
+      "kind": "custom",
+      "refersTo": "dispersion-strip",
+      "description": "Signature: ray, prism, three model bands; selected band thick.",
+      "html": "<svg class=\"ds-disp\" viewBox=\"0 0 196 44\" aria-hidden=\"true\"><path d=\"M2 22H61\" class=\"r\"/><path d=\"M56 38 67.5 6 79 38Z\" class=\"p\"/><path d=\"M75 22 118 9H150\" stroke=\"var(--prism-color-model-lr)\" stroke-width=\"3\"/><path d=\"M75 22H150\" stroke=\"var(--prism-color-model-dt)\" stroke-width=\"1.5\" opacity=\".55\"/><path d=\"M75 22 118 35H150\" stroke=\"var(--prism-color-model-ann)\" stroke-width=\"1.5\" opacity=\".55\"/></svg>",
+      "css": ".ds-disp{width:236px;height:53px;overflow:visible}.ds-disp path{fill:none;stroke-linecap:round;stroke-linejoin:round}.ds-disp .r{stroke:var(--prism-color-body);stroke-width:1.5}.ds-disp .p{fill:var(--prism-color-surface);stroke:var(--prism-color-ink);stroke-width:1.25}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Dispersion Plate",
+    "overview": "A figure plate in a lab notebook: one HTTP request enters a prism as a single ray and leaves as three model bands (LR, DT, ANN). Cool neutral plates, hairline rules, ink actions and mono measurements; colour only for the three models and for verdicts and states. Bold and technical but calm, in light and dark.",
+    "keyCharacteristics": [
+      "Signature ray-prism-bands figure",
+      "Ink is the action colour",
+      "Three fixed model bands",
+      "Mono only for measured values",
+      "Light and dark, follows the OS",
+      "Motion marks arrival, selection, loading and change only"
+    ],
+    "rules": [
+      {
+        "name": "The Ink Rule",
+        "body": "Actions, focus, indicators and selected states are ink, never a brand hue.",
+        "section": "colors"
+      },
+      {
+        "name": "The Three Bands Rule",
+        "body": "LR, DT and ANN keep their band colour, order and code everywhere; band colours mean nothing else.",
+        "section": "colors"
+      },
+      {
+        "name": "The Meaning-Only Colour Rule",
+        "body": "Outside bands and status pairs the screen is neutral; emphasis comes from size, weight and position.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mono-Means-Measured Rule",
+        "body": "Mono only for numbers, revisions, IDs, evidence, badges and figure captions.",
+        "section": "typography"
+      },
+      {
+        "name": "The No-Eyebrow Rule",
+        "body": "No uppercase label above a heading.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Plate Rule",
+        "body": "Panels never cast shadows; only floating popovers do.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Honest Numbers Rule",
+        "body": "Never animate to an unmeasured value, fake arrival, or replay entrance on refresh.",
+        "section": "motion"
+      }
+    ],
+    "dos": [
+      "Do use ink for every action and selected state.",
+      "Do pair status colour with label and icon.",
+      "Do set measurements in Geist Mono with tabular figures.",
+      "Do caption figures 'Fig. n — what, units, n'.",
+      "Do use the shared Loading/Empty/Error/Unavailable states.",
+      "Do keep 44px touch targets and visible focus.",
+      "Do check both themes."
+    ],
+    "donts": [
+      "Don't put eyebrows above headings or side stripes on rounded panels.",
+      "Don't use gradients, glow, glass or panel shadows (loading shimmer excepted).",
+      "Don't add looping or ambient motion.",
+      "Don't use model band colours for text or decoration.",
+      "Don't render request text as HTML or put it in URLs or logs.",
+      "Don't set readable text below 12px.",
+      "Don't add new colours or radii without updating DESIGN.md."
+    ]
+  }
+}

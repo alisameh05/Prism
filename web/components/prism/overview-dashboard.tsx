@@ -33,7 +33,9 @@ import {
 } from 'recharts'
 import { ModelSelectionContext } from '@/components/prism/app-shell'
 import { useSimulationSession } from '@/components/prism/simulation-session'
+import { prismChartAnimation } from '@/components/prism/chart-config'
 import { ErrorState, LoadingState, StatusIndicator } from '@/components/prism/status-indicator'
+import { NumberTicker } from '@/components/magicui/number-ticker'
 import {
   OverviewApiError,
   buildAlertDetailHref,
@@ -269,7 +271,7 @@ function RequestVolumeChart({
                 <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: 'var(--prism-color-chart-axis)', fontSize: 11 }} minTickGap={16} />
                 <YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fill: 'var(--prism-color-chart-axis)', fontSize: 11 }} />
                 <Tooltip contentStyle={{ background: 'var(--prism-color-surface-raised)', border: '1px solid var(--prism-color-hairline-strong)', borderRadius: 8, color: 'var(--prism-color-ink)' }} />
-                <Line type="monotone" dataKey="count" name="Total requests" stroke="var(--prism-color-chart-total)" strokeWidth={2} dot={{ r: 3, fill: 'var(--prism-color-chart-total)' }} activeDot={{ r: 5 }} />
+                <Line {...prismChartAnimation} type="monotone" dataKey="count" name="Total requests" stroke="var(--prism-color-chart-total)" strokeWidth={2} dot={{ r: 3, fill: 'var(--prism-color-chart-total)' }} activeDot={{ r: 5 }} />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -360,6 +362,7 @@ function AttackDistribution({
                 <YAxis type="category" dataKey="displayLabel" width={132} tickLine={false} axisLine={false} tick={{ fill: 'var(--prism-color-body)', fontSize: 11 }} />
                 <Tooltip cursor={{ fill: 'var(--prism-color-overlay-soft)' }} contentStyle={{ background: 'var(--prism-color-surface-raised)', border: '1px solid var(--prism-color-hairline-strong)', borderRadius: 8, color: 'var(--prism-color-ink)' }} />
                 <Bar
+                  {...prismChartAnimation}
                   dataKey="count"
                   name="Predicted malicious requests"
                   radius={[0, 4, 4, 0]}
@@ -638,7 +641,7 @@ export function OverviewView({
       )}
 
       {!snapshot && loading ? (
-        <LoadingState label="Checking local readiness and activity" detail="Reading service, storage, models, sample traffic, activity, alerts, and benchmark evidence…" />
+        <LoadingState label="Checking local readiness and activity" detail="Reading service, storage, models, sample traffic, activity, alerts, and benchmark evidence…" skeletonRows={4} />
       ) : !snapshot && error ? (
         <ErrorState
           title="Local service unavailable"
@@ -767,25 +770,25 @@ export function OverviewView({
                 <div className="overview-kpi-grid" aria-live="polite" aria-atomic="true">
                   <article className="overview-kpi">
                     <span>Total analyzed</span>
-                    <strong>{activityData.total_predictions.toLocaleString()}</strong>
+                    <strong><NumberTicker value={activityData.total_predictions} /></strong>
                     <small>{providerCaption}</small>
                     <Activity aria-hidden="true" />
                   </article>
                   <article className="overview-kpi">
                     <span>Predicted legitimate</span>
-                    <strong>{activityData.normal_predictions.toLocaleString()}</strong>
+                    <strong><NumberTicker value={activityData.normal_predictions} /></strong>
                     <small>Of {activityData.total_predictions.toLocaleString()} successfully classified</small>
                     <ShieldCheck aria-hidden="true" />
                   </article>
                   <article className="overview-kpi">
                     <span>Predicted malicious</span>
-                    <strong>{activityData.malicious_predictions.toLocaleString()}</strong>
+                    <strong><NumberTicker value={activityData.malicious_predictions} /></strong>
                     <small>Of {activityData.total_predictions.toLocaleString()} successfully classified</small>
                     <ShieldX aria-hidden="true" />
                   </article>
                   <article className="overview-kpi">
                     <span>Predicted malicious share</span>
-                    <strong>{activityData.malicious_share === null ? 'N/A' : `${(activityData.malicious_share * 100).toFixed(1)}%`}</strong>
+                    <strong>{activityData.malicious_share === null ? 'N/A' : <NumberTicker value={activityData.malicious_share * 100} decimalPlaces={1} suffix="%" />}</strong>
                     <small>Denominator: {activityData.total_predictions.toLocaleString()} predictions</small>
                     <ArrowUpRight aria-hidden="true" />
                   </article>
@@ -794,7 +797,7 @@ export function OverviewView({
                     <strong>
                       {activityData.mean_inference_time_ms === null
                         ? 'N/A'
-                        : <>{activityData.mean_inference_time_ms.toFixed(1)}<small> ms</small></>}
+                        : <><NumberTicker value={activityData.mean_inference_time_ms} decimalPlaces={1} /><small> ms</small></>}
                     </strong>
                     <small>n = {activityData.mean_inference_sample_count.toLocaleString()} recorded predictions</small>
                     <Clock3 aria-hidden="true" />

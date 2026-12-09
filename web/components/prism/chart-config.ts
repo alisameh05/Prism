@@ -33,6 +33,17 @@ export const prismChartConfig = {
   unknown: { label: 'Unknown', color: prismChartColors.unknown },
 } satisfies Record<string, { label: string; color: string }>
 
+/**
+ * Recharts draw-in settings: series draw once on first render (600ms, ease-out). Recharts 3's
+ * default isAnimationActive="auto" already skips animation under prefers-reduced-motion, so the
+ * final chart shows immediately there. Never re-trigger on refresh: keep series keys stable.
+ */
+export const prismChartAnimation = {
+  animationBegin: 80,
+  animationDuration: 600,
+  animationEasing: 'ease-out',
+} as const
+
 export const prismChartStyle = {
   '--chart-grid': 'var(--prism-color-hairline)',
   '--chart-axis': prismChartColors.axis,

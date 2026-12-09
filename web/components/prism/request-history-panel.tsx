@@ -714,7 +714,7 @@ export function RequestHistoryPanel({
     </div>
 
     {loading && !records && <div className="traffic-state">
-      <LoadingState label="Loading request records" detail="Reading saved prediction history…" />
+      <LoadingState label="Loading request records" detail="Reading saved prediction history…" skeletonRows={5} />
     </div>}
 
     {missingRun && <div className="traffic-state">

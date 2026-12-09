@@ -1,9 +1,12 @@
 import type { Metadata, Viewport } from 'next'
-import { Inter } from 'next/font/google'
+import { Geist, Geist_Mono } from 'next/font/google'
 import { AppShell } from '@/components/prism/app-shell'
+import { prismThemeScript } from '@/lib/prism/theme'
 import './globals.css'
 
-const inter = Inter({ subsets: ['latin'], variable: '--prism-font-inter', display: 'swap' })
+// next/font downloads these once at build time and serves them from the app, so the demo runs offline.
+const geist = Geist({ subsets: ['latin'], variable: '--prism-font-geist', display: 'swap' })
+const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--prism-font-geist-mono', display: 'swap' })
 
 export const metadata: Metadata = {
   title: { default: 'Prism — See beyond the request', template: '%s · Prism' },
@@ -19,8 +22,11 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  colorScheme: 'dark',
-  themeColor: '#08090A',
+  colorScheme: 'light dark',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#F5F7FA' },
+    { media: '(prefers-color-scheme: dark)', color: '#0B0F14' },
+  ],
   width: 'device-width',
   initialScale: 1,
   userScalable: true,
@@ -28,8 +34,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
-      <body className={`antialiased ${inter.variable}`}>
+    <html lang="en" className={`${geist.variable} ${geistMono.variable}`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: prismThemeScript }} />
+      </head>
+      <body className="antialiased">
         <AppShell>{children}</AppShell>
       </body>
     </html>
