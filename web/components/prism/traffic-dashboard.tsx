@@ -2,99 +2,109 @@
 
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
-import { LayoutGroup, motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { ChevronRight, Clock3, Pause, Play, Radio } from 'lucide-react'
+import { SlidingNumber } from '@/components/motion-primitives/sliding-number'
+import { TextMorph } from '@/components/motion-primitives/text-morph'
 import { RequestHistoryPanel, type InitialHistoryScope } from '@/components/prism/request-history-panel'
+import { PrismTab, PrismTabs } from '@/components/prism/shared-ui'
 import { SimulationTrafficNav } from '@/components/prism/simulation-traffic'
-import { EmptyState, ErrorState, LoadingState } from '@/components/prism/status-indicator'
-import { formatTrafficTimestamp, modeLabels, TrafficVerdictBadge } from '@/components/prism/traffic-shared'
+import { EmptyState, ErrorState, LoadingState, StatusIndicator, type PrismStatus } from '@/components/prism/status-indicator'
+import {
+  formatTrafficTimestamp, MockTag, ModelMark, modelLabel, TrafficTable, type TrafficRow,
+} from '@/components/prism/traffic-shared'
+import { NumberTicker } from '@/components/magicui/number-ticker'
+import { Button } from '@/components/ui/button'
 import { useLiveStream } from '@/lib/prism/live-stream'
-import { modelFamilies } from '@/lib/prism/model-discovery'
-import type { HistoryMode, HistoryVerdict } from '@/lib/prism/request-history'
+import { shortRevision } from '@/lib/prism/model-identity'
+import { prismDuration, prismEase } from '@/lib/prism/motion'
+import type { HistoryMode } from '@/lib/prism/request-history'
 import { simulationControlsHref } from '@/lib/prism/simulation'
-import { prismSpring } from '@/lib/prism/motion'
 
 type View = 'stream' | 'history'
+type LiveStream = ReturnType<typeof useLiveStream>
+type StreamData = NonNullable<LiveStream['stream']>
 
-type StreamTableRow = {
-  id: string
-  timestamp: string
-  method: string
-  endpoint: string
-  verdict: HistoryVerdict
-  category: string | null
-  confidence: number
-  inferenceMs: number
-  mode: HistoryMode
-  model: string
-  source: 'trained' | 'mock'
+const runStatus: Record<string, { status: PrismStatus; label: string }> = {
+  starting: { status: 'information', label: 'Simulation starting' },
+  running: { status: 'information', label: 'Simulation running' },
+  pausing: { status: 'warning', label: 'Simulation pausing' },
+  paused: { status: 'warning', label: 'Simulation paused' },
+  stopping: { status: 'unknown', label: 'Simulation stopping' },
+  stopped: { status: 'unknown', label: 'Simulation stopped' },
+  completed: { status: 'success', label: 'Simulation completed' },
+  interrupted: { status: 'warning', label: 'Simulation interrupted' },
+  failed: { status: 'error', label: 'Simulation failed' },
 }
 
-function LiveStreamTable({ rows, runId }: { rows: StreamTableRow[]; runId?: string }) {
-  // Rows on screen when the table first renders are already seen; only rows saved after that
-  // get the arrival highlight, so the motion marks a real new prediction and nothing else.
-  const [seenIds] = useState(() => new Set(rows.map((row) => row.id)))
-  return <div className="traffic-table-scroll" tabIndex={0} aria-label="Scrollable request records">
-    <table className="traffic-table">
-      <caption className="sr-only">Saved simulation predictions</caption>
-      <thead>
-        <tr>
-          <th scope="col">Time</th>
-          <th scope="col">Request</th>
-          <th scope="col">Verdict</th>
-          <th scope="col">Confidence</th>
-          <th scope="col">Mode · model</th>
-          <th scope="col">Inference duration</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => {
-          const method = row.method === 'UNKNOWN' ? 'Unknown' : row.method
-          const endpoint = row.endpoint || 'Unknown endpoint'
-          const href = runId
-            ? `/traffic/requests/${encodeURIComponent(row.id)}?${new URLSearchParams({ fromRun: runId })}`
-            : `/traffic/requests/${encodeURIComponent(row.id)}`
-          return <tr key={row.id} tabIndex={0} data-arrival={seenIds.has(row.id) ? undefined : ''}>
-            <td className="traffic-time-cell">
-              <time dateTime={row.timestamp}>{formatTrafficTimestamp(row.timestamp)}</time>
-              <span>{row.id}</span>
-            </td>
-            <td>
-              <Link
-                className="traffic-request-link"
-                href={href}
-                aria-label={`View request ${row.id}, ${method} ${endpoint}`}
-              >
-                <span className={`traffic-method method-${row.method.toLowerCase()}`}>{method}</span>
-                <span className="traffic-endpoint"><strong>{endpoint}</strong></span>
-              </Link>
-            </td>
-            <td>
-              <TrafficVerdictBadge verdict={row.verdict} />
-              {row.category && <small className="traffic-category">{row.category}</small>}
-            </td>
-            <td className="traffic-numeric">{(row.confidence * 100).toFixed(1)}%</td>
-            <td>
-              <span className="traffic-model-cell">
-                {modeLabels[row.mode]}
-                <small>
-                  {row.model}
-                  {row.source === 'mock' && <> · <span className="traffic-provenance-tag">Mock</span></>}
-                </small>
-              </span>
-            </td>
-            <td className="traffic-numeric">{row.inferenceMs.toFixed(3)} ms</td>
-          </tr>
-        })}
-      </tbody>
-    </table>
+const activeRunStates = new Set(['starting', 'running'])
+
+/** What the display is doing, in words: live, catching up, paused, finished, or not updating. */
+function displayState(stream: StreamData, paused: boolean, failed: boolean) {
+  if (failed) return { key: 'failed', label: 'Display updates unavailable', live: false }
+  if (paused) return { key: 'paused', label: 'Display paused', live: false }
+  if (stream.has_more) return { key: 'catching-up', label: 'Catching up', live: true }
+  if (stream.state && activeRunStates.has(stream.state)) return { key: 'live', label: 'Live', live: true }
+  return { key: 'idle', label: 'Display up to date', live: false }
+}
+
+/** One bar for the stream's state: display (live / paused / waiting rows), run status, run and model, Pause/Resume. */
+function LiveStatusBar({ stream, paused, failed, onTogglePause }: { stream: StreamData; paused: boolean; failed: boolean; onTogglePause: () => void }) {
+  const display = displayState(stream, paused, failed)
+  const run = stream.state ? runStatus[stream.state] : null
+  return <div className="tr-live-bar" data-display={display.key}>
+    <div className="tr-live-state" role="status" aria-live="polite">
+      <span className="tr-live-dot" data-live={display.live ? '' : undefined} aria-hidden="true" />
+      <AnimatePresence initial={false} mode="popLayout">
+        <motion.span
+          key={display.key}
+          className="tr-live-label"
+          initial={{ opacity: 0, y: 3 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -3 }}
+          transition={{ duration: prismDuration.fast, ease: prismEase.out }}
+        >{display.label}</motion.span>
+      </AnimatePresence>
+      {paused && <span className="tr-waiting">
+        <SlidingNumber value={stream.remainingCount} className="tr-waiting-count" />
+        <span>new {stream.remainingCount === 1 ? 'prediction' : 'predictions'} waiting</span>
+      </span>}
+    </div>
+    {run && <StatusIndicator status={run.status} label={run.label} compact />}
+    <dl className="tr-live-meta">
+      <div>
+        <dt className="tr-muted">Run</dt>
+        <dd>
+          <code className="tr-mono" title={stream.run_id}>
+            <span aria-hidden="true">{stream.run_id.length > 12 ? `${stream.run_id.slice(0, 8)}…` : stream.run_id}</span>
+            <span className="sr-only">{stream.run_id}</span>
+          </code>
+        </dd>
+      </div>
+      <div>
+        <dt className="sr-only">Model</dt>
+        <dd className="tr-live-model">
+          <ModelMark modelId={stream.model_id} version={stream.model_version} source={stream.source} />
+          <span>{modelLabel(stream.model_id)}</span>
+          {stream.model_version && <code className="tr-mono" title={stream.model_version}>{shortRevision(stream.model_version)}</code>}
+          {stream.source === 'mock' ? <MockTag /> : <span className="tr-muted">Trained</span>}
+        </dd>
+      </div>
+    </dl>
+    <Button variant={paused ? 'default' : 'outline'} size="sm" className="tr-pause" onClick={onTogglePause} aria-pressed={paused}>
+      {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+      <TextMorph>{paused ? 'Resume display' : 'Pause display'}</TextMorph>
+    </Button>
   </div>
 }
 
-function LiveStreamPanel({ live, scoped, showHistory }: { live: ReturnType<typeof useLiveStream>; scoped: boolean; showHistory: () => void }) {
+function LiveStreamPanel({ live, scoped, showHistory }: { live: LiveStream; scoped: boolean; showHistory: () => void }) {
   const { stream, paused, failed, togglePause, retry } = live
-  const rows = useMemo(() => (stream?.rows ?? []).map<StreamTableRow>((row) => ({
+  const rows = useMemo(() => (stream?.rows ?? []).map<TrafficRow>((row) => ({
     id: row.request_id,
+    href: stream
+      ? `/traffic/requests/${encodeURIComponent(row.request_id)}?${new URLSearchParams({ fromRun: stream.run_id })}`
+      : `/traffic/requests/${encodeURIComponent(row.request_id)}`,
     timestamp: row.analyzed_at,
     method: row.method,
     endpoint: row.endpoint ?? '',
@@ -103,36 +113,51 @@ function LiveStreamPanel({ live, scoped, showHistory }: { live: ReturnType<typeo
     confidence: row.confidence,
     inferenceMs: row.inference_time_ms,
     mode: 'simulation',
-    model: `${row.model_name} · ${row.model_version}`,
+    modelId: stream?.model_id ?? null,
+    modelName: row.model_name,
+    modelVersion: row.model_version,
     source: row.source,
-  })), [stream?.rows])
-  const model = modelFamilies.find((family) => family.id === stream?.model_id)?.label ?? stream?.model_id
+  })), [stream])
 
-  return <section id="traffic-panel-stream" role={scoped ? undefined : 'tabpanel'} aria-labelledby={scoped ? 'traffic-stream-link' : 'traffic-tab-stream'} className="traffic-panel">
-    <div className="traffic-panel-heading">
-      <div>
-        <div className="traffic-title-line"><span className="traffic-live-dot" aria-hidden="true" /><h2>Simulation stream</h2></div>
-        {stream && <p><code>{stream.run_id}</code> · {model} · {stream.model_version} · {stream.source === 'mock' ? 'Development mock' : 'Trained'}</p>}
+  return <section
+    id="traffic-panel-stream"
+    role={scoped ? undefined : 'tabpanel'}
+    aria-labelledby={scoped ? 'traffic-stream-link' : 'traffic-tab-stream'}
+    className="tr-panel"
+  >
+    <div className="tr-panel-head">
+      <div className="tr-panel-title">
+        <h2>Simulation stream</h2>
+        <p>Saved simulation predictions, newest first. Pausing the display never pauses the simulation.</p>
       </div>
-      {stream && <div className="traffic-stream-actions">
-        <span className="traffic-run-state">Simulation {stream.state}</span>
-        <button type="button" className="traffic-pause-button" onClick={togglePause}>{paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}{paused ? 'Resume display' : 'Pause display'}</button>
-      </div>}
     </div>
-    {stream && <div className="traffic-display-note" role="status">
-      <strong>{paused ? 'Display paused' : failed ? 'Display updates unavailable' : stream.has_more ? 'Catching up' : 'Display live'}</strong>
-      {paused && <span>{stream.remainingCount} new {stream.remainingCount === 1 ? 'prediction' : 'predictions'} waiting</span>}
+    {stream && <LiveStatusBar stream={stream} paused={paused} failed={failed} onTogglePause={togglePause} />}
+    {failed && <div className="tr-state"><ErrorState
+      title="Live Stream could not be loaded"
+      detail={stream ? `Last updated ${formatTrafficTimestamp(new Date(stream.refreshedAt).toISOString())}. Retry to check for updates.` : 'Check that the local API is available and retry.'}
+      action={<Button variant="outline" onClick={retry}>Retry</Button>}
+    /></div>}
+    {!failed && stream === undefined && <div className="tr-state"><LoadingState label="Loading simulation stream" skeletonRows={4} /></div>}
+    {!failed && stream === null && <div className="tr-state"><EmptyState
+      title="No simulation yet"
+      detail="Start a simulation in Testing Lab. Its saved predictions stream in here."
+      action={<Button render={<Link href={simulationControlsHref} />}>Open simulation controls</Button>}
+    /></div>}
+    {stream && (rows.length
+      ? <TrafficTable key={stream.run_id} rows={rows} caption="Saved simulation predictions" trackArrivals />
+      : !failed && <div className="tr-state"><EmptyState
+        title={stream.state === 'running' ? 'Waiting for first prediction' : 'No saved predictions for this run'}
+        detail={stream.state === 'running' ? 'The simulation is running. Its first saved prediction appears here.' : undefined}
+      /></div>)}
+    {stream && <div className="tr-panel-foot">
+      <span>Showing <NumberTicker value={rows.length} className="tr-num" /> saved {rows.length === 1 ? 'prediction' : 'predictions'}</span>
+      {!scoped && <Button variant="ghost" size="sm" onClick={showHistory}>Browse request history<ChevronRight aria-hidden="true" /></Button>}
     </div>}
-    {failed && <div className="traffic-state"><ErrorState title="Live Stream could not be loaded" detail={stream ? `Last updated ${formatTrafficTimestamp(new Date(stream.refreshedAt).toISOString())}. Retry to check for updates.` : 'Check that the local API is available and retry.'} action={<button className="traffic-text-button" type="button" onClick={retry}>Retry</button>} /></div>}
-    {!failed && stream === undefined && <div className="traffic-state"><LoadingState label="Loading simulation stream" /></div>}
-    {!failed && stream === null && <div className="traffic-state"><EmptyState title="No simulation yet" action={<Link className="traffic-text-button" href={simulationControlsHref}>Open simulation controls</Link>} /></div>}
-    {stream && (rows.length ? <LiveStreamTable rows={rows} runId={stream.run_id} /> : !failed && <div className="traffic-state"><strong>{stream.state === 'running' ? 'Waiting for first prediction' : 'No saved predictions for this run'}</strong></div>)}
-    {stream && <div className="traffic-panel-footer"><span>Showing {rows.length} saved {rows.length === 1 ? 'prediction' : 'predictions'}</span>{!scoped && <button className="traffic-text-button" type="button" onClick={showHistory}>Browse request history <ChevronRight aria-hidden="true" /></button>}</div>}
   </section>
 }
 
 function preserveStreamFocus() {
-  if (document.activeElement?.closest('#traffic-panel-stream .traffic-table-scroll')) {
+  if (document.activeElement?.closest('#traffic-panel-stream .tr-table-scroll')) {
     document.getElementById('traffic-tab-stream')?.focus()
   }
 }
@@ -155,41 +180,37 @@ export function TrafficDashboard({
   const live = useLiveStream(runId, view === 'stream', preserveStreamFocus)
   const showSimulationChrome = Boolean(runId && (view === 'stream' || detectedRunMode !== 'bulk'))
 
-  return <div className="page-stack traffic-page">
-    <header className="page-heading traffic-heading">
-      <div>
-        <p className="eyebrow">PRISM WORKSPACE · LOCAL DEMONSTRATION</p>
-        <h1 tabIndex={-1}>Live Traffic &amp; Request History</h1>
-        <p className="traffic-lede">
-          {runId
-            ? <>{detectedRunMode === 'bulk' ? 'Bulk batch' : 'Simulation run'} <code>{runId}</code>.</>
-            : 'Inspect saved predictions, follow simulation activity, and trace each result to its request.'}
-        </p>
-      </div>
-      <div className="lab-control-row">
-        {runId && view === 'history' && <Link className="lab-button" href="/traffic">All request history</Link>}
-        {runId && detectedRunMode === 'bulk' && <Link className="lab-button" href="/testing?mode=bulk">Bulk analysis</Link>}
-        {showSimulationChrome && <Link className="lab-button" href={simulationControlsHref}>Simulation controls</Link>}
+  return <div className="page-stack tr-page">
+    <header className="page-heading tr-heading">
+      <h1 tabIndex={-1}>Live Traffic &amp; Request History</h1>
+      <p className="tr-lede">
+        {runId
+          ? <>{detectedRunMode === 'bulk' ? 'Bulk batch' : 'Simulation run'} <code className="tr-mono">{runId}</code>. Every row is a saved prediction you can open.</>
+          : 'Every saved prediction from manual, simulation and bulk analysis. Open any row to see its request.'}
+      </p>
+      <div className="tr-heading-actions">
+        {runId && view === 'history' && <Button variant="outline" render={<Link href="/traffic" />}>All request history</Button>}
+        {runId && detectedRunMode === 'bulk' && <Button variant="outline" render={<Link href="/testing?mode=bulk" />}>Bulk analysis</Button>}
+        {showSimulationChrome && <Button variant="outline" render={<Link href={simulationControlsHref} />}>Simulation controls</Button>}
       </div>
     </header>
 
-    {runId ? (showSimulationChrome && <SimulationTrafficNav view={view} runId={runId} />) : <LayoutGroup id="traffic-tabs"><div className="traffic-tabs" role="tablist" aria-label="Traffic views" onKeyDown={(event) => {
-      const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-      const activeIndex = tabs.indexOf(document.activeElement as HTMLButtonElement)
-      const nextIndex = event.key === 'ArrowRight' ? (activeIndex + 1) % tabs.length : event.key === 'ArrowLeft' ? (activeIndex - 1 + tabs.length) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1
-      if (nextIndex >= 0) {
-        event.preventDefault()
-        tabs[nextIndex].focus()
-        setView(nextIndex === 0 ? 'history' : 'stream')
-      }
-    }}>
-      <button type="button" role="tab" id="traffic-tab-history" aria-controls="traffic-panel-history" aria-selected={view === 'history'} tabIndex={view === 'history' ? 0 : -1} onClick={() => setView('history')}><Clock3 aria-hidden="true" />Request History{view === 'history' && <motion.span layoutId="traffic-tab-indicator" className="prism-tab-indicator" transition={prismSpring.glide} aria-hidden="true" />}</button>
-      <button type="button" role="tab" id="traffic-tab-stream" aria-controls="traffic-panel-stream" aria-selected={view === 'stream'} tabIndex={view === 'stream' ? 0 : -1} onClick={() => setView('stream')}><Radio aria-hidden="true" />Live Stream{view === 'stream' && <motion.span layoutId="traffic-tab-indicator" className="prism-tab-indicator" transition={prismSpring.glide} aria-hidden="true" />}</button>
-    </div></LayoutGroup>}
+    {runId
+      ? (showSimulationChrome && <SimulationTrafficNav view={view} runId={runId} />)
+      : <PrismTabs label="Traffic views" className="tr-tabs">
+        <PrismTab id="traffic-tab-history" aria-controls="traffic-panel-history" selected={view === 'history'} onClick={() => setView('history')} onFocus={() => setView('history')}>
+          <Clock3 aria-hidden="true" />Request History
+        </PrismTab>
+        <PrismTab id="traffic-tab-stream" aria-controls="traffic-panel-stream" selected={view === 'stream'} onClick={() => setView('stream')} onFocus={() => setView('stream')}>
+          <Radio aria-hidden="true" />Live Stream
+        </PrismTab>
+      </PrismTabs>}
 
-    {view === 'stream' ? <LiveStreamPanel live={live} scoped={Boolean(runId)} showHistory={() => {
-      setView('history')
-      document.getElementById('traffic-tab-history')?.focus()
-    }} /> : <RequestHistoryPanel key={runId ?? 'all'} runId={runId} initialScope={initialScope} scoped={Boolean(runId)} onRunModeDetected={setDetectedRunMode} />}
+    {view === 'stream'
+      ? <LiveStreamPanel live={live} scoped={Boolean(runId)} showHistory={() => {
+        setView('history')
+        document.getElementById('traffic-tab-history')?.focus()
+      }} />
+      : <RequestHistoryPanel key={runId ?? 'all'} runId={runId} initialScope={initialScope} scoped={Boolean(runId)} onRunModeDetected={setDetectedRunMode} />}
   </div>
 }

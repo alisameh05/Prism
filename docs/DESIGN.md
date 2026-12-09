@@ -456,6 +456,12 @@ All shared pieces live in `web/components/`. Page chats should **use these, not 
 | Determinate progress | `Progress` + `ProgressLabel`, `ProgressValue`, `ProgressTrack`, `ProgressIndicator` (ink bar, `n / total`) | `ui/progress.tsx` |
 | Staggered reveal of a result | `AnimatedGroup stagger delay` (6px rise + fade per child) | `motion-primitives/animated-group.tsx` |
 | Label that changes with state | `TextMorph` (control labels only, e.g. Start → Pause → Resume) | `motion-primitives/text-morph.tsx` |
+| Small count that changes in place | `SlidingNumber` (integers; digits roll; plain text under reduced motion) | `motion-primitives/sliding-number.tsx` |
+| Floating panel of controls | `Popover`, `PopoverTrigger`, `PopoverPopup`, `PopoverTitle`, `PopoverDescription` | `ui/popover.tsx` |
+| On/off and segmented choices | `Toggle`; `ToggleGroup` + `ToggleGroupItem` (pressed item is ink) | `ui/toggle.tsx`, `ui/toggle-group.tsx` |
+| Paging | `Pagination`, `PaginationContent`, `PaginationItem`, `PaginationPrevious`, `PaginationNext` | `ui/pagination.tsx` |
+| Scrolling evidence | `ScrollArea viewportLabel` (focusable viewport, thin thumb) | `ui/scroll-area.tsx` |
+| Request rows and model marks | `TrafficTable`, `ModelMark`, `TrafficVerdictBadge`, `MockTag` | `prism/traffic-shared.tsx` |
 
 ### Buttons
 
@@ -550,7 +556,7 @@ Motion exists to show **arrival, selection, loading and change**. It never decor
 **What animates:**
 - **Testing Lab moments:** a manual result's ray draws into the answering model's band (150ms + 360ms), then verdict, class, confidence and duration rise in 90ms apart; a new result cross-fades the previous one out (150ms). While analyzing, the button keeps its width with a spinner and the result area shows the shimmer label with skeleton lines. The simulation transport bar animates its layout (220ms) as Stop appears and the main button's label morphs Start → Pause → Resume. The CSV drop zone turns solid ink, lifts to surface-high and nudges its icon 4px up while a file is dragged over it.
 - **Page entrance:** each direct child of the page root rises 8px and fades in (320ms, 40ms stagger) when it is inserted, on navigation or when its data arrives. Re-renders don't replay it (CSS in `globals.css`, `.prism-main > * > *`). Use `PrismReveal` for nested content that needs the same entrance.
-- **Row arrival:** a row that appears after the table or list first rendered gets a one-time selection-surface highlight (1200ms). Rows already present never flash. Use `AnimatedList` for lists, or the `data-arrival` pattern on table rows (see `LiveStreamTable`).
+- **Row arrival:** a row that appears after the table or list first rendered gets a one-time selection-surface highlight (1200ms). Rows already present never flash. Use `AnimatedList` for lists, or `TrafficTable trackArrivals` for table rows.
 - **Selection:** the nav plate, tab indicator and model band marker glide with the glide spring. The sidebar animates only when the user collapses or expands it. A saved collapsed state is applied without motion on load.
 - **Loading:** spinner + shimmer label + optional skeleton lines. The shimmer is the one gradient text in the system and is allowed only on loading labels.
 - **Status change:** badges cross-fade (150ms) keyed on status + label.
@@ -614,14 +620,15 @@ Done in the Overview pass (styles under `.ov-*` in `globals.css`). The page has 
 
 ### Live Traffic & Request detail — `app/traffic/**`, `traffic-dashboard.tsx`, `request-history-panel.tsx`, `request-detail.tsx`, `simulation-traffic.tsx`, `traffic-shared.tsx`
 
-Already done: sliding indicator on the History / Live Stream tabs, new-row highlight on the Live Stream table, skeleton rows while history loads.
+Done in the Live Traffic pass (styles under `.tr-*` in `globals.css`; the legacy `.traffic-*` rules stay only because Threat Analysis still uses a few of them).
 
-- [ ] Remove the eyebrows (1 in traffic, 6 in request detail).
-- [ ] Replace about 19 page-specific buttons across the four files (pagination, filters, "All request history", "Simulation controls", request-detail actions).
-- [ ] Move `TrafficVerdictBadge` onto `StatusIndicator`/`Badge` so verdicts match the rest of the app.
-- [ ] Count up the stream and history totals ("Showing n saved predictions", run counts) with `NumberTicker`.
-- [ ] Show request evidence in `{components.code-block}` as plain text only.
-- [ ] Give the request-detail view toggle the `PrismTabs` sliding indicator.
+- [x] Eyebrows removed; one `h1` with a side lede (Overview heading pattern). View tabs use `PrismTabs`; run-scoped views are links styled as the same tabs.
+- [x] All buttons on `Button`; links through `Button render={<Link />}`. Verdicts use `StatusIndicator` through `TrafficVerdictBadge`.
+- [x] Both tables share `TrafficTable` (ledger rows, one line per prediction): time, method + endpoint (the row's link; its hit area covers the whole row), verdict badge + category, confidence, inference ms, `ModelMark` (band + LR/DT/ANN, name and revision in a tooltip and screen-reader text) + mode, striped Mock badge. Sortable headers (Time, Confidence, Inference) carry `aria-sort`.
+- [x] Live Stream rows that arrive after first render drop in 8px (`AnimatePresence`, arrive spring) and take the 1200ms highlight; rows already shown never move. A history refresh dims the table (opacity) instead of replaying anything.
+- [x] One live status bar: a dot that breathes only while live, the display state ("Live", "Catching up", "Display paused", "Display up to date", "Display updates unavailable") cross-fading, the waiting count as a `SlidingNumber`, the run status badge, run, model and revision, and Pause/Resume display (`TextMorph` label). The paused bar steps to surface-high.
+- [x] Search + **Filters** popover (coss `Popover`): verdict `ToggleGroup`, mode, model, category, source and time `Select`s, custom range; applied filters are removable chips with **Clear filters**. Counts use `NumberTicker`; paging uses coss `Pagination`.
+- [x] Request detail: back link, method + endpoint heading, a ruled summary strip (verdict, class + category, confidence with ink `Meter`, duration), a provenance line (model, revision tooltip, provider, mode, run link), the alert link, then request text as plain text in a coss `ScrollArea` code block with a **Wrap lines** `Toggle`. The CSV reference label shows only when supplied, apart from the verdict.
 
 ### Threat Analysis & Alert detail — `app/threats/**`, `threat-analysis.tsx`
 
@@ -629,7 +636,7 @@ Already done: shared loading, empty, error and status states, and new colours.
 
 - [ ] Remove 11 eyebrow uses.
 - [ ] Rebuild its tab and toggle controls on `PrismTabs` (sliding indicator) or `Select`.
-- [ ] Use `AnimatedList` for the alerts list, so alerts saved after first render get the arrival highlight. Tables use the `data-arrival` row pattern from `LiveStreamTable` instead.
+- [ ] Use `AnimatedList` for the alerts list, so alerts saved after first render get the arrival highlight. Tables use the arrival pattern from `TrafficTable` (`trackArrivals`) instead.
 - [ ] Count up alert and category totals with `NumberTicker`.
 - [ ] Draw category bars and the threat timeline with the chart rules (fixed category slots, `prismChartAnimation`, accessible table).
 - [ ] Keep alert-to-request links exact and request text inert.
@@ -662,5 +669,5 @@ Already done: draw-in on the comparison bars and trend line, shared states.
 - **Tokens → CSS.** Every colour path flattens to `--prism-color-<path>` (for example `colors.status.malicious` → `--prism-color-status-malicious`, `colors.model.lr` → `--prism-color-model-lr`). Light values live on `:root`, dark on `:root.dark`, both in `web/app/globals.css`. Legacy names (`--prism-color-primary`, `-secondary`, `-tertiary`, `-spectrum-*`, `-accent-*`) still exist and map to ink / body / muted / model / neutral roles so un-redesigned pages follow the new palette. New code should use the role names above.
 - **Tailwind 4 / shadcn.** `@theme inline` exposes the aliases: background/foreground = canvas/ink, card = surface-panel, popover = surface-raised, primary = ink, border = hairline, input = control-border, ring = focus ring, radius 6px.
 - **Fonts.** Geist and Geist Mono load through `next/font/google` in `web/app/layout.tsx` (fetched at build time, served locally at runtime). The variables `--prism-font-geist` and `--prism-font-geist-mono` sit on `<html>`.
-- **Component sources.** Copied into the repo under their MIT licences, with source comments: coss ui (button, badge, select, tooltip, empty, skeleton, spinner, radio group, alert dialog, number field, progress), Magic UI (number ticker, animated list, animated theme toggler), Motion Primitives (in view, text shimmer, animated group, text morph). The sliding tab indicator follows the Animate UI tabs behaviour but is rebuilt locally. The only animation dependency is `motion`.
+- **Component sources.** Copied into the repo under their MIT licences, with source comments: coss ui (button, badge, select, tooltip, empty, skeleton, spinner, radio group, alert dialog, number field, progress, popover, toggle, toggle group, pagination, scroll area), Magic UI (number ticker, animated list, animated theme toggler), Motion Primitives (in view, text shimmer, animated group, text morph, sliding number). The sliding tab indicator follows the Animate UI tabs behaviour but is rebuilt locally. The only animation dependency is `motion`.
 - **Page redesign status.** The shell and shared pieces follow this file. Page bodies keep their earlier layouts with the new colours. The [page adoption checklist](#page-adoption-checklist) lists what each page redesign still has to adopt.

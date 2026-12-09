@@ -2,11 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import Link from 'next/link'
-import { Activity, AlertCircle, ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ExternalLink, Search, X } from 'lucide-react'
+import { AlertCircle, ListFilter, RefreshCw, Search, X } from 'lucide-react'
+import { NumberTicker } from '@/components/magicui/number-ticker'
 import { EmptyState, ErrorState, LoadingState, StatusIndicator, UnavailableState } from '@/components/prism/status-indicator'
-import {
-  formatTrafficFullTimestamp, formatTrafficTimestamp, modeLabels, TrafficVerdictBadge,
-} from '@/components/prism/traffic-shared'
+import { modeLabels, TrafficTable, type TrafficRow } from '@/components/prism/traffic-shared'
+import { Button } from '@/components/ui/button'
+import { Pagination, PaginationContent, PaginationItem, PaginationNext, PaginationPrevious } from '@/components/ui/pagination'
+import { Popover, PopoverDescription, PopoverPopup, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { modelFamilies, type ModelId } from '@/lib/prism/model-discovery'
 import {
   defaultHistoryPageSize, hasActiveHistoryFilters, historyRowOutcome, isOpaqueId,
@@ -107,74 +111,6 @@ function buildTrafficReturnParams(
   if (pagination.page > 1) params.set('page', String(pagination.page))
   if (pagination.asOfCommitSeq != null) params.set('as_of_commit_seq', String(pagination.asOfCommitSeq))
   return params
-}
-
-function RequestHistoryTable({ rows, returnQuery }: { rows: SavedRequestSummary[]; returnQuery: string }) {
-  return <div className="traffic-table-scroll" tabIndex={0} aria-label="Scrollable request records">
-    <table className="traffic-table">
-      <caption className="sr-only">Saved request predictions and provenance</caption>
-      <thead>
-        <tr>
-          <th scope="col">Time</th>
-          <th scope="col">Request</th>
-          <th scope="col">Verdict</th>
-          <th scope="col">Confidence</th>
-          <th scope="col">Mode · model</th>
-          <th scope="col">Inference duration</th>
-          <th scope="col"><span className="sr-only">Open detail</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => {
-          const method = row.method === 'UNKNOWN' ? 'Unknown' : row.method
-          const endpoint = row.endpoint || 'Unknown endpoint'
-          const detailQuery = returnQuery ? `?${new URLSearchParams({ returnScope: returnQuery })}` : ''
-          const detailHref = `/traffic/requests/${encodeURIComponent(row.request_id)}${detailQuery}`
-          const fullTime = formatTrafficFullTimestamp(row.analyzed_at)
-          const categoryText = row.verdict === 'malicious' ? (row.class_label ?? row.class_id) : null
-          return <tr key={row.request_id}>
-            <td className="traffic-time-cell">
-              <time dateTime={row.analyzed_at} title={fullTime} aria-label={fullTime}>{formatTrafficTimestamp(row.analyzed_at)}</time>
-              <span>{row.request_id}</span>
-            </td>
-            <td>
-              <div className="traffic-request-link">
-                <span className={`traffic-method method-${row.method.toLowerCase()}`}>{method}</span>
-                <span className="traffic-endpoint">
-                  <strong title={endpoint}>{endpoint}</strong>
-                  {row.run_id && <small>Run {row.run_id}</small>}
-                </span>
-              </div>
-            </td>
-            <td>
-              <TrafficVerdictBadge verdict={row.verdict} />
-              {categoryText && <small className="traffic-category">{categoryText}</small>}
-            </td>
-            <td className="traffic-numeric">{(row.confidence * 100).toFixed(1)}%</td>
-            <td>
-              <span className="traffic-model-cell">
-                {modeLabels[row.mode]}
-                <small>
-                  {row.model_name} · {row.model_version}
-                  {row.source === 'mock' && <> · <span className="traffic-provenance-tag">Mock</span></>}
-                </small>
-              </span>
-            </td>
-            <td className="traffic-numeric">{row.inference_time_ms.toFixed(3)} ms</td>
-            <td>
-              <Link
-                className="traffic-text-button traffic-view-request"
-                href={detailHref}
-                aria-label={`View request ${row.request_id}, ${method} ${endpoint}`}
-              >
-                View request<ExternalLink aria-hidden="true" />
-              </Link>
-            </td>
-          </tr>
-        })}
-      </tbody>
-    </table>
-  </div>
 }
 
 export function RequestHistoryPanel({
@@ -481,24 +417,25 @@ export function RequestHistoryPanel({
       .sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value))
   }, [categories, category])
 
+  type FilterKey = 'search' | 'mode' | 'model' | 'verdict' | 'category' | 'provider' | 'time'
   const appliedChips = useMemo(() => {
     if (!appliedFilters) return []
-    const chips: string[] = []
-    if (appliedFilters.runId) chips.push(`Run: ${appliedFilters.runId}`)
-    if (appliedFilters.search.trim()) chips.push('Search active')
-    if (appliedFilters.mode !== 'all') chips.push(`Mode: ${modeLabels[appliedFilters.mode]}`)
+    const chips: { key: FilterKey | 'run'; label: string }[] = []
+    if (appliedFilters.runId) chips.push({ key: 'run', label: `Run: ${appliedFilters.runId}` })
+    if (appliedFilters.search.trim()) chips.push({ key: 'search', label: 'Search active' })
+    if (appliedFilters.mode !== 'all') chips.push({ key: 'mode', label: `Mode: ${modeLabels[appliedFilters.mode]}` })
     if (appliedFilters.modelId !== 'all') {
       const label = modelFamilies.find((family) => family.id === appliedFilters.modelId)?.label ?? appliedFilters.modelId
-      chips.push(`Model: ${label}`)
+      chips.push({ key: 'model', label: `Model: ${label}` })
     }
     if (appliedFilters.verdict !== 'all') {
-      chips.push(`Verdict: ${appliedFilters.verdict === 'normal' ? 'Legitimate' : 'Malicious'}`)
+      chips.push({ key: 'verdict', label: `Verdict: ${appliedFilters.verdict === 'normal' ? 'Legitimate' : 'Malicious'}` })
     }
     if (appliedFilters.category !== 'all') {
       const label = categoryOptions.find((item) => item.value === appliedFilters.category)?.label ?? appliedFilters.category
-      chips.push(`Category: ${label}`)
+      chips.push({ key: 'category', label: `Category: ${label}` })
     }
-    if (appliedFilters.provider !== 'auto') chips.push(`Source: ${providerLabels[appliedFilters.provider]}`)
+    if (appliedFilters.provider !== 'auto') chips.push({ key: 'provider', label: `Source: ${providerLabels[appliedFilters.provider]}` })
     const appliedRange = appliedSnapshot?.range ?? 'all'
     if (appliedRange !== 'all' && (appliedFilters.fromTs || appliedFilters.toTs)) {
       const rangeLabel = appliedRange === '24h'
@@ -508,24 +445,98 @@ export function RequestHistoryPanel({
           : appliedRange === '30d'
             ? 'Last 30 days'
             : 'Custom date range'
-      chips.push(`Time: ${rangeLabel}`)
+      chips.push({ key: 'time', label: `Time: ${rangeLabel}` })
     }
     return chips
   }, [appliedFilters, appliedSnapshot?.range, categoryOptions])
 
-  const sortButton = (key: HistorySortBy, label: string) => {
-    const active = sortBy === key
-    const direction = active ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'not sorted'
-    return <button
-      className="traffic-sort-button"
-      type="button"
-      aria-label={`Sort by ${label}, ${direction}`}
-      aria-pressed={active}
-      onClick={() => changeSort(key)}
-    >
-      {label}
-      {active && (sortOrder === 'asc' ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />)}
-    </button>
+  // Filters behind the Filters button (search and run scope are shown elsewhere).
+  const panelFilterCount = appliedChips.filter((chip) => chip.key !== 'run' && chip.key !== 'search').length
+
+  function removeFilter(key: FilterKey) {
+    if (key === 'search') {
+      searchDraftRef.current = ''
+      setSearchDraft('')
+      setSearchError(null)
+      loadFresh({ search: '' })
+    } else if (key === 'mode') {
+      setMode('all')
+      loadFresh({ mode: 'all' })
+    } else if (key === 'model') {
+      setModelId('all')
+      loadFresh({ modelId: 'all' })
+    } else if (key === 'verdict') {
+      setVerdict('all')
+      loadFresh({ verdict: 'all' })
+    } else if (key === 'category') {
+      setCategory('all')
+      loadFresh({ category: 'all' })
+    } else if (key === 'provider') {
+      setProvider('auto')
+      loadFresh({ provider: 'auto' })
+    } else {
+      setRange('all')
+      setCustomFrom('')
+      setCustomTo('')
+      setExactBounds({ fromTs: null, toTs: null })
+      setRangeError(null)
+      loadFresh({ range: 'all', customFrom: '', customTo: '', exactFrom: null, exactTo: null })
+    }
+  }
+
+  const tableRows = useMemo<TrafficRow[]>(() => {
+    const returnQuery = appliedSnapshot?.returnQuery ?? ''
+    const detailQuery = returnQuery ? `?${new URLSearchParams({ returnScope: returnQuery })}` : ''
+    return (records?.rows ?? []).map((row) => ({
+      id: row.request_id,
+      href: `/traffic/requests/${encodeURIComponent(row.request_id)}${detailQuery}`,
+      timestamp: row.analyzed_at,
+      method: row.method,
+      endpoint: row.endpoint ?? '',
+      verdict: row.verdict,
+      category: row.verdict === 'malicious' ? (row.class_label ?? row.class_id) : null,
+      confidence: row.confidence,
+      inferenceMs: row.inference_time_ms,
+      mode: row.mode,
+      modelId: row.model_id,
+      modelName: row.model_name,
+      modelVersion: row.model_version,
+      source: row.source,
+    }))
+  }, [appliedSnapshot?.returnQuery, records?.rows])
+
+  const modeItems = [
+    { value: 'all', label: 'All modes' },
+    { value: 'manual', label: 'Manual' },
+    { value: 'simulation', label: 'Simulation' },
+    { value: 'bulk', label: 'Bulk' },
+  ]
+  const modelItems = [{ value: 'all', label: 'All models' }, ...modelFamilies.map((family) => ({ value: family.id, label: family.label }))]
+  const categoryItems = [{ value: 'all', label: 'All categories' }, ...categoryOptions]
+  const providerItems = [
+    { value: 'auto', label: 'Default source' },
+    { value: 'trained', label: 'Trained' },
+    { value: 'mock', label: 'Development mock' },
+    { value: 'all', label: 'All sources' },
+  ]
+  const rangeItems = [
+    { value: 'all', label: 'Any time' },
+    { value: '24h', label: 'Last 24 hours' },
+    { value: '7d', label: 'Last 7 days' },
+    { value: '30d', label: 'Last 30 days' },
+    { value: 'custom', label: 'Custom range' },
+  ]
+
+  function filterSelect(id: string, label: string, value: string, items: { value: string; label: string }[], onChange: (next: string) => void) {
+    return <div className="tr-filter-field">
+      <span id={id} className="tr-filter-label">{label}</span>
+      <Select value={value} items={items} onValueChange={(next) => { if (next) onChange(String(next)) }}>
+        <SelectTrigger aria-labelledby={id} className="tr-filter-trigger"><SelectValue /></SelectTrigger>
+        <SelectPopup align="start">
+          {items.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
+        </SelectPopup>
+      </Select>
+    </div>
   }
 
   return <section
@@ -533,29 +544,30 @@ export function RequestHistoryPanel({
     role={scoped ? undefined : 'tabpanel'}
     aria-labelledby={scoped ? undefined : 'traffic-tab-history'}
     aria-busy={loading}
-    className="traffic-panel"
+    className="tr-panel"
   >
-    <div className="traffic-panel-heading history-heading">
-      <div>
+    <div className="tr-panel-head">
+      <div className="tr-panel-title">
         <h2>Request history</h2>
-        <p>Search saved request text or parsed endpoint. Submitted search text stays out of URLs and diagnostics.</p>
+        <p>Search saved request text or endpoint. Search text stays out of URLs and logs.</p>
       </div>
-      <div className="traffic-stream-actions">
+      <div className="tr-panel-actions">
         {records?.scope.provider === 'mock' && <StatusIndicator status="warning" label="Development mock scope" compact />}
-        <button
-          className="traffic-refresh-button"
-          type="button"
-          aria-disabled={loading}
+        <Button
+          variant="outline"
+          size="sm"
+          aria-disabled={loading || undefined}
+          className={loading ? 'is-busy' : undefined}
           onClick={() => { if (!loading) loadFresh() }}
         >
-          <Activity aria-hidden="true" />Refresh history
-        </button>
+          <RefreshCw aria-hidden="true" className="tr-refresh-icon" />Refresh history
+        </Button>
       </div>
     </div>
 
-    <div className="traffic-filter-bar">
-      <form className="traffic-search-form" onSubmit={handleSearchSubmit} role="search" aria-label="Search request history">
-        <label className="traffic-search">
+    <div className="tr-toolbar">
+      <form className="tr-search-form" onSubmit={handleSearchSubmit} role="search" aria-label="Search request history">
+        <label className="tr-search">
           <Search aria-hidden="true" />
           <span className="sr-only">Search request text or endpoint</span>
           <input
@@ -567,222 +579,192 @@ export function RequestHistoryPanel({
             aria-describedby={searchError ? 'history-search-error' : undefined}
           />
         </label>
-        <button className="traffic-refresh-button traffic-search-submit" type="submit" aria-disabled={Boolean(searchError)}>
-          Search
-        </button>
+        <Button variant="secondary" type="submit" aria-disabled={Boolean(searchError) || undefined}>Search</Button>
       </form>
-      {searchError && <p id="history-search-error" className="traffic-inline-error" role="alert"><AlertCircle aria-hidden="true" />{searchError}</p>}
 
-      <div className="traffic-filter-selects">
-        <label>
-          <span className="sr-only">Filter by mode</span>
-          <select value={mode} onChange={(event) => {
-            const value = event.target.value as 'all' | HistoryMode
-            setMode(value)
-            loadFresh({ mode: value })
-          }}>
-            <option value="all">All modes</option>
-            <option value="manual">Manual</option>
-            <option value="simulation">Simulation</option>
-            <option value="bulk">Bulk</option>
-          </select>
-        </label>
-        <label>
-          <span className="sr-only">Filter by model</span>
-          <select value={modelId} onChange={(event) => {
-            const value = event.target.value as 'all' | ModelId
-            setModelId(value)
-            loadFresh({ modelId: value })
-          }}>
-            <option value="all">All models</option>
-            {modelFamilies.map((family) => <option key={family.id} value={family.id}>{family.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span className="sr-only">Filter by verdict</span>
-          <select value={verdict} onChange={(event) => {
-            const value = event.target.value as 'all' | HistoryVerdict
-            setVerdict(value)
-            loadFresh({ verdict: value })
-          }}>
-            <option value="all">All verdicts</option>
-            <option value="normal">Legitimate</option>
-            <option value="malicious">Malicious</option>
-          </select>
-        </label>
-        <label>
-          <span className="sr-only">Filter by attack category</span>
-          <select value={category} onChange={(event) => {
-            const value = event.target.value
+      <Popover>
+        <PopoverTrigger render={<Button variant="secondary" className="tr-filters-trigger" />}>
+          <ListFilter aria-hidden="true" />Filters
+          {panelFilterCount > 0 && <span className="tr-filters-count" aria-label={`${panelFilterCount} applied`}>{panelFilterCount}</span>}
+        </PopoverTrigger>
+        <PopoverPopup className="tr-filters-popup" align="end">
+          <div className="tr-filters-head">
+            <PopoverTitle>Filters</PopoverTitle>
+            <PopoverDescription>Each change applies at once and returns to page 1.</PopoverDescription>
+          </div>
+          <div className="tr-filter-field">
+            <span id="history-filter-verdict" className="tr-filter-label">Verdict</span>
+            <ToggleGroup
+              aria-labelledby="history-filter-verdict"
+              value={[verdict]}
+              onValueChange={(next) => {
+                const value = (next[0] ?? 'all') as 'all' | HistoryVerdict
+                setVerdict(value)
+                loadFresh({ verdict: value })
+              }}
+            >
+              <ToggleGroupItem value="all">All</ToggleGroupItem>
+              <ToggleGroupItem value="normal">Legitimate</ToggleGroupItem>
+              <ToggleGroupItem value="malicious">Malicious</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+          {filterSelect('history-filter-mode', 'Mode', mode, modeItems, (value) => {
+            setMode(value as 'all' | HistoryMode)
+            loadFresh({ mode: value as 'all' | HistoryMode })
+          })}
+          {filterSelect('history-filter-model', 'Model', modelId, modelItems, (value) => {
+            setModelId(value as 'all' | ModelId)
+            loadFresh({ modelId: value as 'all' | ModelId })
+          })}
+          {filterSelect('history-filter-category', 'Attack category', category, categoryItems, (value) => {
             setCategory(value)
             loadFresh({ category: value })
-          }}>
-            <option value="all">All categories</option>
-            {categoryOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span className="sr-only">Filter by model source</span>
-          <select value={provider} onChange={(event) => {
-            const value = event.target.value as HistoryProviderFilter
-            setProvider(value)
-            loadFresh({ provider: value })
-          }}>
-            <option value="auto">Default source</option>
-            <option value="trained">Trained</option>
-            <option value="mock">Development mock</option>
-            <option value="all">All sources</option>
-          </select>
-        </label>
-        <label>
-          <span className="sr-only">Filter by date range</span>
-          <select value={range} onChange={(event) => {
-            const value = event.target.value as HistoryRangePreset
-            setRange(value)
+          })}
+          {filterSelect('history-filter-source', 'Model source', provider, providerItems, (value) => {
+            setProvider(value as HistoryProviderFilter)
+            loadFresh({ provider: value as HistoryProviderFilter })
+          })}
+          {filterSelect('history-filter-range', 'Time', range, rangeItems, (value) => {
+            const next = value as HistoryRangePreset
+            setRange(next)
             setExactBounds({ fromTs: null, toTs: null })
             setRangeError(null)
-            if (value !== 'custom') loadFresh({ range: value, exactFrom: null, exactTo: null })
-          }}>
-            <option value="all">Any time</option>
-            <option value="24h">Last 24 hours</option>
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-            <option value="custom">Custom range</option>
-          </select>
-        </label>
-      </div>
-
-      {range === 'custom' && <div className="traffic-custom-range">
-        <label>
-          <span>From ({timeZone})</span>
-          <input
-            type="datetime-local"
-            step="1"
-            value={customFrom}
-            aria-invalid={Boolean(rangeError)}
-            aria-describedby={rangeError ? 'history-range-error' : undefined}
-            onChange={(event) => {
-              setCustomFrom(event.target.value)
-              setExactBounds((prev) => ({ ...prev, fromTs: null }))
-              setRangeError(null)
-            }}
-          />
-        </label>
-        <label>
-          <span>To ({timeZone})</span>
-          <input
-            type="datetime-local"
-            step="1"
-            value={customTo}
-            aria-invalid={Boolean(rangeError)}
-            aria-describedby={rangeError ? 'history-range-error' : undefined}
-            onChange={(event) => {
-              setCustomTo(event.target.value)
-              setExactBounds((prev) => ({ ...prev, toTs: null }))
-              setRangeError(null)
-            }}
-          />
-        </label>
-        <button type="button" className="traffic-refresh-button" onClick={() => loadFresh({ range: 'custom' })}>
-          Apply range
-        </button>
-      </div>}
-      {rangeError && <p id="history-range-error" className="traffic-inline-error" role="alert"><AlertCircle aria-hidden="true" />{rangeError}</p>}
-
-      {(appliedChips.length > 0 || filtersActive) && <div className="traffic-active-filters">
-        <div className="traffic-filter-chips" aria-label="Active filters">
-          {appliedChips.map((chip) => <span className="traffic-filter-chip" key={chip}>{chip}</span>)}
-        </div>
-        {filtersActive && <button className="traffic-text-button" type="button" onClick={clearAllFilters}>
-          <X aria-hidden="true" />Clear filters
-        </button>}
-      </div>}
+            if (next !== 'custom') loadFresh({ range: next, exactFrom: null, exactTo: null })
+          })}
+          {range === 'custom' && <div className="tr-custom-range">
+            <label>
+              <span className="tr-filter-label">From ({timeZone})</span>
+              <input
+                type="datetime-local"
+                step="1"
+                value={customFrom}
+                aria-invalid={Boolean(rangeError)}
+                aria-describedby={rangeError ? 'history-range-error' : undefined}
+                onChange={(event) => {
+                  setCustomFrom(event.target.value)
+                  setExactBounds((prev) => ({ ...prev, fromTs: null }))
+                  setRangeError(null)
+                }}
+              />
+            </label>
+            <label>
+              <span className="tr-filter-label">To ({timeZone})</span>
+              <input
+                type="datetime-local"
+                step="1"
+                value={customTo}
+                aria-invalid={Boolean(rangeError)}
+                aria-describedby={rangeError ? 'history-range-error' : undefined}
+                onChange={(event) => {
+                  setCustomTo(event.target.value)
+                  setExactBounds((prev) => ({ ...prev, toTs: null }))
+                  setRangeError(null)
+                }}
+              />
+            </label>
+            <Button variant="secondary" size="sm" onClick={() => loadFresh({ range: 'custom' })}>Apply range</Button>
+            {rangeError && <p id="history-range-error" className="tr-inline-error" role="alert"><AlertCircle aria-hidden="true" />{rangeError}</p>}
+          </div>}
+          {filtersActive && <div className="tr-filters-foot">
+            <Button variant="ghost" size="sm" onClick={clearAllFilters}><X aria-hidden="true" />Clear filters</Button>
+          </div>}
+        </PopoverPopup>
+      </Popover>
     </div>
+    {searchError && <p id="history-search-error" className="tr-inline-error" role="alert"><AlertCircle aria-hidden="true" />{searchError}</p>}
+    {range !== 'custom' && rangeError && <p className="tr-inline-error" role="alert"><AlertCircle aria-hidden="true" />{rangeError}</p>}
 
-    <div className="traffic-sort-toolbar">
-      <span>
-        {records
-          ? `${records.matching_count} matching ${records.matching_count === 1 ? 'request' : 'requests'} · Source: ${providerLabels[records.scope.provider]} · Snapshot #${records.as_of_commit_seq}`
-          : loading ? 'Reading request history…' : 'Request history'}
-        {lastRefreshedAt && ` · Updated ${lastRefreshedAt}`}
-      </span>
-      <div>
-        Sort by {sortButton('timestamp', 'Time')}
-        {sortButton('confidence', 'Confidence')}
-        {sortButton('inference_time_ms', 'Inference time')}
-      </div>
-    </div>
+    {(appliedChips.length > 0 || filtersActive) && <div className="tr-chips-row">
+      <ul className="tr-chips" aria-label="Active filters">
+        {appliedChips.map((chip) => <li key={chip.key} className="tr-chip">
+          <span>{chip.label}</span>
+          {chip.key !== 'run' && <button type="button" className="tr-chip-remove" aria-label={`Remove filter ${chip.label}`} onClick={() => removeFilter(chip.key as FilterKey)}>
+            <X aria-hidden="true" />
+          </button>}
+        </li>)}
+      </ul>
+      {filtersActive && <Button variant="ghost" size="sm" onClick={clearAllFilters}>Clear filters</Button>}
+    </div>}
 
-    {loading && !records && <div className="traffic-state">
+    <p className="tr-meta" aria-live="polite">
+      {records
+        ? <>
+          <span className="tr-meta-count"><NumberTicker value={records.matching_count} className="tr-num" /> matching {records.matching_count === 1 ? 'request' : 'requests'}</span>
+          <span>Source: {providerLabels[records.scope.provider]}</span>
+          <span className="tr-mono">Snapshot #{records.as_of_commit_seq}</span>
+        </>
+        : <span>{loading ? 'Reading request history…' : 'Request history'}</span>}
+      {lastRefreshedAt && <span>Updated {lastRefreshedAt}</span>}
+    </p>
+
+    {loading && !records && <div className="tr-state">
       <LoadingState label="Loading request records" detail="Reading saved prediction history…" skeletonRows={5} />
     </div>}
 
-    {missingRun && <div className="traffic-state">
+    {missingRun && <div className="tr-state">
       <UnavailableState
         title={mode === 'bulk' ? 'Batch not found' : 'Run not found'}
         detail={mode === 'bulk' ? 'This bulk batch could not be found.' : 'No saved run matches this run ID.'}
-        action={<Link className="traffic-text-button" href="/traffic">Go to Request History</Link>}
+        action={<Button variant="outline" render={<Link href="/traffic" />}>Go to Request History</Button>}
       />
     </div>}
 
-    {error && <div className="traffic-state">
+    {error && <div className="tr-state">
       <ErrorState
         title="Request records could not be loaded"
         detail={records ? `${error} Last confirmed update at ${lastRefreshedAt}.` : error}
-        action={<button className="traffic-text-button" type="button" onClick={retryLastQuery}>Retry</button>}
+        action={<Button variant="outline" onClick={retryLastQuery}>Retry</Button>}
       />
     </div>}
 
-    {!missingRun && records && outcome === 'empty' && !error && <div className="traffic-state">
+    {!missingRun && records && outcome === 'empty' && !error && <div className="tr-state">
       <EmptyState
         title={runId ? (mode === 'bulk' ? 'No saved requests for this batch' : 'No saved requests for this run') : 'No requests analyzed yet'}
         detail={runId ? 'Predictions committed for this run will appear here.' : 'Run a manual request, simulation, or bulk batch in Testing Lab to inspect saved predictions.'}
         action={runId
-          ? <Link className="traffic-text-button" href="/traffic">Browse all request history</Link>
-          : <Link className="traffic-text-button" href="/testing">Open Testing Lab</Link>}
+          ? <Button variant="outline" render={<Link href="/traffic" />}>Browse all request history</Button>
+          : <Button render={<Link href="/testing" />}>Open Testing Lab</Button>}
       />
     </div>}
 
-    {!missingRun && records && outcome === 'filtered-empty' && !error && <div className="traffic-state">
+    {!missingRun && records && outcome === 'filtered-empty' && !error && <div className="tr-state">
       <EmptyState
         title="No requests match these filters"
         detail="Try a broader search or clear one or more filters."
-        action={<button className="traffic-text-button" type="button" onClick={clearAllFilters}>Clear filters</button>}
+        action={<Button variant="outline" onClick={clearAllFilters}>Clear filters</Button>}
       />
     </div>}
 
-    {!missingRun && records && records.rows.length > 0 && (
-      <RequestHistoryTable rows={records.rows} returnQuery={appliedSnapshot?.returnQuery ?? ''} />
-    )}
+    {!missingRun && records && records.rows.length > 0 && <div className={loading ? 'tr-table-frame is-loading' : 'tr-table-frame'}>
+      <TrafficTable
+        rows={tableRows}
+        caption="Saved request predictions and provenance"
+        sort={{ by: sortBy, order: sortOrder, onSort: changeSort }}
+      />
+    </div>}
 
-    {!missingRun && records && <div className="traffic-pagination">
-      <span>
+    {!missingRun && records && <Pagination className="tr-pagination">
+      <span className="tr-page-label">
         {records.total_pages > 0
-          ? `Page ${records.page} of ${records.total_pages} · ${records.matching_count} ${records.matching_count === 1 ? 'result' : 'results'}`
+          ? <>Page <span className="tr-num">{records.page}</span> of <span className="tr-num">{records.total_pages}</span> · <span className="tr-num">{records.matching_count}</span> {records.matching_count === 1 ? 'result' : 'results'}</>
           : `${records.matching_count} results`}
       </span>
-      <div>
-        <button
-          className="traffic-page-button"
-          type="button"
-          aria-label="Previous page"
-          disabled={records.page <= 1}
-          aria-disabled={loading || records.page <= 1}
-          onClick={() => goToPage(records.page - 1)}
-        >
-          <ChevronLeft aria-hidden="true" />Previous
-        </button>
-        <button
-          className="traffic-page-button"
-          type="button"
-          aria-label="Next page"
-          disabled={records.page >= records.total_pages}
-          aria-disabled={loading || records.page >= records.total_pages}
-          onClick={() => goToPage(records.page + 1)}
-        >
-          Next<ChevronRight aria-hidden="true" />
-        </button>
-      </div>
-    </div>}
+      <PaginationContent>
+        <PaginationItem>
+          <PaginationPrevious
+            disabled={records.page <= 1}
+            aria-disabled={loading || records.page <= 1 || undefined}
+            onClick={() => goToPage(records.page - 1)}
+          />
+        </PaginationItem>
+        <PaginationItem>
+          <PaginationNext
+            disabled={records.page >= records.total_pages}
+            aria-disabled={loading || records.page >= records.total_pages || undefined}
+            onClick={() => goToPage(records.page + 1)}
+          />
+        </PaginationItem>
+      </PaginationContent>
+    </Pagination>}
   </section>
 }
