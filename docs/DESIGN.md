@@ -620,7 +620,7 @@ Done in the Overview pass (styles under `.ov-*` in `globals.css`). The page has 
 
 ### Live Traffic & Request detail — `app/traffic/**`, `traffic-dashboard.tsx`, `request-history-panel.tsx`, `request-detail.tsx`, `simulation-traffic.tsx`, `traffic-shared.tsx`
 
-Done in the Live Traffic pass (styles under `.tr-*` in `globals.css`; the legacy `.traffic-*` rules stay only because Threat Analysis still uses a few of them).
+Done in the Live Traffic pass (styles under `.tr-*` in `globals.css`; Threat Analysis now reuses the `.tr-*` ledger, filter and detail styles).
 
 - [x] Eyebrows removed; one `h1` with a side lede (Overview heading pattern). View tabs use `PrismTabs`; run-scoped views are links styled as the same tabs.
 - [x] All buttons on `Button`; links through `Button render={<Link />}`. Verdicts use `StatusIndicator` through `TrafficVerdictBadge`.
@@ -632,14 +632,15 @@ Done in the Live Traffic pass (styles under `.tr-*` in `globals.css`; the legacy
 
 ### Threat Analysis & Alert detail — `app/threats/**`, `threat-analysis.tsx`
 
-Already done: shared loading, empty, error and status states, and new colours.
+Done in the Threat Analysis pass (styles under `.ta-*` in `globals.css`; the legacy `.threat-*` rules are removed).
 
-- [ ] Remove 11 eyebrow uses.
-- [ ] Rebuild its tab and toggle controls on `PrismTabs` (sliding indicator) or `Select`.
-- [ ] Use `AnimatedList` for the alerts list, so alerts saved after first render get the arrival highlight. Tables use the arrival pattern from `TrafficTable` (`trackArrivals`) instead.
-- [ ] Count up alert and category totals with `NumberTicker`.
-- [ ] Draw category bars and the threat timeline with the chart rules (fixed category slots, `prismChartAnimation`, accessible table).
-- [ ] Keep alert-to-request links exact and request text inert.
+- [x] Eyebrows removed; one `h1` with a side lede (Live Traffic heading pattern), Refresh alerts as an outline `Button`.
+- [x] Scope controls on the canvas: time range as `PrismTabs` (24h · 7d · 30d · All); category, endpoint, model source and a custom range in a **Filters** popover (coss `Popover` + `Select`); applied filters (including a time bin chosen on the chart, and the run) are removable chips with **Clear filters**.
+- [x] One **scope board** instead of seven boxes: ruled totals (`NumberTicker`: total alerts, detected categories, endpoint unknown with Inspect), the timeline, then the category and endpoint bar lists side by side.
+- [x] Timeline: one malicious-tinted bar per bin with its count; three or more empty bins in a row **fold** into a dashed, labelled gap ("3 h · no alerts"), said in the caption and read in full by screen readers. Bars rise once (600ms) and change height (220ms) when the scope changes; the chosen bin gets an ink plate that glides (`layoutId`). Choosing a bin filters everything and lists its alerts as keyboard links. Fig. 1 caption and data table.
+- [x] Rankings are bar lists after Tremor BarList in the fixed category slots (endpoints neutral, Endpoint unknown in warning with an icon). Rows are buttons with `aria-pressed`; widths grow on scope change; the selected row carries a gliding ink outline; rows reorder with Motion layout. Fig. 2 / Fig. 3 captions and data tables.
+- [x] Alert ledger: one line per alert (time, category swatch + name as the row link, endpoint in mono, confidence, `ModelMark` + mode, short alert ID with full alert and request IDs in a tooltip). Rows that stay glide to their new place, others fade (`AnimatePresence` + `layout="position"`); no arrival highlight, because a filter change is not an arrival. coss `Pagination`.
+- [x] Alert detail mirrors Request detail: back link, category heading with its swatch, informational note, ruled summary strip (category, confidence with `Meter`, endpoint, mode), provenance line (model, revision tooltip, provider, model ID, run), then a **Linked request** panel with **View exact stored request** (exact request ID link, unchanged) or the unavailable state. No request text is shown here.
 
 ### Testing Lab — `app/testing/page.tsx`, `testing-lab.tsx`, `model-bench.tsx`, `manual-analysis.tsx`, `simulation-mode.tsx`, `bulk-staging.tsx`, `bulk-results.tsx`
 
