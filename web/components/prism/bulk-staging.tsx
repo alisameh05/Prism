@@ -1,7 +1,10 @@
 'use client'
 
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { AlertCircle, LoaderCircle, Play, RefreshCw, Upload } from 'lucide-react'
+import { AlertCircle, FileSpreadsheet, Play, RefreshCw, Upload } from 'lucide-react'
+import { NumberTicker } from '@/components/magicui/number-ticker'
+import { TextShimmer } from '@/components/motion-primitives/text-shimmer'
+import { Button } from '@/components/ui/button'
 import { ModelSelectionContext } from '@/components/prism/app-shell'
 import { BulkResults } from '@/components/prism/bulk-results'
 import { PrismCard, PrismCardContent, PrismCardHeader, PrismCardTitle, PrismTable } from '@/components/prism/shared-ui'
@@ -36,6 +39,7 @@ export function BulkStaging() {
   const [runNotice, setRunNotice] = useState('')
   const [paging, setPaging] = useState(false)
   const [pageError, setPageError] = useState('')
+  const [dragging, setDragging] = useState(false)
 
   const input = useRef<HTMLInputElement>(null)
   const chooseButton = useRef<HTMLButtonElement>(null)
@@ -334,104 +338,118 @@ export function BulkStaging() {
   else if (upload.status === 'staged') startHint = `Ready to analyze ${upload.stage.usable_records} usable ${upload.stage.usable_records === 1 ? 'request' : 'requests'} with ${selectedModel.label} (${selectedModel.revision}).`
 
   return (
-    <div className="lab-bulk-workspace">
-      <div className="lab-mode-layout">
+    <div className="tl-bulk">
+      <div className="tl-bulk-stage">
         <PrismCard>
-          <PrismCardHeader><PrismCardTitle>Upload request dataset</PrismCardTitle></PrismCardHeader>
+          <PrismCardHeader>
+            <div className="tl-card-heading">
+              <PrismCardTitle>CSV file</PrismCardTitle>
+              <p className="tl-card-description">Each usable row is analyzed by the selected model and saved like a manual request.</p>
+            </div>
+          </PrismCardHeader>
           <PrismCardContent>
             <input
-              ref={input} className="lab-file-input" type="file" accept=".csv,text/csv"
+              ref={input} className="tl-file-input" type="file" accept=".csv,text/csv"
               aria-label="CSV file" aria-describedby={uploadDescription} tabIndex={-1}
               disabled={busyWithRun}
               onChange={(event) => { void chooseFile(event.currentTarget.files?.[0]); event.currentTarget.value = '' }}
             />
             <button
-              ref={chooseButton} className="lab-dropzone" type="button" aria-describedby={uploadDescription}
-              disabled={busyWithRun}
-              onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => { event.preventDefault(); void chooseFile(event.dataTransfer.files[0]) }}
+              ref={chooseButton} className="tl-dropzone" type="button" aria-describedby={uploadDescription}
+              disabled={busyWithRun} data-dragging={dragging || undefined}
+              onClick={() => input.current?.click()}
+              onDragEnter={(event) => { event.preventDefault(); if (!busyWithRun) setDragging(true) }}
+              onDragOver={(event) => event.preventDefault()}
+              onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
+              onDrop={(event) => { event.preventDefault(); setDragging(false); void chooseFile(event.dataTransfer.files[0]) }}
             >
-              <span className="lab-upload-icon"><Upload aria-hidden="true" /></span>
-              <strong>{selectedName ? 'Choose another CSV' : 'Choose CSV'}</strong>
-              <span>Or drop a CSV file here</span>
+              <span className="tl-dropzone-icon"><Upload aria-hidden="true" /></span>
+              <strong>{dragging ? 'Release to validate file' : selectedName ? 'Choose another CSV' : 'Choose CSV'}</strong>
+              <span>{dragging ? 'The file stays on this device' : 'or drop a CSV file here'}</span>
             </button>
-            <div id="csv-format-help" className="lab-format-hint">
-              <p>One request column is required. Use <code>Full_HTTP_Request</code>, <code>request</code>, <code>raw_request</code>, or <code>http_request</code>.</p>
-              <p>For one optional reference-label column, use <code>Label</code>, <code>reference_label</code>, or <code>class</code>. Headers are case-insensitive. Extra columns are ignored.</p>
-              <p>Use UTF-8 with up to 5 MiB per file, 5 MiB plus 64 KiB per multipart upload, 1,000 data records, and 65,536 UTF-8 bytes per request.</p>
-              <p>Quote requests that span multiple lines. The header is record 1 and a quoted multiline request counts as one record.</p>
-              <pre className="lab-csv-example"><code>{'Full_HTTP_Request,Label\n"GET / HTTP/1.1\nHost: local.test",normal'}</code></pre>
-            </div>
-            {selectedName && <p className="lab-stage-identity">Selected file <strong>{selectedName}</strong></p>}
-            {failure && <p id="csv-upload-error" ref={errorSummary} tabIndex={-1} className="lab-inline-error" role="alert">
-              <AlertCircle aria-hidden="true" />
-              <span>{failure.serviceUnavailable && <><strong>Local service unavailable.</strong> </>}{failure.message}</span>
+            {selectedName && <p className="tl-file-line">
+              <FileSpreadsheet aria-hidden="true" />
+              <span className="tl-file-name">{selectedName}</span>
+              {validating && <TextShimmer className="tl-file-state">Validating…</TextShimmer>}
             </p>}
-            {runError && <p ref={runErrorSummary} tabIndex={-1} className="lab-inline-error" role="alert">
+            {failure && <p id="csv-upload-error" ref={errorSummary} tabIndex={-1} className="tl-inline-error" role="alert">
+              <AlertCircle aria-hidden="true" />
+              <span>{failure.serviceUnavailable && <><strong>Local service unavailable.</strong> </>}{failure.message} Choose another file to continue.</span>
+            </p>}
+            {runError && <p ref={runErrorSummary} tabIndex={-1} className="tl-inline-error" role="alert">
               <AlertCircle aria-hidden="true" />
               <span>{runError}</span>
             </p>}
-            {runNotice && <p className="lab-status-message" role="status">{runNotice}</p>}
-            <div className="lab-actions-row">
-              {failure?.serviceUnavailable && <button type="button" className="lab-button" disabled={busyWithRun} onClick={() => {
+            {runNotice && <p className="tl-note" role="status">{runNotice}</p>}
+            <div className="tl-actions tl-bulk-actions">
+              {failure?.serviceUnavailable && <Button variant="secondary" disabled={busyWithRun} onClick={() => {
                 chooseButton.current?.focus()
                 void chooseFile(failure.file)
-              }}>Retry</button>}
-              {canRevalidate && retainedFile && <button type="button" className="lab-button" onClick={() => void chooseFile(retainedFile)}>
+              }}>Retry</Button>}
+              {canRevalidate && retainedFile && <Button variant="secondary" onClick={() => void chooseFile(retainedFile)}>
                 <RefreshCw aria-hidden="true" />
                 {run ? 'Revalidate for new batch' : 'Revalidate CSV'}
-              </button>}
+              </Button>}
               {(startStatus === 'uncertain' || startStatus === 'retry-start') && (
-                <button type="button" className="lab-button" onClick={() => void reconcileStart(false)}>
-                  Check batch status
-                </button>
+                <Button variant="secondary" onClick={() => void reconcileStart(false)}>Check batch status</Button>
               )}
               {startStatus === 'retry-start' && (
-                <button type="button" className="lab-button lab-button-primary" onClick={() => void reconcileStart(true)}>
-                  Retry original start
-                </button>
+                <Button onClick={() => void reconcileStart(true)}>Retry original start</Button>
               )}
-              <button type="button" className="lab-button lab-button-quiet" onClick={removeFile} disabled={busyWithRun || (!selectedName && !run)}>
-                Remove file
-              </button>
-              <button
-                type="button"
-                className="lab-button lab-button-primary"
+              <Button variant="ghost" onClick={removeFile} disabled={busyWithRun || (!selectedName && !run)}>Remove file</Button>
+              <Button
+                size="lg"
+                className="tl-bulk-start"
                 disabled={!canStart}
+                loading={startStatus === 'submitting'}
                 aria-describedby="bulk-start-status"
                 onClick={startBatch}
               >
-                {startStatus === 'submitting' ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
-                {startStatus === 'submitting' ? 'Starting…' : 'Analyze CSV'}
-              </button>
+                <Play aria-hidden="true" />Analyze CSV
+              </Button>
             </div>
-            <p id="bulk-start-status" className="lab-format-hint">{startHint}</p>
+            <p id="bulk-start-status" className="tl-note">{startHint}</p>
+            <div id="csv-format-help" className="tl-format">
+              <h3 className="tl-format-title">Accepted format</h3>
+              <ul>
+                <li>One request column: <code>Full_HTTP_Request</code>, <code>request</code>, <code>raw_request</code> or <code>http_request</code>.</li>
+                <li>Optional reference label: <code>Label</code>, <code>reference_label</code> or <code>class</code>. Headers are case-insensitive; extra columns are ignored.</li>
+                <li>UTF-8, up to 5 MiB per file (5 MiB plus 64 KiB per multipart upload), 1,000 data records, 65,536 UTF-8 bytes per request.</li>
+                <li>Quote requests that span lines. The header is record 1, and a quoted multiline request is one record.</li>
+              </ul>
+              <pre className="tl-code-block"><code>{'Full_HTTP_Request,Label\n"GET / HTTP/1.1\nHost: local.test",normal'}</code></pre>
+            </div>
           </PrismCardContent>
         </PrismCard>
         <PrismCard>
           <PrismCardHeader><PrismCardTitle>Validation preview</PrismCardTitle></PrismCardHeader>
           <PrismCardContent>
-            <div className="lab-status-message" role="status">
+            <div className="tl-note" role="status">
               {validating
                 ? <StatusIndicator status="processing" label="Validating CSV…" />
                 : previewStage
                   ? `CSV ${upload.status === 'staged' && upload.stageInvalidReason ? upload.stageInvalidReason : 'staged'}. ${previewStage.usable_records} usable of ${previewStage.data_records} data records. ${previewStage.rejected_records} rejected.`
-                  : 'No CSV staged.'}
+                  : 'No CSV staged. Choose a file to see its usable rows, rejected rows and label coverage here.'}
             </div>
             <div aria-busy={validating}>
               {previewStage && <>
-                <p className="lab-stage-identity">Stage ID <code>{previewStage.staging_id}</code></p>
-                <div className="lab-label-coverage">
-                  <h3 className="prism-card-title">Reference labels for usable records</h3>
-                  <dl className="lab-bulk-metrics">
-                    <div><dt>Eligible</dt><dd>{previewStage.label_coverage.eligible_count}</dd></div>
-                    <div><dt>Missing label</dt><dd>{previewStage.label_coverage.absent_count}</dd></div>
-                    <div><dt>Unknown label</dt><dd>{previewStage.label_coverage.unrecognized_count}</dd></div>
+                <dl className="tl-counts">
+                  <div className="tl-count"><dt>Data records</dt><dd><NumberTicker value={previewStage.data_records} /></dd></div>
+                  <div className="tl-count"><dt>Usable requests</dt><dd><NumberTicker value={previewStage.usable_records} /></dd></div>
+                  <div className="tl-count"><dt>Rejected</dt><dd><NumberTicker value={previewStage.rejected_records} /></dd></div>
+                </dl>
+                <p className="tl-note tl-run-identity">Stage ID <code>{previewStage.staging_id}</code></p>
+                <div className="tl-coverage">
+                  <h3 className="tl-format-title">Reference labels for usable records</h3>
+                  <dl className="tl-counts">
+                    <div className="tl-count"><dt>Eligible</dt><dd><NumberTicker value={previewStage.label_coverage.eligible_count} /></dd></div>
+                    <div className="tl-count"><dt>Missing label</dt><dd><NumberTicker value={previewStage.label_coverage.absent_count} /></dd></div>
+                    <div className="tl-count"><dt>Unknown label</dt><dd><NumberTicker value={previewStage.label_coverage.unrecognized_count} /></dd></div>
                   </dl>
-                  <p>Usable requests with missing or unknown labels can produce predictions. Evaluation uses eligible labels only.</p>
+                  <p className="tl-note">Usable requests with missing or unknown labels can still be predicted. Evaluation uses eligible labels only.</p>
                 </div>
-                {previewStage.rejections.length > 0 && <div className="prism-table-wrap lab-table-wrap">
-                  <PrismTable className="lab-bulk-table">
+                {previewStage.rejections.length > 0 && <div className="prism-table-wrap tl-table-wrap">
+                  <PrismTable className="tl-table">
                     <caption>Rejected CSV records</caption>
                     <thead><tr><th scope="col" className="numeric">Record</th><th scope="col">Reason</th></tr></thead>
                     <tbody>{previewStage.rejections.map(({ record_number, reason }) => <tr key={record_number}>

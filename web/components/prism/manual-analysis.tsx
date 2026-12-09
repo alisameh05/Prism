@@ -1,15 +1,26 @@
 'use client'
 
-import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, FlaskConical, LoaderCircle } from 'lucide-react'
+import { AlertCircle, FileText, FlaskConical } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatedGroup } from '@/components/motion-primitives/animated-group'
+import { TextShimmer } from '@/components/motion-primitives/text-shimmer'
 import { PrismCard, PrismCardContent, PrismCardHeader, PrismCardTitle } from '@/components/prism/shared-ui'
+import { StatusIndicator } from '@/components/prism/status-indicator'
+import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogPopup, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Meter } from '@/components/ui/meter'
+import { Skeleton } from '@/components/ui/skeleton'
 import { manualExample } from '@/lib/prism/manual-example'
 import {
   clearManualAttempt, type ManualAttempt, type ManualPrediction, readManualAttempt,
   recoverManualPrediction, retainManualAttempt, submitManualPrediction, validateManualRequest,
 } from '@/lib/prism/manual-prediction'
 import { type ModelAvailability, modelFamilies } from '@/lib/prism/model-discovery'
+import { modelIdentity, shortRevision } from '@/lib/prism/model-identity'
+import { prismDuration, prismEase } from '@/lib/prism/motion'
 
 type ReadyModel = Extract<ModelAvailability, { status: 'ready' }>
 type Result = { attempt: ManualAttempt; prediction: ManualPrediction }
@@ -21,30 +32,99 @@ function matchesModel(attempt: ManualAttempt, model: ModelAvailability | null) {
     model.revision === attempt.expected_model_version && model.source === attempt.expected_source
 }
 
+/**
+ * The result figure: the request ray enters the prism and leaves as the one band of the model that
+ * produced this prediction, ending at the verdict. It draws once per new result.
+ */
+function ResultRay({ modelId }: { modelId: ManualPrediction['model_id'] }) {
+  const reduce = useReducedMotion()
+  return (
+    <div className="tl-result-ray" aria-hidden="true">
+      <svg viewBox="0 0 48 24" width="48" height="24" focusable="false">
+        <motion.path
+          d="M0 12H34" className="dispersion-ray"
+          initial={reduce ? false : { pathLength: 0 }} animate={{ pathLength: 1 }}
+          transition={reduce ? { duration: 0 } : { duration: prismDuration.fast, ease: prismEase.out }}
+        />
+        <path d="M30 21 37 3 44 21Z" className="dispersion-prism" />
+      </svg>
+      <motion.span
+        className="tl-result-band"
+        style={{ background: modelIdentity[modelId].band, originX: 0 }}
+        initial={reduce ? false : { scaleX: 0 }}
+        animate={{ scaleX: 1 }}
+        transition={reduce ? { duration: 0 } : { duration: prismDuration.draw * 0.6, ease: prismEase.out, delay: prismDuration.fast }}
+      />
+    </div>
+  )
+}
+
 export function PredictionPanel({ prediction, previous }: { prediction: ManualPrediction; previous: boolean }) {
   const receipt = prediction.save_receipt
   const malicious = prediction.classification === 'malicious'
-  return <section className="lab-result" aria-label="Manual prediction result">
-    <div className="lab-result-head">
+  const family = modelFamilies.find((model) => model.id === prediction.model_id)
+  const confidence = `${(prediction.confidence * 100).toFixed(1)}%`
+  return <section className="tl-result" aria-label="Manual prediction result" data-previous={previous || undefined}>
+    <div className="tl-result-head">
       <h3>{previous ? 'Previous analysis' : 'Prediction result'}</h3>
-      <span className={`lab-class-pill ${malicious ? 'is-malicious' : 'is-legitimate'}`}>{malicious ? 'Malicious' : 'Normal'}</span>
+      {previous && <Badge variant="information" size="sm">Input or model changed</Badge>}
     </div>
-    <div className="lab-result-stats">
-      <div><span>Predicted class</span><strong className="[overflow-wrap:anywhere]">{prediction.class_label}</strong></div>
-      <div><span>Confidence estimate</span><strong>{(prediction.confidence * 100).toFixed(1)}%</strong></div>
-      <div><span>Inference duration</span><strong>{prediction.inference_time_ms.toFixed(3)} ms</strong></div>
-    </div>
-    <p className="lab-result-footnote">{modelFamilies.find((model) => model.id === prediction.model_id)?.label} · {prediction.source === 'trained' ? 'Trained model' : 'Development mock'} · Revision <code className="[overflow-wrap:anywhere]">{prediction.model_version}</code></p>
-    {receipt.save_status === 'saved' ? <>
-      <p className="lab-status-message">Prediction saved. Links open the saved dashboard records.</p>
-      <div className="lab-control-row">
-        <Link className="lab-button" href={`/traffic/requests/${encodeURIComponent(receipt.request_id)}`}>View saved request</Link>
-        {receipt.alert_id && <Link className="lab-button" href={`/threats/alerts/${encodeURIComponent(receipt.alert_id)}`}>View alert</Link>}
-      </div>
-    </> : <p className="lab-status-message">{receipt.save_status === 'failed'
-      ? 'Prediction complete. Result could not be saved.'
-      : 'Prediction complete. Save status is unconfirmed.'}</p>}
+    <ResultRay modelId={prediction.model_id} />
+    <AnimatedGroup className="tl-result-body" stagger={0.09} delay={0.32}>
+      <StatusIndicator status={malicious ? 'malicious' : 'legitimate'} label={malicious ? 'Malicious' : 'Legitimate'} className="tl-result-verdict" />
+      <p className="tl-result-class"><span className="sr-only">Predicted class: </span>{prediction.class_label}</p>
+      <dl className="tl-result-stats">
+        <div className="tl-result-stat">
+          <dt>Model confidence estimate</dt>
+          <dd>{confidence}</dd>
+          <Meter value={prediction.confidence} label="Model confidence estimate" />
+        </div>
+        <div className="tl-result-stat">
+          <dt>Inference duration</dt>
+          <dd>{prediction.inference_time_ms.toFixed(3)}<span className="tl-unit"> ms</span></dd>
+        </div>
+      </dl>
+      <p className="tl-result-provenance">
+        <span className="tl-band-swatch" style={{ background: modelIdentity[prediction.model_id].band }} aria-hidden="true" />
+        <span className="tl-provenance-name">{family?.label}</span>
+        {prediction.source === 'trained' ? <span>Trained model</span> : <Badge variant="mock" size="sm">Development mock</Badge>}
+        <span className="tl-mono" title={prediction.model_version}>
+          <span aria-hidden="true">rev {shortRevision(prediction.model_version)}</span>
+          <span className="sr-only">Revision {prediction.model_version}</span>
+        </span>
+      </p>
+      {receipt.save_status === 'saved' ? <div className="tl-result-saved">
+        <p className="tl-note">Prediction saved. These links open the saved dashboard records.</p>
+        <div className="tl-actions">
+          <Button variant="secondary" render={<Link href={`/traffic/requests/${encodeURIComponent(receipt.request_id)}`} />}>View saved request</Button>
+          {receipt.alert_id && <Button variant="secondary" render={<Link href={`/threats/alerts/${encodeURIComponent(receipt.alert_id)}`} />}>View alert</Button>}
+        </div>
+      </div> : <p className="tl-note tl-note-warning">{receipt.save_status === 'failed'
+        ? 'Prediction complete. Result could not be saved.'
+        : 'Prediction complete. Save status is unconfirmed.'}</p>}
+    </AnimatedGroup>
   </section>
+}
+
+/** Before the first result: the figure with nothing passing through it yet. */
+function ResultPlaceholder({ analyzing, pending }: { analyzing: boolean; pending: boolean }) {
+  if (analyzing) {
+    return <div className="tl-result-waiting" aria-busy="true">
+      <TextShimmer as="p" className="tl-waiting-label">Analyzing request…</TextShimmer>
+      <Skeleton className="tl-skeleton-badge" />
+      <Skeleton className="tl-skeleton-title" />
+      <div className="tl-skeleton-stats"><Skeleton /><Skeleton /></div>
+    </div>
+  }
+  return <div className="tl-result-empty">
+    <svg className="tl-empty-figure" viewBox="0 0 120 40" aria-hidden="true" focusable="false">
+      <path d="M0 20H46" className="tl-empty-ray" />
+      <path d="M42 34 52 6 62 34Z" className="dispersion-prism" />
+      <path d="M62 20H120" className="tl-empty-ray" />
+    </svg>
+    <strong>{pending ? 'Analysis outcome pending' : 'No request analyzed yet'}</strong>
+    {!pending && <span>The verdict, predicted class, model confidence estimate and inference duration appear here after analysis.</span>}
+  </div>
 }
 
 export function ManualAnalysis({ model, availableModels }: {
@@ -65,7 +145,10 @@ export function ManualAnalysis({ model, availableModels }: {
   const working = useRef(true)
   const initialized = useRef(false)
   const editor = useRef<HTMLTextAreaElement>(null)
-  const replaceDialog = useRef<HTMLDialogElement>(null)
+  const keepButton = useRef<HTMLButtonElement>(null)
+  const sampleButton = useRef<HTMLButtonElement>(null)
+  const replacing = useRef(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
 
   function updateRequest(text: string, fromSample = false) {
     if (text !== request) setIsPrevious(true)
@@ -79,14 +162,13 @@ export function ManualAnalysis({ model, availableModels }: {
     editor.current?.focus()
   }
 
-  function chooseSample(event: MouseEvent<HTMLButtonElement>) {
+  function chooseSample() {
     if (!request.length) {
       loadSample()
       return
     }
-    // The native dialog restores focus to the element focused before it opened.
-    event.currentTarget.focus()
-    replaceDialog.current?.showModal()
+    replacing.current = false
+    setConfirmOpen(true)
   }
 
   function finishAttempt(attempt: ManualAttempt) {
@@ -222,61 +304,79 @@ export function ManualAnalysis({ model, availableModels }: {
     isPrevious || changedModel || request !== result.attempt.request_text
   )
   const analysisBlocked = Boolean(work || status || storageUnavailable || !model || model.status !== 'ready' || model === staleModels[model.id])
-  return <div className="lab-mode-layout">
-    <PrismCard>
+  const analyzing = work === 'analyzing'
+  return <div className="tl-manual">
+    <PrismCard className="tl-editor-card">
       <PrismCardHeader>
-        <div className="lab-card-title-row">
-          <PrismCardTitle>Request editor</PrismCardTitle>
-          <button type="button" className="lab-button lab-sample-button" onClick={chooseSample} disabled={Boolean(work)}>Load sample</button>
+        <div className="tl-card-head">
+          <PrismCardTitle>HTTP request</PrismCardTitle>
+          <Button ref={sampleButton} variant="outline" size="sm" onClick={chooseSample} disabled={Boolean(work)}><FileText aria-hidden="true" />Load sample</Button>
         </div>
       </PrismCardHeader>
       <PrismCardContent>
-        <label className="lab-field-label" htmlFor="manual-request">Raw HTTP request</label>
-        <p id="manual-sample-source" className="lab-description lab-sample-source" role="status">{loadedSample ? manualExample.provenance : ''}</p>
+        <label className="tl-field-label" htmlFor="manual-request">Raw HTTP request</label>
+        <p id="manual-sample-source" className="tl-sample-source" role="status">{loadedSample ? manualExample.provenance : ''}</p>
         <textarea
           ref={editor}
           id="manual-request"
-          className="lab-textarea lab-request-editor"
+          className="tl-request-editor"
           spellCheck={false}
           value={request}
           readOnly={Boolean(work)}
+          placeholder={'GET /search?q=… HTTP/1.1\nHost: local.test'}
           onChange={(event) => updateRequest(event.target.value)}
           aria-invalid={Boolean(inputError)}
           aria-describedby={inputError ? 'manual-request-help manual-sample-source manual-request-error' : 'manual-request-help manual-sample-source'}
         />
-        <div className="lab-editor-footer">
-          <p id="manual-request-help">Enter the request line, headers and any body. Limit 65,536 UTF-8 bytes.</p>
-          <button type="button" className="lab-button lab-button-primary" onClick={() => void analyze()} disabled={analysisBlocked}>
-            {work ? <LoaderCircle className="lab-spin" aria-hidden="true" /> : <FlaskConical aria-hidden="true" />}
-            {work === 'analyzing' ? 'Analyzing…' : 'Analyze request'}
-          </button>
+        <div className="tl-editor-footer">
+          <p id="manual-request-help">Request line, headers and any body. Up to 65,536 UTF-8 bytes.</p>
+          <Button size="lg" onClick={() => void analyze()} disabled={analysisBlocked} loading={analyzing || work === 'checking'}>
+            <FlaskConical aria-hidden="true" />Analyze request
+          </Button>
         </div>
-        {inputError && <p id="manual-request-error" className="lab-inline-error" role="alert"><AlertCircle aria-hidden="true" />{inputError}</p>}
-        {error && <p className="lab-inline-error" role="alert"><AlertCircle aria-hidden="true" />{error}</p>}
-        <p className="lab-status-message" role="status">{work === 'checking' ? 'Checking the original analysis status…' : work ? '' : status?.message}</p>
-        {status && <div className="lab-control-row">
-          <button type="button" className="lab-button" disabled={Boolean(work)} onClick={() => void reconcile()}>Check analysis status</button>
-          {status.kind === 'retry' && <button type="button" className="lab-button" disabled={Boolean(work)} onClick={() => void reconcile(true)}>Retry original analysis</button>}
+        {inputError && <p id="manual-request-error" className="tl-inline-error" role="alert"><AlertCircle aria-hidden="true" />{inputError}</p>}
+        {error && <p className="tl-inline-error" role="alert"><AlertCircle aria-hidden="true" />{error}</p>}
+        <p className="tl-note" role="status">{work === 'checking' ? 'Checking the original analysis status…' : work ? '' : status?.message}</p>
+        {status && <div className="tl-actions">
+          <Button variant="secondary" disabled={Boolean(work)} onClick={() => void reconcile()}>Check analysis status</Button>
+          {status.kind === 'retry' && <Button disabled={Boolean(work)} onClick={() => void reconcile(true)}>Retry original analysis</Button>}
         </div>}
       </PrismCardContent>
-      <dialog ref={replaceDialog} className="prism-dialog lab-replace-dialog" aria-labelledby="replace-request-title" aria-describedby="replace-request-help">
-        <h3 id="replace-request-title" className="prism-card-title">Replace request text?</h3>
-        <p id="replace-request-help" className="lab-description">Loading the bundled example will replace the current request text.</p>
-        <div className="lab-control-row">
-          <button type="button" className="lab-button" onClick={() => replaceDialog.current?.close()}>Keep current text</button>
-          <button type="button" className="lab-button lab-button-primary" onClick={() => { replaceDialog.current?.close(); loadSample() }}>Replace with sample</button>
-        </div>
-      </dialog>
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogPopup
+          initialFocus={keepButton}
+          finalFocus={() => (replacing.current ? editor.current : sampleButton.current)}
+        >
+          <AlertDialogTitle>Replace request text?</AlertDialogTitle>
+          <AlertDialogDescription>Loading the bundled example replaces the current request text. Nothing is analyzed until you press Analyze request.</AlertDialogDescription>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button ref={keepButton} variant="secondary" />}>Keep current text</AlertDialogClose>
+            <Button onClick={() => { replacing.current = true; setConfirmOpen(false); loadSample() }}>Replace with sample</Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </PrismCard>
-    <PrismCard className="lab-output-card">
-      <PrismCardHeader><PrismCardTitle>Prediction</PrismCardTitle></PrismCardHeader>
+    <PrismCard className="tl-output-card">
+      <PrismCardHeader>
+        <div className="tl-card-head">
+          <PrismCardTitle>Prediction</PrismCardTitle>
+          {analyzing && result && <TextShimmer className="tl-waiting-inline">Analyzing request…</TextShimmer>}
+        </div>
+      </PrismCardHeader>
       <PrismCardContent>
         <div aria-live="polite">
-          {result ? <PredictionPanel prediction={result.prediction} previous={previous} /> : <div className="lab-empty">
-            <div className="lab-empty-icon"><FlaskConical aria-hidden="true" /></div>
-            <strong>{work === 'analyzing' ? 'Analyzing request' : status ? 'Analysis outcome pending' : 'No request analyzed yet'}</strong>
-            {!work && !status && <span>The prediction will appear here after analysis.</span>}
-          </div>}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={result ? result.prediction.save_receipt.operation_key : analyzing ? 'analyzing' : 'empty'}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: prismDuration.fast, ease: prismEase.out }}
+            >
+              {result ? <PredictionPanel prediction={result.prediction} previous={previous} />
+                : <ResultPlaceholder analyzing={analyzing} pending={Boolean(status)} />}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </PrismCardContent>
     </PrismCard>

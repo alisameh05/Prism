@@ -274,7 +274,7 @@ components:
 
 **Creative North Star: "Dispersion Plate"**
 
-Prism reads like a figure plate in a lab notebook: one HTTP request comes in as a single ray, passes through a prism, and leaves as three model bands: Logistic Regression, Decision Tree and the Artificial Neural Network. That image is the core idea and the product's signature. It sits at the bottom edge of the workspace header (the dispersion strip), the selected model's band is the thick one, and the same three band colours mark those models in every chart, key and picker. Everything else is quiet: cool neutral plates, hairline rules, near-black (or near-white) ink, and measurements set in mono.
+Prism reads like a figure plate in a lab notebook: one HTTP request comes in as a single ray, passes through a prism, and leaves as three model bands: Logistic Regression, Decision Tree and the Artificial Neural Network. That image is the core idea and the product's signature. It sits at the head of the Testing Lab as the model bench (the figure's three bands run straight into the three model options), the selected model's band is the thick one, and the same three band colours mark those models in every chart, key and picker. Everything else is quiet: cool neutral plates, hairline rules, near-black (or near-white) ink, and measurements set in mono.
 
 The mood is **bold and technical, but calm**. The evaluator should feel they are looking at an instrument, not a marketing site. Hierarchy comes from position, size and weight, not from colour. Colour is reserved for meaning: the three models, the verdicts (legitimate / malicious) and application states. Density is balanced. A laptop screen shows the shell, a page title and two or three panels with no cramped 9–10px text.
 
@@ -300,7 +300,7 @@ Cool, low-chroma neutrals carry the whole interface. Three saturated model bands
 | Decision Tree | `{colors.model.dt}` = `{colors.chart.decision-tree}` | `#3451F0` | `#7088FF` | DT |
 | Artificial Neural Network | `{colors.model.ann}` = `{colors.chart.artificial-neural-network}` | `#8A3FE8` | `#B07CFF` | ANN |
 
-Model bands are for marks: chart series, the 3px band swatch in the model picker, the dispersion strip and table keys. They pass 3:1 against the canvas as graphics (light LR is 3.75:1) but are **not** text colours. Model names stay in ink beside the swatch.
+Model bands are for marks: chart series, the 3px band swatch in model pickers, the dispersion figure and table keys. They pass 3:1 against the canvas as graphics (light LR is 3.75:1) but are **not** text colours. Model names stay in ink beside the swatch.
 
 ### Neutral
 
@@ -394,10 +394,9 @@ Light: ink/canvas 17.9, body/canvas 12.1, muted/canvas 5.5, muted/surface 5.9, l
 
 ## Layout
 
-**Shell.** A fixed left sidebar (276px, collapsible to a 72px icon rail, choice saved in `localStorage` key `prism-sidebar-collapsed`) and a workspace to the right. The workspace header has two rows:
+**Shell.** A fixed left sidebar (276px, collapsible to a 72px icon rail, choice saved in `localStorage` key `prism-sidebar-collapsed`) and a workspace to the right. The workspace header is one **header bar** (60px): current section icon + label (+ "› Request detail / Alert detail" crumb on detail routes) on the left. On the right: the simulation run badge ("Simulation · Running", only while a run is active or needs attention; it links to the simulation controls), the API status badge and the theme switch.
 
-1. **Header bar** (60px): current section icon + label (+ "› Request detail / Alert detail" crumb on detail routes) on the left. On the right: model picker, API status badge and theme switch.
-2. **Header figure** (min 60px, hairline above): the dispersion strip (236×53), the selected model's name, a "Trained" or MOCK badge, its short revision, the simulation status link, and "Check model availability".
+**Model selection lives only where it is used.** The Testing Lab owns the full picker (the model bench). The Overview's benchmark snapshot has a compact LR / DT / ANN switch (`ModelBandSwitch`). Both set the same shared selection (`ModelSelectionContext.selectModel`). The header no longer carries a model picker or model line.
 
 **Content.** `main.prism-main`: max-width 1600px, centred, 32px padding. Page stacks use 20–24px gaps, and panels sit in one or two columns.
 
@@ -408,9 +407,9 @@ Light: ink/canvas 17.9, body/canvas 12.1, muted/canvas 5.5, muted/surface 5.9, l
 | Width | Behaviour |
 | --- | --- |
 | ≥1024px | Sidebar visible (expanded or collapsed). Two-column panels where both stay readable. |
-| ≤1023px | Sidebar hidden. A ☰ menu button in the header bar opens a native modal `<dialog>` with the same navigation and the theme switch. The header figure wraps under the bar. |
+| ≤1023px | Sidebar hidden. A ☰ menu button in the header bar opens a native modal `<dialog>` with the same navigation and the theme switch. |
 | ≤767px | Side-by-side page headings stack (title above description, divider removed). |
-| ≤639px | The header stops being sticky and scrolls away with the page, because two rows would pin half the screen. Main padding 16px, panels 16px, dispersion figure 196×44, and wide tables scroll inside their panel (keyboard-focusable scroll region). |
+| ≤639px | The header stops being sticky and scrolls away with the page. Main padding 16px, panels 16px, the model bench hides its figure and keeps the options, and wide tables scroll inside their panel (keyboard-focusable scroll region). |
 | `pointer: coarse` | Every interactive control gets at least a 44×44px hit area; visual size stays as on desktop. |
 
 **Mobile menu focus.** Opening the dialog moves focus into it (native `showModal`). Escape or choosing a link closes it, and focus returns to the ☰ button. On every route change, focus moves to the page `h1`.
@@ -427,7 +426,7 @@ Flat by default. Depth comes from tonal plates (canvas → canvas-deep rail → 
 
 Three radii only: **4px** (`{rounded.xs}`: status badges, skeleton lines), **6px** (`{rounded.sm}`: buttons, inputs, select trigger, nav items, tooltips) and **8px** (`{rounded.md}`: panels, tables, popovers, code blocks). Legacy page styles still contain a few 5px, 7px and 10px corners; fold them into these three in each page pass. No pills, no fully round buttons except the circular theme-switch icon area. Borders are 1px hairlines. The only 2px line is the ink tab indicator, and the only 3px line is the selected model band.
 
-The recurring silhouette is the **dispersion figure**: a 1.5px ray, a triangle prism outlined in ink and filled with the surface colour, and three rounded band strokes that fan out and run level. It appears in the header (`DispersionStrip`), as the brand mark (`PrismMark`, 28×28) and as Fig. 404 on the not-found page (one dashed exit ray, meaning "nothing to measure").
+The recurring silhouette is the **dispersion figure**: a 1.5px ray, a triangle prism outlined in ink and filled with the surface colour, and three rounded band strokes that fan out and run level. It appears as the Testing Lab model bench (`ModelBench`), in each manual prediction result (the ray leaves as the one band of the model that answered), as the brand mark (`PrismMark`, 28×28) and as Fig. 404 on the not-found page (one dashed exit ray, meaning "nothing to measure").
 
 ## Components
 
@@ -450,6 +449,13 @@ All shared pieces live in `web/components/`. Page chats should **use these, not 
 | New rows in a list | `AnimatedList` (highlights only rows added after first render) | `magicui/animated-list.tsx` |
 | Model colour / code | `modelIdentity[modelId]` → `{ code, band, series }` | `lib/prism/model-identity.ts` |
 | Chart animation | `{...prismChartAnimation}` on each Recharts series | `prism/chart-config.ts` |
+| Model picker (Testing Lab) | `ModelBench` (figure + `RadioGroup` options) | `prism/model-bench.tsx`, `ui/radio-group.tsx` |
+| Compact model switch | `ModelBandSwitch` (per-option `disabled`) | `prism/model-band-switch.tsx` |
+| Confirmation | `AlertDialog`, `AlertDialogPopup` (`initialFocus` / `finalFocus`), `AlertDialogTitle`, `AlertDialogDescription`, `AlertDialogFooter`, `AlertDialogClose` | `ui/alert-dialog.tsx` |
+| Number stepper | `NumberField`, `NumberFieldGroup`, `NumberFieldDecrement`, `NumberFieldInput`, `NumberFieldIncrement` | `ui/number-field.tsx` |
+| Determinate progress | `Progress` + `ProgressLabel`, `ProgressValue`, `ProgressTrack`, `ProgressIndicator` (ink bar, `n / total`) | `ui/progress.tsx` |
+| Staggered reveal of a result | `AnimatedGroup stagger delay` (6px rise + fade per child) | `motion-primitives/animated-group.tsx` |
+| Label that changes with state | `TextMorph` (control labels only, e.g. Start → Pause → Resume) | `motion-primitives/text-morph.tsx` |
 
 ### Buttons
 
@@ -478,7 +484,7 @@ Mono 11px, uppercase, 600, 4px radius, 24px tall (20px `size="sm"`), 14px icon +
 ### Inputs and the model picker
 
 - **Text input:** 40px, 1px `{colors.control-border}`, 6px radius, surface fill. Hover border muted. Invalid border uses `{colors.status.error}` and the field is linked to its message.
-- **Select (model picker):** Base UI Select. The trigger is 36px with a hairline-strong border and a chevrons icon. The popup is surface-raised with the popover shadow, 8px radius, 4px padding, scaling from 0.98. Each option shows the model's 3px band, its name, and in muted text its readiness ("Trained · rev", "Development mock", "Unavailable"). Unavailable options are disabled with the reason in text.
+- **Select:** Base UI Select (no longer the model picker; see the model bench). The trigger is 36px with a hairline-strong border and a chevrons icon. The popup is surface-raised with the popover shadow, 8px radius, 4px padding, scaling from 0.98. Each option shows the model's 3px band, its name, and in muted text its readiness ("Trained · rev", "Development mock", "Unavailable"). Unavailable options are disabled with the reason in text.
 
 ### Navigation (sidebar)
 
@@ -491,9 +497,9 @@ Mono 11px, uppercase, 600, 4px radius, 24px tall (20px `size="sm"`), 14px icon +
 
 Text tabs (44px min), muted → ink on hover and selected. A 2px ink indicator under the selected tab **slides** to the new tab (glide spring). Arrow keys, Home and End move selection, and focus stays on the active tab. Used by `PrismTabs`, the Testing Lab mode tabs and the Live Traffic view tabs.
 
-### Signature: dispersion strip
+### Signature: model bench
 
-`DispersionStrip({ selectedId, models, checking })`, an SVG 196×44 viewBox shown at 236×53. While availability is being checked, the bands are neutral dashed placeholders with no motion. Once it is known, the ready bands draw in once (600ms, 60ms apart). All bands keep their full colour: the selected band is 3px and the others 1.5px. Unavailable models are dashed (2 3) in their own colour, so state never relies on colour alone. A marker dot springs to the selected band when the model changes. Mono codes LR / DT / ANN label the band ends, and the selected one is bold ink. It is `aria-hidden`: the same facts are in the `role=status` line next to it.
+`ModelBench` heads the Testing Lab. Three columns: copy (title "Model", one-line explanation, a `role=status` line naming the model in use or why none is usable, and "Check model availability"), the dispersion figure (SVG 200×184) and the three options (56px rows, 8px gaps). Each band ends exactly at the vertical centre of its option, so the figure reads as one ray dispersing into the three choices. While availability is being checked, the bands are neutral dashed placeholders with no motion. Once known, ready bands draw in once (600ms, 60ms apart); the selected band is 3px and the others 1.5px; unavailable models are dashed (2 3) in their own colour and their option is dashed and disabled with the reason in text. A marker dot springs to the selected band, and an ink-outlined selection plate glides between options (glide spring). Options are a Base UI radio group (arrow keys move and select). The figure is `aria-hidden`; the options and the status line carry the facts. At ≤1279px the copy moves above the figure; at ≤639px the figure is hidden.
 
 ### Charts
 
@@ -542,6 +548,7 @@ Motion exists to show **arrival, selection, loading and change**. It never decor
 | spring arrive | stiffness 350, damping 40 | New list rows settling |
 
 **What animates:**
+- **Testing Lab moments:** a manual result's ray draws into the answering model's band (150ms + 360ms), then verdict, class, confidence and duration rise in 90ms apart; a new result cross-fades the previous one out (150ms). While analyzing, the button keeps its width with a spinner and the result area shows the shimmer label with skeleton lines. The simulation transport bar animates its layout (220ms) as Stop appears and the main button's label morphs Start → Pause → Resume. The CSV drop zone turns solid ink, lifts to surface-high and nudges its icon 4px up while a file is dragged over it.
 - **Page entrance:** each direct child of the page root rises 8px and fades in (320ms, 40ms stagger) when it is inserted, on navigation or when its data arrives. Re-renders don't replay it (CSS in `globals.css`, `.prism-main > * > *`). Use `PrismReveal` for nested content that needs the same entrance.
 - **Row arrival:** a row that appears after the table or list first rendered gets a one-time selection-surface highlight (1200ms). Rows already present never flash. Use `AnimatedList` for lists, or the `data-arrival` pattern on table rows (see `LiveStreamTable`).
 - **Selection:** the nav plate, tab indicator and model band marker glide with the glide spring. The sidebar animates only when the user collapses or expands it. A saved collapsed state is applied without motion on load.
@@ -622,16 +629,18 @@ Already done: shared loading, empty, error and status states, and new colours.
 - [ ] Draw category bars and the threat timeline with the chart rules (fixed category slots, `prismChartAnimation`, accessible table).
 - [ ] Keep alert-to-request links exact and request text inert.
 
-### Testing Lab — `app/testing/page.tsx`, `testing-lab.tsx`, `manual-analysis.tsx`, `simulation-mode.tsx`, `bulk-staging.tsx`, `bulk-results.tsx`
+### Testing Lab — `app/testing/page.tsx`, `testing-lab.tsx`, `model-bench.tsx`, `manual-analysis.tsx`, `simulation-mode.tsx`, `bulk-staging.tsx`, `bulk-results.tsx`
 
-Already done: side-by-side page heading, sliding indicator on the Manual / Simulation / Bulk tabs.
+Done in the Testing Lab pass (styles under `.tl-*` in `globals.css`; the legacy `.lab-*` rules stay only because Live Traffic, Request detail and Threat Analysis still use some of them).
 
-- [ ] Replace about 30 page-specific buttons (Analyze, Load sample, Start / Pause / Resume / Stop simulation, Recheck, CSV upload and run actions) with `Button`, using `loading` for Analyze and Upload.
-- [ ] Show "Analyzing request…", "Checking sample availability…" and "Validating CSV…" as `LoadingState` / `TextShimmer` instead of plain text.
-- [ ] Present the prediction result with `StatusIndicator` (verdict), mono confidence, and the model band beside the model name.
-- [ ] Count up simulation and bulk-run totals with `NumberTicker` as results are saved, and use the arrival highlight for new simulation result rows.
-- [ ] Rebuild the simulation controls as one control bar (run state, rate, primary action) without changing run, recovery or interruption behaviour.
-- [ ] Render the request editor and stored evidence in `{typography.code}` as plain text.
+- [x] Model bench with the dispersion figure replaces the header picker and the duplicate "Selected model" box.
+- [x] All buttons on `Button` (`loading` for Analyze request and Analyze CSV); links rendered through `Button render={<Link />}`.
+- [x] Analyzing, sample checking and CSV validation use `TextShimmer` / processing `StatusIndicator`, with skeletons in the result area.
+- [x] Prediction result: verdict `StatusIndicator`, class, mono confidence estimate with an ink meter, mono duration, model band + name + provenance.
+- [x] Simulation and bulk totals use `NumberTicker`; the latest six saved simulation predictions arrive through `AnimatedList` from the confirmed live stream.
+- [x] One simulation transport bar (state, rate stepper, morphing primary action, Stop) with unchanged run, recovery and interruption behaviour.
+- [x] Replace-sample confirmation on `AlertDialog` (focus on Keep current text; Replace returns focus to the editor).
+- [x] Request editor and CSV example in `{typography.code}` as plain text; reactive CSV drop zone; bulk results as count strip, observed vs reference-labeled evaluation side by side, row table below.
 
 ### Model Benchmark — `app/benchmark/page.tsx`, `benchmark-dashboard.tsx`
 
@@ -648,5 +657,5 @@ Already done: draw-in on the comparison bars and trend line, shared states.
 - **Tokens → CSS.** Every colour path flattens to `--prism-color-<path>` (for example `colors.status.malicious` → `--prism-color-status-malicious`, `colors.model.lr` → `--prism-color-model-lr`). Light values live on `:root`, dark on `:root.dark`, both in `web/app/globals.css`. Legacy names (`--prism-color-primary`, `-secondary`, `-tertiary`, `-spectrum-*`, `-accent-*`) still exist and map to ink / body / muted / model / neutral roles so un-redesigned pages follow the new palette. New code should use the role names above.
 - **Tailwind 4 / shadcn.** `@theme inline` exposes the aliases: background/foreground = canvas/ink, card = surface-panel, popover = surface-raised, primary = ink, border = hairline, input = control-border, ring = focus ring, radius 6px.
 - **Fonts.** Geist and Geist Mono load through `next/font/google` in `web/app/layout.tsx` (fetched at build time, served locally at runtime). The variables `--prism-font-geist` and `--prism-font-geist-mono` sit on `<html>`.
-- **Component sources.** Copied into the repo under their MIT licences, with source comments: coss ui (button, badge, select, tooltip, empty, skeleton, spinner), Magic UI (number ticker, animated list, animated theme toggler), Motion Primitives (in view, text shimmer). The sliding tab indicator follows the Animate UI tabs behaviour but is rebuilt locally. The only animation dependency is `motion`.
+- **Component sources.** Copied into the repo under their MIT licences, with source comments: coss ui (button, badge, select, tooltip, empty, skeleton, spinner, radio group, alert dialog, number field, progress), Magic UI (number ticker, animated list, animated theme toggler), Motion Primitives (in view, text shimmer, animated group, text morph). The sliding tab indicator follows the Animate UI tabs behaviour but is rebuilt locally. The only animation dependency is `motion`.
 - **Page redesign status.** The shell and shared pieces follow this file. Page bodies keep their earlier layouts with the new colours. The [page adoption checklist](#page-adoption-checklist) lists what each page redesign still has to adopt.
