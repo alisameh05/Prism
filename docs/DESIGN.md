@@ -600,12 +600,17 @@ Each page redesign chat works through its section and ticks every item, or state
 
 ### Overview — `app/page.tsx`, `components/prism/overview-dashboard.tsx`
 
-Already done: count-up KPI tiles (`NumberTicker`), chart draw-in, loading skeleton, shared status labels.
+Done in the Overview pass (styles under `.ov-*` in `globals.css`). The page has two zones: **Observed activity** (model predictions, white panels, "Model predictions" badge) and **Measured benchmark** (held-out test, a ruled plate on the canvas tone with a 3px double hairline and a "Held-out test" badge).
 
-- [ ] Remove 10 eyebrow uses (page heading, "System readiness", "Observed activity", "Predicted attacks", "Evidence · independent…", "Predicted detections").
-- [ ] Replace 14 page-specific buttons (Refresh, Retry, range and source controls, "Open Testing Lab").
-- [ ] Count up the held-out benchmark metrics (macro F1, accuracy) with `NumberTicker`, showing "N/A" without animation when a value is missing.
-- [ ] Build the readiness list from `StatusIndicator` rows and model `Badge`s, with each model's band (`modelIdentity`) beside its name.
+- [x] All eyebrows removed; one `h1` with a side lede (Testing Lab heading pattern).
+- [x] All buttons on `Button` (`loading` on Refresh; links through `Button render={<Link />}`).
+- [x] Readiness is one strip: a large verdict, the selected model and revision, then seven tracker cells (LR, DT, ANN with bands, Service, History, Samples, Evidence). Each cell has a 4px state tick (solid success, striped mock, dashed unavailable), a coss `Tooltip` with the full detail, and the same detail as screen-reader text. Issues and an active simulation are listed under the strip with their routes.
+- [x] Summary values are one ruled strip of large mono readouts (`NumberTicker`), with a malicious-share `Meter`.
+- [x] Time range is a `PrismTabs` row (24h · 7d · 30d · All); model source is `Select`.
+- [x] Request volume is a Recharts area (2px total line, 9% flat fill, `prismChartAnimation`), Fig. 1 caption and data table. An empty history keeps the chart frame (gridlines, dashed zero line) with `Empty` and Open Testing Lab.
+- [x] Attack distribution is a bar list (after Tremor BarList): tinted bars in the fixed category slots grow once (600ms), each row links to Threat Analysis, Fig. 2 caption and data table.
+- [x] Recent alerts are compact log rows in `AnimatedList` (only alerts that arrive after first render highlight), with a confidence `Meter`; they sit beside the measured benchmark.
+- [x] Held-out macro F1 and accuracy count up with `NumberTicker`; missing values show "N/A" with no motion; split, dataset, n and protocol are listed in mono with full values in `title` and screen-reader text.
 
 ### Live Traffic & Request detail — `app/traffic/**`, `traffic-dashboard.tsx`, `request-history-panel.tsx`, `request-detail.tsx`, `simulation-traffic.tsx`, `traffic-shared.tsx`
 
