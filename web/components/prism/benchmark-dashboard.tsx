@@ -1,12 +1,16 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { ArrowDownToLine, CheckCircle2, ChevronRight, CircleX, Info, RefreshCw, TriangleAlert } from 'lucide-react'
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
   LabelList,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Scatter,
   ScatterChart,
@@ -38,17 +42,27 @@ import { modelIdentity } from '@/lib/prism/model-identity'
 import { prismSpring } from '@/lib/prism/motion'
 import { prismChartAnimation } from '@/components/prism/chart-config'
 import { ModelBandSwitch } from '@/components/prism/model-band-switch'
-import { PrismFigureCaption, PrismReveal } from '@/components/prism/shared-ui'
+import { PrismFigureCaption, PrismReveal, PrismTab, PrismTabs } from '@/components/prism/shared-ui'
 import { EmptyState, ErrorState, LoadingState, StatusIndicator, UnavailableState } from '@/components/prism/status-indicator'
 import { NumberTicker } from '@/components/magicui/number-ticker'
 import { Accordion, AccordionItem, AccordionPanel, AccordionTrigger } from '@/components/ui/accordion'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Meter } from '@/components/ui/meter'
 import { cn } from '@/lib/utils'
 
 const FOCUSED_MODEL_STORAGE_KEY = 'prism.benchmark.focusedModel'
+const FOCUSED_STUDY_STORAGE_KEY = 'prism.benchmark.focusedStudy'
+
+/** Short study names for the experiment tabs; the full title heads each study. */
+const studyShortNames: Record<string, string> = {
+  'l2-regularization': 'L2 regularization',
+  'tree-complexity': 'Tree depth',
+  'ann-optimizers': 'Optimizers',
+  'ann-widths': 'Hidden width',
+}
+
+const axisTick = { fill: 'var(--prism-color-chart-axis)', fontSize: 12, fontFamily: 'var(--prism-font-mono)' }
 
 const sections = [
   { id: 'comparison', label: 'Comparison' },
@@ -533,7 +547,12 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
   const ranked = available
     ? [...benchmarkModels].sort((a, b) => (view.models[b.id].validation?.macro_f1 ?? -1) - (view.models[a.id].validation?.macro_f1 ?? -1))
     : [...benchmarkModels]
-  const winnerScore = available ? view.models[recommendedModelIds[0]].validation?.macro_f1 ?? null : null
+  const winnerId = available ? recommendedModelIds[0] : null
+  const winnerScore = winnerId ? view.models[winnerId].validation?.macro_f1 ?? null : null
+  const runnerUp = available && !isTie ? ranked[1] : null
+  const runnerScore = runnerUp ? view.models[runnerUp.id].validation?.macro_f1 : null
+  const margin = isFiniteNumber(winnerScore) && isFiniteNumber(runnerScore) ? winnerScore - runnerScore : null
+  const averagingText = `${split.averaging ?? 'macro'} average over ${view.classes.length} classes`
 
   const headline = !available
     ? 'Recommendation withheld'
@@ -542,7 +561,7 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
       : `${modelName(recommendedModelIds[0])} is recommended`
   const explanation = !available
     ? reason?.message ?? 'Comparable validation macro F1, split membership, protocol and installed trained-model revisions cannot all be verified, so no model is ranked.'
-    : `${isTie ? 'Tied highest' : 'Highest'} validation macro F1 (${showValue(winnerScore)}) of the three models. The held-out test below reports results but never chooses the model.`
+    : `${isTie ? 'Tied highest' : 'Highest'} validation macro F1 of the three models${margin != null && runnerUp ? `, ${margin.toFixed(3)} ahead of ${runnerUp.name}` : ''}. Validation picks the model; the held-out test below reports results but never chooses it.`
 
   return (
     <article className="benchmark-block" aria-labelledby="validation-title">
@@ -554,11 +573,24 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
             {split.sampleCount != null && <> · n={split.sampleCount.toLocaleString()}</>}
           </p>
         </div>
+        <Badge variant="outline">Validation split</Badge>
       </header>
 
-      <div className={cn('benchmark-verdict', !available && 'is-withheld')}>
-        <p className="benchmark-verdict-title">{headline}</p>
-        <p className="benchmark-verdict-detail">{explanation}</p>
+      <div className={cn('bm-race', !available && 'is-withheld')}>
+        <div className="bm-verdict">
+          <p className="bm-verdict-title">
+            {winnerId && !isTie && <BandSwatch modelId={winnerId} />}
+            {headline}
+          </p>
+          {available && (
+            <p className="bm-verdict-score">
+              <span className="bm-verdict-value"><Measured value={winnerScore} kind="ratio" /></span>
+              <span className="bm-verdict-unit">Validation macro F1 · {averagingText} · 0–1</span>
+            </p>
+          )}
+          <p className="bm-verdict-detail">{explanation}</p>
+        </div>
+        {available && <ValidationBars view={view} ranked={ranked} recommendedIds={recommendedModelIds} averagingText={averagingText} />}
       </div>
 
       <div className="prism-table-wrap benchmark-rank-wrap" tabIndex={0} role="region" aria-label="Validation ranking table">
@@ -570,7 +602,7 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
             <tr>
               <th scope="col" className="benchmark-rank-pos">{available ? 'Rank' : <span className="sr-only">Order</span>}</th>
               <th scope="col">Model</th>
-              <th scope="col" className="benchmark-rank-score">Macro F1 <span className="benchmark-unit">0–1</span></th>
+              <th scope="col" className="numeric">Macro F1 <span className="benchmark-unit">0–1</span></th>
               <th scope="col" className="numeric">False-positive rate <span className="benchmark-unit">%</span></th>
               <th scope="col" className="numeric">Attack recall <span className="benchmark-unit">%</span></th>
               <th scope="col" className="numeric">Inference latency <span className="benchmark-unit">ms</span></th>
@@ -591,16 +623,7 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
                       {recommended && <Badge variant="success" size="sm">{isTie ? 'Tied' : 'Recommended'}</Badge>}
                     </span>
                   </th>
-                  <td className="benchmark-rank-score">
-                    <span className="benchmark-score">
-                      <span className="benchmark-score-track" aria-hidden="true">
-                        {isFiniteNumber(score) && (
-                          <span className="benchmark-score-fill" style={{ width: `${Math.max(0, Math.min(1, score)) * 100}%`, background: modelIdentity[model.id].band }} />
-                        )}
-                      </span>
-                      <span className="benchmark-score-value"><Measured value={score} kind="ratio" reason={val?.metric_reasons.macro_f1} /></span>
-                    </span>
-                  </td>
+                  <td className="numeric benchmark-rank-score">{isFiniteNumber(score) ? showValue(score) : <NotAvailable reason={val?.metric_reasons.macro_f1} />}</td>
                   <td className="numeric">{isFiniteNumber(val?.false_positive_rate) ? showPercent(val?.false_positive_rate) : <NotAvailable reason={val?.metric_reasons.false_positive_rate} />}</td>
                   <td className="numeric">{isFiniteNumber(val?.attack_recall) ? showPercent(val?.attack_recall) : <NotAvailable reason={val?.metric_reasons.attack_recall} />}</td>
                   <td className="numeric">{isFiniteNumber(val?.inference_latency_ms) ? showValue(val?.inference_latency_ms, 2) : <NotAvailable reason={val?.metric_reasons.inference_latency_ms} />}</td>
@@ -611,10 +634,72 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
         </table>
       </div>
       <PrismFigureCaption figure="1">
-        <span>— Validation macro F1 ({split.averaging ?? 'macro'} average over {view.classes.length} classes, 0–1){available ? ', ranked high to low' : ''}.</span>
+        <span>— Validation macro F1 ({averagingText}, 0–1){available ? ', ranked high to low' : ''}; validation split{split.sampleCount != null ? `, n=${split.sampleCount.toLocaleString()}` : ''}.</span>
         <span>FPR = legitimate predicted malicious; attack recall = malicious predicted malicious.</span>
       </PrismFigureCaption>
     </article>
+  )
+}
+
+/** Fig. 1 — the ranked validation race: one bar per model in its band, the recommended one at full strength. */
+function ValidationBars({
+  view,
+  ranked,
+  recommendedIds,
+  averagingText,
+}: {
+  view: BenchmarkView
+  ranked: Array<(typeof benchmarkModels)[number]>
+  recommendedIds: BenchmarkModelId[]
+  averagingText: string
+}) {
+  const data = ranked.flatMap((model) => {
+    const value = view.models[model.id].validation?.macro_f1
+    return isFiniteNumber(value) ? [{ id: model.id, name: model.name, value, label: value.toFixed(3) }] : []
+  })
+  if (data.length === 0) return null
+
+  const ModelTick = (props: { x?: number | string; y?: number | string; payload?: { value?: string } }) => {
+    const entry = data.find((item) => item.name === props.payload?.value)
+    const recommended = entry ? recommendedIds.includes(entry.id) : false
+    return (
+      <text x={Number(props.x) - 10} y={Number(props.y)} dy={4} textAnchor="end" fontSize={13.5} fontWeight={recommended ? 650 : 500} fill={recommended ? 'var(--prism-color-ink)' : 'var(--prism-color-body)'}>
+        {props.payload?.value}
+      </text>
+    )
+  }
+
+  return (
+    <figure className="bm-bars-figure">
+      <div
+        className="bm-bars"
+        style={{ height: data.length * 52 + 36 }}
+        role="img"
+        aria-label={`Validation macro F1, ${averagingText}, on a 0 to 1 scale, ranked: ${data.map((item) => `${item.name} ${item.label}`).join(', ')}. Exact values are in the table below.`}
+      >
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 60, bottom: 4, left: 4 }} barCategoryGap="30%">
+            <CartesianGrid stroke="var(--prism-color-chart-grid)" horizontal={false} />
+            <XAxis
+              type="number"
+              domain={[0, 1]}
+              ticks={[0, 0.25, 0.5, 0.75, 1]}
+              tickFormatter={(value) => Number(value).toFixed(2)}
+              tickLine={false}
+              axisLine={{ stroke: 'var(--prism-color-hairline-strong)' }}
+              tick={axisTick}
+            />
+            <YAxis type="category" dataKey="name" width={196} tickLine={false} axisLine={false} interval={0} tick={ModelTick} />
+            <Bar dataKey="value" {...prismChartAnimation} radius={[0, 4, 4, 0]}>
+              {data.map((item) => (
+                <Cell key={item.id} fill={modelIdentity[item.id].band} fillOpacity={recommendedIds.includes(item.id) ? 1 : 0.55} />
+              ))}
+              <LabelList dataKey="label" position="right" offset={10} fill="var(--prism-color-ink)" fontSize={13} fontWeight={600} fontFamily="var(--prism-font-mono)" />
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </figure>
   )
 }
 
@@ -622,12 +707,17 @@ function ValidationRecommendation({ view }: { view: BenchmarkView }) {
    Comparison · held-out test (Fig. 2 dot plot, per-model cards, exact values)
    ------------------------------------------------------------------------------------------ */
 
+/** Every held-out metric in one figure; the two error rates sit below a divider because lower is better. */
 const testMetricRows = [
-  { key: 'accuracy', label: 'Accuracy', averagingKey: null },
-  { key: 'precision', label: 'Precision', averagingKey: 'precision' },
-  { key: 'recall', label: 'Recall', averagingKey: 'recall' },
-  { key: 'f1', label: 'F1', averagingKey: 'f1' },
+  { key: 'accuracy', label: 'Accuracy', averagingKey: null, lowerIsBetter: false },
+  { key: 'precision', label: 'Precision', averagingKey: 'precision', lowerIsBetter: false },
+  { key: 'recall', label: 'Recall', averagingKey: 'recall', lowerIsBetter: false },
+  { key: 'f1', label: 'F1', averagingKey: 'f1', lowerIsBetter: false },
+  { key: 'weighted_f1', label: 'Weighted F1', averagingKey: null, lowerIsBetter: false },
+  { key: 'attack_false_positive_rate', label: 'Attack FPR', averagingKey: null, lowerIsBetter: true },
+  { key: 'attack_false_negative_rate', label: 'Attack FNR', averagingKey: null, lowerIsBetter: true },
 ] as const
+const firstLowerRow = testMetricRows.findIndex((row) => row.lowerIsBetter)
 
 const laneOffset: Record<BenchmarkModelId, number> = { logistic_regression: -0.24, decision_tree: 0, ann: 0.24 }
 
@@ -653,7 +743,10 @@ function heldOutAveraging(view: BenchmarkView) {
 
 function HeldOutDotPlot({ view }: { view: BenchmarkView }) {
   const averaging = heldOutAveraging(view)
-  const rowLabels = testMetricRows.map((row) => (row.averagingKey ? formatAveragingLabel(row.label, averaging?.[row.averagingKey]) : row.label))
+  const rowLabels = testMetricRows.map((row) => {
+    const label = row.averagingKey ? formatAveragingLabel(row.label, averaging?.[row.averagingKey]) : row.label
+    return row.lowerIsBetter ? `${label} (lower is better)` : label
+  })
 
   const series = benchmarkModels.map(({ id, name }) => {
     const metrics = view.models[id].heldOut?.result?.metrics
@@ -664,7 +757,7 @@ function HeldOutDotPlot({ view }: { view: BenchmarkView }) {
     return { id, name, points }
   })
 
-  const height = testMetricRows.length * 66 + 44
+  const height = testMetricRows.length * 56 + 44
 
   return (
     <figure className="benchmark-figure">
@@ -687,7 +780,7 @@ function HeldOutDotPlot({ view }: { view: BenchmarkView }) {
               tickFormatter={(value) => `${Math.round(Number(value) * 100)}%`}
               tickLine={false}
               axisLine={{ stroke: 'var(--prism-color-hairline-strong)' }}
-              tick={{ fill: 'var(--prism-color-chart-axis)', fontSize: 12, fontFamily: 'var(--prism-font-mono)' }}
+              tick={axisTick}
             />
             <YAxis
               type="number"
@@ -696,12 +789,15 @@ function HeldOutDotPlot({ view }: { view: BenchmarkView }) {
               ticks={testMetricRows.map((_, index) => index)}
               reversed
               interval={0}
-              width={136}
+              width={208}
               tickLine={false}
               axisLine={false}
               tickFormatter={(value) => rowLabels[Number(value)] ?? ''}
               tick={{ fill: 'var(--prism-color-body)', fontSize: 13 }}
             />
+            {firstLowerRow > 0 && (
+              <ReferenceLine y={firstLowerRow - 0.5} stroke="var(--prism-color-hairline-strong)" strokeDasharray="4 4" ifOverflow="extendDomain" />
+            )}
             {series.map((s) => (
               <Scatter
                 key={s.id}
@@ -735,64 +831,9 @@ function HeldOutDotPlot({ view }: { view: BenchmarkView }) {
         ))}
       </ul>
       <PrismFigureCaption figure="2">
-        <span>— Held-out test metrics, percent (full 0–100% scale), same frozen test split for all three.</span>
+        <span>— Held-out test metrics, percent (full 0–100% scale); precision, recall and F1 use {averaging?.f1 ?? 'macro'} averaging; same frozen test split for all three. Error rates below the dashed line: lower is better.</span>
       </PrismFigureCaption>
     </figure>
-  )
-}
-
-function HeldOutCards({ view }: { view: BenchmarkView }) {
-  return (
-    <div className="benchmark-cards" aria-label="Held-out results per model">
-      {benchmarkModels.map(({ id, name }) => {
-        const entry = view.models[id]
-        const heldOut = entry.heldOut
-        const result = heldOut?.result ?? null
-        const cue = statusCue(heldOut?.status ?? 'unavailable')
-        const averaging = result?.protocol?.averaging
-        const revisionMismatch =
-          entry.status.installed_revision &&
-          entry.status.evidence_revision &&
-          entry.status.installed_revision !== entry.status.evidence_revision
-
-        return (
-          <article key={id} className="benchmark-card">
-            <header className="benchmark-card-head">
-              <span className="benchmark-model-label">
-                <BandSwatch modelId={id} />
-                <strong>{name}</strong>
-              </span>
-              <StatusIndicator status={cue.tone} label={cue.label} compact />
-            </header>
-            <p className="benchmark-card-meta">
-              {entry.status.source === 'trained' ? 'Trained' : 'Unverified source'} · <Revision value={entry.status.evidence_revision} />
-              {revisionMismatch && <> · installed <Revision value={entry.status.installed_revision} /></>}
-            </p>
-            {result ? (
-              <dl className="benchmark-card-metrics">
-                {testMetricRows.map((row) => {
-                  const value = result.metrics[row.key]
-                  const label = row.averagingKey ? formatAveragingLabel(row.label, averaging?.[row.averagingKey]) : row.label
-                  return (
-                    <div key={row.key}>
-                      <dt>{label}</dt>
-                      <dd>
-                        <Measured value={value} kind="percent" reason={result.metric_reasons[row.key]} />
-                      </dd>
-                      {isFiniteNumber(value) && <Meter value={value} label={`${name} ${label}, percent`} />}
-                    </div>
-                  )
-                })}
-              </dl>
-            ) : (
-              <p className="benchmark-card-unavailable">
-                {heldOut?.reason?.message ?? 'Held-out summary unavailable for this classifier.'}
-              </p>
-            )}
-          </article>
-        )
-      })}
-    </div>
   )
 }
 
@@ -804,7 +845,7 @@ function HeldOutTable({ view }: { view: BenchmarkView }) {
         <caption className="sr-only">Exact held-out test values for each model. Unavailable metrics are N/A with their reason.</caption>
         <thead>
           <tr>
-            <th scope="col">Model</th>
+            <th scope="col">Model · evidence</th>
             <th scope="col" className="numeric">Accuracy <span className="benchmark-unit">%</span></th>
             <th scope="col" className="numeric">{formatAveragingLabel('Precision', averaging?.precision)} <span className="benchmark-unit">%</span></th>
             <th scope="col" className="numeric">{formatAveragingLabel('Recall', averaging?.recall)} <span className="benchmark-unit">%</span></th>
@@ -816,10 +857,24 @@ function HeldOutTable({ view }: { view: BenchmarkView }) {
         </thead>
         <tbody>
           {benchmarkModels.map((model) => {
-            const test = view.models[model.id].heldOut?.result
+            const entry = view.models[model.id]
+            const test = entry.heldOut?.result
+            const cue = statusCue(entry.heldOut?.status ?? 'unavailable')
+            const revisionMismatch =
+              entry.status.installed_revision && entry.status.evidence_revision && entry.status.installed_revision !== entry.status.evidence_revision
             return (
               <tr key={model.id}>
-                <th scope="row"><span className="benchmark-model-label"><BandSwatch modelId={model.id} />{model.name}</span></th>
+                <th scope="row">
+                  <span className="benchmark-model-label"><BandSwatch modelId={model.id} />{model.name}</span>
+                  <span className="bm-row-rev">
+                    <StatusIndicator status={cue.tone} label={cue.label} compact />
+                    <small>
+                      {entry.status.source === 'trained' ? 'Trained' : 'Unverified source'} · <Revision value={entry.status.evidence_revision} />
+                      {revisionMismatch && <> · installed <Revision value={entry.status.installed_revision} /></>}
+                    </small>
+                  </span>
+                  {!test && entry.heldOut?.reason && <small className="benchmark-cell-note is-start">{entry.heldOut.reason.message}</small>}
+                </th>
                 <MetricCell formatted={showPercent(test?.metrics.accuracy)} reason={test?.metric_reasons.accuracy} />
                 <MetricCell formatted={showPercent(test?.metrics.precision)} reason={test?.metric_reasons.precision} />
                 <MetricCell formatted={showPercent(test?.metrics.recall)} reason={test?.metric_reasons.recall} />
@@ -849,6 +904,7 @@ function HeldOutComparison({ view }: { view: BenchmarkView }) {
             {view.heldOutComparison.status !== 'current' && <> · comparison {view.heldOutComparison.status}</>}
           </p>
         </div>
+        <Badge variant="outline">Held-out test</Badge>
       </header>
 
       {view.heldOutComparison.chartComparable ? (
@@ -863,7 +919,6 @@ function HeldOutComparison({ view }: { view: BenchmarkView }) {
         />
       )}
 
-      <HeldOutCards view={view} />
       <HeldOutTable view={view} />
 
       <dl className="benchmark-definitions">
@@ -1022,9 +1077,48 @@ function ConfusionMatrix({
   attackFnrReason?: BenchmarkReason
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const tableRef = useRef<HTMLTableElement>(null)
   const revealed = useInView(ref, { once: true, margin: '0px 0px -15% 0px' })
   const delays = useMemo(() => cellDelays(matrix), [matrix])
   const zeroSupportReasons = Object.entries(matrix.row_share_reasons)
+  const size = matrix.class_ids.length
+  // One cell is in the tab order (roving focus); arrow keys move between cells.
+  const [rovingCell, setRovingCell] = useState({ r: 0, c: 0 })
+  // The cell being pointed at or focused: its row and column stay lit, the rest of the grid steps back.
+  const [activeCell, setActiveCell] = useState<{ r: number; c: number } | null>(null)
+
+  const focusCell = (r: number, c: number) => {
+    const next = { r: Math.max(0, Math.min(size - 1, r)), c: Math.max(0, Math.min(size - 1, c)) }
+    setRovingCell(next)
+    tableRef.current?.querySelector<HTMLElement>(`[data-cell="${next.r}:${next.c}"]`)?.focus()
+  }
+
+  const onCellKeyDown = (event: KeyboardEvent<HTMLTableCellElement>, r: number, c: number) => {
+    const moves: Record<string, [number, number]> = {
+      ArrowRight: [r, c + 1],
+      ArrowLeft: [r, c - 1],
+      ArrowDown: [r + 1, c],
+      ArrowUp: [r - 1, c],
+      Home: [r, 0],
+      End: [r, size - 1],
+    }
+    const target = moves[event.key]
+    if (!target) return
+    event.preventDefault()
+    focusCell(target[0], target[1])
+  }
+
+  const readout = (() => {
+    if (!activeCell) return null
+    const actual = classLabel(classes, matrix.class_ids[activeCell.r])
+    const predicted = classLabel(classes, matrix.class_ids[activeCell.c])
+    const count = matrix.counts[activeCell.r]?.[activeCell.c] ?? 0
+    const share = matrix.row_shares[activeCell.r]?.[activeCell.c] ?? null
+    const shareText = share === null ? 'row share N/A' : `${(share * 100).toFixed(1)}% of actual ${actual}`
+    return activeCell.r === activeCell.c
+      ? { lead: `Actual ${actual}, predicted correctly:`, value: `${count.toLocaleString()} rows`, share: shareText }
+      : { lead: `Actual ${actual}, predicted as ${predicted}:`, value: `${count.toLocaleString()} rows`, share: shareText }
+  })()
 
   return (
     <figure className="benchmark-figure benchmark-matrix-figure">
@@ -1033,7 +1127,13 @@ function ConfusionMatrix({
         <p className="benchmark-block-split">Actual class in rows · predicted class in columns · each cell shows count and row share</p>
       </div>
       <div ref={ref} className="prism-table-wrap benchmark-matrix-wrap" tabIndex={0} role="region" aria-label={`Confusion matrix for ${modelName(modelId)}`}>
-        <table key={modelId} className={cn('benchmark-matrix', revealed && 'is-revealed')}>
+        <table
+          key={modelId}
+          ref={tableRef}
+          className={cn('benchmark-matrix', revealed && 'is-revealed')}
+          data-active={activeCell ? '' : undefined}
+          onPointerLeave={() => setActiveCell(null)}
+        >
           <caption className="sr-only">
             {modelName(modelId)} held-out confusion matrix. Rows are actual classes, columns are predicted classes. Each cell gives the count and the percentage of its actual row.
           </caption>
@@ -1043,11 +1143,11 @@ function ConfusionMatrix({
                 <span>Actual</span>
                 <span aria-hidden="true">↓ / Predicted →</span>
               </th>
-              {matrix.class_ids.map((classId) => {
+              {matrix.class_ids.map((classId, columnIndex) => {
                 const full = classLabel(classes, classId)
                 const short = shortClassLabels[classId] ?? full
                 return (
-                  <th scope="col" key={classId} title={full}>
+                  <th scope="col" key={classId} title={full} data-cross={activeCell?.c === columnIndex ? '' : undefined}>
                     {short === full ? full : <><span aria-hidden="true">{short}</span><span className="sr-only">Predicted {full}</span></>}
                   </th>
                 )
@@ -1060,16 +1160,27 @@ function ConfusionMatrix({
               const rowShares = matrix.row_shares[rowIndex] ?? []
               return (
                 <tr key={actualId}>
-                  <th scope="row">{classLabel(classes, actualId)}</th>
+                  <th scope="row" data-cross={activeCell?.r === rowIndex ? '' : undefined}>{classLabel(classes, actualId)}</th>
                   {matrix.class_ids.map((predictedId, columnIndex) => {
                     const count = rowCounts[columnIndex] ?? 0
                     const share = rowShares[columnIndex] ?? null
+                    const inCross = activeCell !== null && (activeCell.r === rowIndex || activeCell.c === columnIndex)
                     return (
                       <td
                         key={predictedId}
+                        data-cell={`${rowIndex}:${columnIndex}`}
                         data-bucket={matrixBucket(share)}
+                        data-cross={inCross ? '' : undefined}
                         className={rowIndex === columnIndex ? 'is-diagonal' : undefined}
                         style={{ '--cell-delay': `${delays.get(`${rowIndex}:${columnIndex}`) ?? 0}ms` } as CSSProperties}
+                        tabIndex={rovingCell.r === rowIndex && rovingCell.c === columnIndex ? 0 : -1}
+                        onPointerEnter={() => setActiveCell({ r: rowIndex, c: columnIndex })}
+                        onFocus={() => {
+                          setRovingCell({ r: rowIndex, c: columnIndex })
+                          setActiveCell({ r: rowIndex, c: columnIndex })
+                        }}
+                        onBlur={() => setActiveCell(null)}
+                        onKeyDown={(event) => onCellKeyDown(event, rowIndex, columnIndex)}
                       >
                         <strong>{count.toLocaleString()}</strong>
                         <span>{share === null ? 'N/A' : `${(share * 100).toFixed(1)}%`}</span>
@@ -1082,6 +1193,15 @@ function ConfusionMatrix({
           </tbody>
         </table>
       </div>
+      <p className="bm-matrix-readout" aria-hidden="true">
+        {readout ? (
+          <>
+            <span>{readout.lead}</span> <strong>{readout.value}</strong> <span className="bm-matrix-readout-share">· {readout.share}</span>
+          </>
+        ) : (
+          <span className="is-hint">Point at or focus a cell to read it in words. Correct predictions are outlined on the diagonal.</span>
+        )}
+      </p>
       <div className="benchmark-matrix-foot">
         <ul className="benchmark-matrix-scale" aria-label="Cell shade key: share of the actual row">
           {[['0', '0%'], ['1', '≤25%'], ['2', '≤50%'], ['3', '≤75%'], ['4', '≤100%'], ['na', 'N/A']].map(([bucket, label]) => (
@@ -1657,19 +1777,12 @@ function lossCurves(record: BenchmarkExperimentRecord) {
 
 function DatasetPreparationSection({ view }: { view: BenchmarkView }) {
   const prep = view.datasetPreparation
-  const cue = statusCue(prep.status)
   const record = prep.record
   const prepFacts = record ? datasetPrepFacts(record) : null
 
   return (
-    <div className="benchmark-subsection benchmark-prep">
-      <div className="benchmark-subhead is-row">
-        <div>
-          <h3 className="benchmark-block-title">Can these scores be trusted?</h3>
-          <p className="benchmark-block-split">Four questions about the data, answered from the recorded evidence. Open one to see why it matters.</p>
-        </div>
-        <StatusIndicator status={cue.tone} label={cue.label} compact />
-      </div>
+    <div className="benchmark-prep">
+      <p className="bm-fold-lede">Four questions about the data, answered from the recorded evidence. Open one to see why it matters.</p>
       {!record || !prepFacts ? (
         <UnavailableState
           title="Dataset preparation record unavailable"
@@ -1992,11 +2105,8 @@ function EvidenceLibrary({
   onDownload: (file: BenchmarkEvidenceFile) => void
 }) {
   return (
-    <div className="benchmark-subsection">
-      <div className="benchmark-subhead">
-        <h3 className="benchmark-block-title">Local evidence library</h3>
-        <p className="benchmark-block-split">Notebooks, scripts and exported results behind every number on this page, grouped by study</p>
-      </div>
+    <div className="bm-library">
+      <p className="bm-fold-lede">Notebooks, scripts and exported results behind every number on this page, grouped by study.</p>
 
       {files.length === 0 ? (
         <UnavailableState
@@ -2062,99 +2172,145 @@ function ExperimentsPanel({
   onDownload: (file: BenchmarkEvidenceFile) => void
 }) {
   const filesById = useMemo(() => new Map(view.files.map((file) => [file.file_id, file])), [view.files])
-  // Opens on the model focused when the page loaded; after that the operator decides.
-  const [openGroups, setOpenGroups] = useState<string[]>(() => [focusedModel])
 
-  const groups = benchmarkModels.map((model) => {
-    const items = view.experiments.records.filter((entry) => entry.record?.model_id === model.id)
-    const indexedProtocols = new Set(items.map((entry) => entry.record?.protocol))
-    const missing = fourMathStudies.filter((study) => (study.models as readonly string[]).includes(model.id) && !indexedProtocols.has(study.protocol))
-    return { ...model, items, missing }
-  })
+  // Studies in model order (LR, DT, ANN), then any record that could not be read.
+  const ordered = benchmarkModels.flatMap((model) => view.experiments.records.filter((entry) => entry.record?.model_id === model.id))
   const unassigned = view.experiments.records.filter((entry) => !entry.record)
+  const studies = [...ordered, ...unassigned]
+  const missing = benchmarkModels.flatMap((model) => {
+    const indexed = new Set(ordered.filter((entry) => entry.record?.model_id === model.id).map((entry) => entry.record?.protocol))
+    return fourMathStudies
+      .filter((study) => (study.models as readonly string[]).includes(model.id) && !indexed.has(study.protocol))
+      .map((study) => ({ model, study }))
+  })
 
-  // Figures continue the page numbering (Fig. 1–3 above) in reading order.
-  const figureNumbers = new Map<string, string>()
-  let next = 4
-  for (const group of groups) {
-    for (const entry of group.items) {
-      if (!entry.record) continue
-      const curves = lossCurves(entry.record)
-      if (curves.training || curves.validation) figureNumbers.set(entry.id, String(next++))
+  // Opens on the study saved for this tab, else the first study of the model focused when the page loaded.
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.sessionStorage.getItem(FOCUSED_STUDY_STORAGE_KEY) : null
+      if (saved && studies.some((entry) => entry.id === saved)) return saved
+    } catch {
+      // Ignore storage failures.
+    }
+    return (ordered.find((entry) => entry.record?.model_id === focusedModel) ?? studies[0])?.id ?? null
+  })
+  const selected = studies.find((entry) => entry.id === selectedId) ?? studies[0] ?? null
+
+  const selectStudy = (id: string) => {
+    setSelectedId(id)
+    try {
+      window.sessionStorage.setItem(FOCUSED_STUDY_STORAGE_KEY, id)
+    } catch {
+      // Ignore storage failures.
     }
   }
+
+  // Figures continue the page numbering (Fig. 1–3 above) in tab order.
+  const figureNumbers = new Map<string, string>()
+  let next = 4
+  for (const entry of ordered) {
+    if (!entry.record) continue
+    const curves = lossCurves(entry.record)
+    if (curves.training || curves.validation) figureNumbers.set(entry.id, String(next++))
+  }
+
+  const prepFacts = view.datasetPreparation.record ? datasetPrepFacts(view.datasetPreparation.record) : null
+  const prepCue = statusCue(view.datasetPreparation.status)
+  const passed = prepFacts ? prepFacts.checks.filter((check) => check.ok === true).length : 0
+  const prepSummary = prepFacts ? `${passed} of ${prepFacts.checks.length} checks pass` : 'Not recorded'
+  const unavailableFiles = view.files.filter((file) => file.availability !== 'available' || !file.url).length
+  const librarySummary = view.files.length === 0
+    ? 'No indexed files'
+    : `${view.files.length} files · ${unavailableFiles === 0 ? 'all available' : `${unavailableFiles} unavailable`}`
 
   return (
     <section id="experiments" className="benchmark-section benchmark-anchor" aria-labelledby="experiments-title">
       <header className="benchmark-section-head">
         <div>
           <h2 id="experiments-title" className="benchmark-section-title">Experiments & evidence</h2>
-          <p className="benchmark-section-description">Controlled studies per model, the dataset preparation behind every split, and the local files that reproduce each number.</p>
+          <p className="benchmark-section-description">One controlled study at a time: what was changed, what it did to validation macro F1, and the loss curve behind it. The data checks and the files that reproduce every number are folded below.</p>
         </div>
       </header>
 
-      {view.experiments.records.length === 0 && (
+      {studies.length === 0 ? (
         <UnavailableState
           title="Experiment records unavailable"
           detail={view.experiments.reason?.message ?? 'No controlled mathematical study records are indexed in this benchmark artifact.'}
         />
-      )}
-
-      <Accordion multiple value={openGroups} onValueChange={(value) => setOpenGroups(value as string[])} className="benchmark-accordion">
-        {groups.map((group) => {
-          const counts = group.items.reduce<Record<EvidenceStatus, number>>((acc, entry) => ({ ...acc, [entry.status]: acc[entry.status] + 1 }), { current: 0, historical: 0, unavailable: 0 })
-          const summary = [
-            `${group.items.length} ${group.items.length === 1 ? 'experiment' : 'experiments'}`,
-            counts.current ? `${counts.current} current` : null,
-            counts.historical ? `${counts.historical} historical` : null,
-            group.missing.length ? `${group.missing.length} not indexed` : null,
-          ].filter(Boolean).join(' · ')
-          return (
-            <AccordionItem key={group.id} value={group.id}>
-              <AccordionTrigger>
-                <span className="benchmark-model-label">
-                  <BandSwatch modelId={group.id} />
-                  <span className="benchmark-accordion-name">{group.name}</span>
-                </span>
-                <span className="benchmark-accordion-summary">{summary}</span>
-              </AccordionTrigger>
-              <AccordionPanel>
-                {group.items.length > 0 && (
-                  <div className="benchmark-experiment-list xp-list">
-                    {group.items.map((entry) => (
-                      <ExperimentScorecard key={entry.id} item={entry} figure={figureNumbers.get(entry.id) ?? null} filesById={filesById} fileStates={fileStates} onDownload={onDownload} />
-                    ))}
-                  </div>
-                )}
-                {group.missing.length > 0 && (
-                  <ul className="benchmark-missing-studies">
-                    {group.missing.map((study) => (
-                      <li key={study.protocol}>
-                        <StatusIndicator status="unknown" label="Not indexed" compact />
-                        <span><strong>{study.title}</strong> · {study.variable} · protocol {study.protocol}. Not indexed in this bundle; rerun its study script to restore it.</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {group.items.length === 0 && group.missing.length === 0 && (
-                  <p className="benchmark-experiment-note">No experiment records for this model in the installed bundle.</p>
-                )}
-              </AccordionPanel>
-            </AccordionItem>
-          )
-        })}
-      </Accordion>
-
-      {unassigned.length > 0 && (
-        <div className="benchmark-experiment-list xp-list">
-          {unassigned.map((entry) => (
-            <ExperimentScorecard key={entry.id} item={entry} figure={null} filesById={filesById} fileStates={fileStates} onDownload={onDownload} />
-          ))}
+      ) : (
+        <div className="benchmark-panel bm-studies">
+          <div className="bm-study-tabs">
+            <PrismTabs label="Experiments">
+              {studies.map((entry) => {
+                const record = entry.record
+                const name = record ? studyShortNames[record.protocol] ?? humanizeKey(record.protocol) : `Experiment ${entry.id}`
+                return (
+                  <PrismTab
+                    key={entry.id}
+                    id={`study-tab-${entry.id}`}
+                    aria-controls="study-panel"
+                    selected={entry.id === selected?.id}
+                    onClick={() => selectStudy(entry.id)}
+                  >
+                    {record && <BandSwatch modelId={record.model_id} />}
+                    <span>{name}</span>
+                    {record && <span className="bm-study-code">{modelIdentity[record.model_id].code}</span>}
+                    {record && <span className="sr-only">, {modelName(record.model_id)}</span>}
+                  </PrismTab>
+                )
+              })}
+            </PrismTabs>
+          </div>
+          {selected && (
+            <div id="study-panel" role="tabpanel" aria-labelledby={`study-tab-${selected.id}`} className="bm-study-panel">
+              <ExperimentScorecard
+                key={selected.id}
+                item={selected}
+                figure={figureNumbers.get(selected.id) ?? null}
+                filesById={filesById}
+                fileStates={fileStates}
+                onDownload={onDownload}
+              />
+            </div>
+          )}
+          {missing.length > 0 && (
+            <ul className="benchmark-missing-studies">
+              {missing.map(({ model, study }) => (
+                <li key={`${model.id}-${study.protocol}`}>
+                  <StatusIndicator status="unknown" label="Not indexed" compact />
+                  <span><strong>{study.title}</strong> · {model.name} · {study.variable} · protocol {study.protocol}. Not indexed in this bundle; rerun its study script to restore it.</span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
-      <PrismReveal><DatasetPreparationSection view={view} /></PrismReveal>
-      <PrismReveal><EvidenceLibrary files={view.files} fileStates={fileStates} onDownload={onDownload} /></PrismReveal>
+      <Accordion multiple className="bm-folds">
+        <AccordionItem value="prep">
+          <AccordionTrigger>
+            <span className="bm-fold-title">Can these scores be trusted?</span>
+            <span className="bm-fold-meta">
+              <span className="benchmark-accordion-summary">{prepSummary}</span>
+              <StatusIndicator status={prepCue.tone} label={prepCue.label} compact />
+            </span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <DatasetPreparationSection view={view} />
+          </AccordionPanel>
+        </AccordionItem>
+        <AccordionItem value="files">
+          <AccordionTrigger>
+            <span className="bm-fold-title">Local evidence library</span>
+            <span className="bm-fold-meta">
+              <span className="benchmark-accordion-summary">{librarySummary}</span>
+            </span>
+          </AccordionTrigger>
+          <AccordionPanel>
+            <EvidenceLibrary files={view.files} fileStates={fileStates} onDownload={onDownload} />
+          </AccordionPanel>
+        </AccordionItem>
+      </Accordion>
     </section>
   )
 }
@@ -2211,7 +2367,7 @@ export function BenchmarkDashboardView({
         <div className="benchmark-panel">
           <ValidationRecommendation view={view} />
         </div>
-        <PrismReveal className="benchmark-panel"><HeldOutComparison view={view} /></PrismReveal>
+        <PrismReveal className="benchmark-panel bm-plate"><HeldOutComparison view={view} /></PrismReveal>
         <PrismReveal className="benchmark-panel"><ComputePanel view={view} /></PrismReveal>
       </section>
 
@@ -2365,12 +2521,12 @@ export function BenchmarkDashboard() {
     <div ref={rootRef} className="page-stack benchmark-page">
       <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
 
-      <header className="page-heading benchmark-heading">
-        <div>
-          <h1 tabIndex={-1}>Benchmark evidence</h1>
-          <p className="benchmark-lede">Three models trained from scratch, chosen on validation and reported on one frozen held-out test.</p>
+      <header className="page-heading ov-heading benchmark-heading">
+        <h1 tabIndex={-1}>Benchmark evidence</h1>
+        <p className="ov-lede">Three models trained from scratch, chosen on validation and reported on one frozen held-out test.</p>
+        <div className="ov-heading-actions">
+          <StatusIndicator status={pageStatus.tone} label={pageStatus.label} />
         </div>
-        <StatusIndicator status={pageStatus.tone} label={pageStatus.label} />
       </header>
 
       {loading && !view && (
