@@ -2,11 +2,17 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { ArrowLeft, ExternalLink, WrapText } from 'lucide-react'
+import { ArrowLeft, ArrowRight, WrapText } from 'lucide-react'
 import { ErrorState, LoadingState, StatusIndicator, UnavailableState } from '@/components/prism/status-indicator'
 import {
-  formatTrafficFullTimestamp, formatTrafficTimestamp, modeLabels, TrafficVerdictBadge,
+  formatTrafficFullTimestamp, formatTrafficTimestamp, MockTag, ModelMark, modeLabels, modelLabel,
 } from '@/components/prism/traffic-shared'
+import { Button } from '@/components/ui/button'
+import { Meter } from '@/components/ui/meter'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Toggle } from '@/components/ui/toggle'
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip'
+import { shortRevision } from '@/lib/prism/model-identity'
 import {
   isOpaqueId, readRequestDetail, RequestHistoryError, type SavedRequestDetail,
 } from '@/lib/prism/request-history'
@@ -27,6 +33,12 @@ function safeTrafficReturnQuery(raw: string | undefined) {
   return filtered.toString()
 }
 
+function BackLink({ href, label }: { href: string; label: string }) {
+  return <Button variant="ghost" size="sm" className="tr-back" render={<Link href={href} />}>
+    <ArrowLeft aria-hidden="true" />{label}
+  </Button>
+}
+
 function DetailStateShell({
   returnHref,
   returnLabel,
@@ -38,14 +50,90 @@ function DetailStateShell({
   title: string
   children: ReactNode
 }) {
-  return <div className="page-stack traffic-page">
-    <header className="traffic-detail-header">
-      <Link className="traffic-back-link" href={returnHref}><ArrowLeft aria-hidden="true" />{returnLabel}</Link>
-      <p className="eyebrow">REQUEST DETAIL</p>
+  return <div className="page-stack tr-page tr-detail">
+    <header className="tr-detail-head">
+      <BackLink href={returnHref} label={returnLabel} />
       <h1 tabIndex={-1}>{title}</h1>
     </header>
-    <div className="traffic-panel traffic-state">{children}</div>
+    <div className="tr-panel tr-state">{children}</div>
   </div>
+}
+
+function Revision({ value }: { value: string }) {
+  return <Tooltip>
+    <TooltipTrigger render={<span className="tr-mono tr-revision" />}>
+      <span aria-hidden="true">{shortRevision(value)}</span>
+      <span className="sr-only">Revision {value}</span>
+    </TooltipTrigger>
+    <TooltipPopup side="top" className="tr-model-tooltip"><span className="tr-mono">{value}</span></TooltipPopup>
+  </Tooltip>
+}
+
+type SummaryFacts = {
+  detail: SavedRequestDetail
+  isMock: boolean
+  predictedClass: string
+  attackCategory: string
+  confidence: string
+}
+
+function Provenance({ detail, isMock }: { detail: SavedRequestDetail; isMock: boolean }) {
+  const { summary } = detail
+  return <dl className="tr-provenance">
+    <div className="tr-provenance-model">
+      <dt className="sr-only">Model</dt>
+      <dd>
+        <ModelMark modelId={summary.model_id} name={summary.model_name} version={summary.model_version} source={summary.source} />
+        <strong>{summary.model_name || modelLabel(summary.model_id)}</strong>
+      </dd>
+    </div>
+    <div><dt>Revision</dt><dd><Revision value={summary.model_version} /></dd></div>
+    <div><dt>Provider</dt><dd>{isMock ? <MockTag /> : 'Trained'}</dd></div>
+    <div><dt>Input mode</dt><dd>{modeLabels[summary.mode]}</dd></div>
+    {summary.run_id && <div>
+      <dt>Run</dt>
+      <dd>
+        <Link className="tr-inline-link tr-mono" href={`/traffic?${new URLSearchParams({ view: 'history', run_id: summary.run_id })}`}>
+          {summary.run_id}<span className="sr-only">, view run history</span>
+        </Link>
+      </dd>
+    </div>}
+  </dl>
+}
+
+function ReferenceLabel({ detail }: { detail: SavedRequestDetail }) {
+  return <p className="tr-reference">
+    <span>CSV reference label</span>
+    <strong className="tr-mono">{detail.reference_label}</strong>
+    <span className="tr-muted">Supplied with the input, separate from the model verdict.</span>
+  </p>
+}
+
+function StripSummary({ detail, isMock, predictedClass, attackCategory, confidence }: SummaryFacts) {
+  const { summary } = detail
+  return <section className="tr-summary is-strip" aria-label="Prediction summary">
+    <dl className="tr-readouts">
+      <div className="tr-readout is-verdict">
+        <dt>Verdict</dt>
+        <dd><StatusIndicator status={summary.verdict === 'malicious' ? 'malicious' : 'legitimate'} label={summary.verdict === 'malicious' ? 'Malicious' : 'Legitimate'} className="tr-verdict-lg" /></dd>
+      </div>
+      <div className="tr-readout">
+        <dt>Predicted class</dt>
+        <dd className="tr-readout-text">{predictedClass}</dd>
+        <dd className="tr-readout-meta">Attack category: {attackCategory}</dd>
+      </div>
+      <div className="tr-readout">
+        <dt>Confidence estimate{isMock ? ' (mock)' : ''}</dt>
+        <dd className="tr-readout-value">{confidence}</dd>
+        <dd><Meter value={summary.confidence} label="Model confidence estimate" className="tr-meter-ink" /></dd>
+      </div>
+      <div className="tr-readout">
+        <dt>Inference duration</dt>
+        <dd className="tr-readout-value">{summary.inference_time_ms.toFixed(3)}<span className="tr-unit"> ms</span></dd>
+      </div>
+    </dl>
+    <Provenance detail={detail} isMock={isMock} />
+  </section>
 }
 
 export function TrafficRequestDetail({
@@ -108,7 +196,7 @@ export function TrafficRequestDetail({
 
   if (status === 'loading') {
     return <DetailStateShell returnHref={returnHref} returnLabel={returnLabel} title="Request detail">
-      <LoadingState label="Loading request detail" detail="Reading saved prediction metadata and request evidence…" />
+      <LoadingState label="Loading request detail" detail="Reading saved prediction metadata and request evidence…" skeletonRows={3} />
     </DetailStateShell>
   }
 
@@ -117,10 +205,10 @@ export function TrafficRequestDetail({
       <UnavailableState
         title="Request not found"
         detail="No saved request matches this ID in local storage."
-        action={<div className="lab-control-row">
-          {validAlertReturn && <Link className="traffic-text-button" href={returnHref}><ArrowLeft aria-hidden="true" />{returnLabel}</Link>}
-          <Link className="traffic-text-button" href="/traffic">Go to Request History</Link>
-        </div>}
+        action={<>
+          {validAlertReturn && <Button variant="outline" render={<Link href={returnHref} />}><ArrowLeft aria-hidden="true" />{returnLabel}</Button>}
+          <Button variant="outline" render={<Link href="/traffic" />}>Go to Request History</Button>
+        </>}
       />
     </DetailStateShell>
   }
@@ -130,7 +218,7 @@ export function TrafficRequestDetail({
       <ErrorState
         title="Request detail could not be loaded"
         detail={errorMessage}
-        action={<button className="traffic-text-button" type="button" onClick={() => setAttempt((count) => count + 1)}>Retry</button>}
+        action={<Button variant="outline" onClick={() => setAttempt((count) => count + 1)}>Retry</Button>}
       />
     </DetailStateShell>
   }
@@ -140,96 +228,62 @@ export function TrafficRequestDetail({
   const methodDisplay = summary.method === 'UNKNOWN' ? 'Unknown' : summary.method
   const endpointDisplay = summary.endpoint || 'Unknown endpoint'
   const predictedClass = summary.class_label ?? summary.class_id
-  const attackCategory = summary.verdict === 'malicious' ? predictedClass : 'None'
+  const facts: SummaryFacts = {
+    detail,
+    isMock,
+    predictedClass,
+    attackCategory: summary.verdict === 'malicious' ? predictedClass : 'None',
+    confidence: `${(summary.confidence * 100).toFixed(1)}%`,
+  }
   const fullTimestamp = formatTrafficFullTimestamp(summary.analyzed_at)
+  const evidenceAvailable = detail.request_text_availability === 'available' && detail.request_text !== null
 
-  return <div className="page-stack traffic-page">
-    <header className="traffic-detail-header">
-      <Link className="traffic-back-link" href={returnHref}><ArrowLeft aria-hidden="true" />{returnLabel}</Link>
-      <StatusIndicator status={isMock ? 'warning' : 'success'} label={isMock ? 'Development mock' : 'Trained model'} />
-      <p className="eyebrow">REQUEST DETAIL · {isMock ? 'DEVELOPMENT MOCK' : 'SAVED PREDICTION'}</p>
-      <h1 tabIndex={-1}>{methodDisplay} <span>{endpointDisplay}</span></h1>
-      <p className="traffic-detail-id">
-        {summary.request_id} · analyzed <time dateTime={summary.analyzed_at} title={fullTimestamp} aria-label={fullTimestamp}>{formatTrafficTimestamp(summary.analyzed_at)}</time>
+  return <div className="page-stack tr-page tr-detail">
+    <header className="tr-detail-head">
+      <BackLink href={returnHref} label={returnLabel} />
+      <h1 tabIndex={-1}><span className="tr-detail-method">{methodDisplay}</span> <span className="tr-detail-endpoint">{endpointDisplay}</span></h1>
+      <p className="tr-detail-meta">
+        <span>Analyzed <time dateTime={summary.analyzed_at} title={fullTimestamp} aria-label={fullTimestamp}>{formatTrafficTimestamp(summary.analyzed_at)}</time></span>
+        <span className="tr-mono">{summary.request_id}</span>
       </p>
     </header>
 
-    <section className="traffic-detail-grid" aria-label="Request prediction details">
-      <article className="traffic-detail-card">
-        <p className="eyebrow">PREDICTION</p>
-        <h2><TrafficVerdictBadge verdict={summary.verdict} /></h2>
-        <dl>
-          <div><dt>Predicted class</dt><dd>{predictedClass}</dd></div>
-          <div><dt>Attack category</dt><dd>{attackCategory}</dd></div>
-          <div><dt>Confidence estimate{isMock ? ' (mock)' : ''}</dt><dd>{(summary.confidence * 100).toFixed(1)}%</dd></div>
-          <div><dt>Inference duration</dt><dd>{summary.inference_time_ms.toFixed(3)} ms</dd></div>
-          <div><dt>Reference label</dt><dd>{detail.reference_label ?? 'Not supplied'}</dd></div>
-        </dl>
-      </article>
+    <StripSummary {...facts} />
 
-      <article className="traffic-detail-card">
-        <p className="eyebrow">MODEL PROVENANCE</p>
-        <h2>{summary.model_name}</h2>
-        <dl>
-          <div><dt>Model ID</dt><dd><code>{summary.model_id}</code></dd></div>
-          <div><dt>Revision</dt><dd><code>{summary.model_version}</code>{isMock && <> <span className="traffic-provenance-tag">MOCK</span></>}</dd></div>
-          <div><dt>Provider</dt><dd>{isMock ? 'Development mock' : 'Trained'}</dd></div>
-          <div><dt>Input mode</dt><dd>{modeLabels[summary.mode]}</dd></div>
-          {summary.run_id && <div>
-            <dt>Run</dt>
-            <dd>
-              <code>{summary.run_id}</code>{' '}
-              <Link className="traffic-inline-link" href={`/traffic?${new URLSearchParams({ view: 'history', run_id: summary.run_id })}`}>
-                View run history
-              </Link>
-            </dd>
-          </div>}
-        </dl>
-      </article>
-    </section>
-
-    <section className="traffic-detail-card traffic-request-body" aria-labelledby="saved-request-content-heading">
-      <div className="traffic-evidence-header">
-        <div>
-          <p className="eyebrow">SAVED REQUEST CONTENT</p>
-          <h2 id="saved-request-content-heading">Request text</h2>
-          <p className="traffic-body-safety">Rendered as read-only plain text · no active links or send controls.</p>
-        </div>
-        {detail.request_text_availability === 'available' && detail.request_text !== null && (
-          <button
-            type="button"
-            className="traffic-refresh-button traffic-wrap-toggle"
-            aria-pressed={wrapLines}
-            onClick={() => setWrapLines((current) => !current)}
-          >
-            <WrapText aria-hidden="true" />Wrap lines
-          </button>
-        )}
+    {detail.alert_id && <section className="tr-alert-link" aria-labelledby="request-alert-heading">
+      <StatusIndicator status="malicious" label="Alert" compact />
+      <div>
+        <h2 id="request-alert-heading">This prediction raised an alert</h2>
+        <p>Alert <code className="tr-mono">{detail.alert_id}</code> is the informational detection saved with it.</p>
       </div>
-      {detail.request_text_availability === 'available' && detail.request_text !== null ? (
-        <pre className={wrapLines ? 'is-wrapped' : 'is-unwrapped'} tabIndex={0} aria-label="Saved HTTP request plain text">
-          {detail.request_text}
-        </pre>
+      <Button variant="secondary" render={<Link href={`/threats/alerts/${encodeURIComponent(detail.alert_id)}`} />}>
+        View alert<ArrowRight aria-hidden="true" />
+      </Button>
+    </section>}
+
+    <section className="tr-panel tr-evidence" aria-labelledby="saved-request-content-heading">
+      <div className="tr-panel-head">
+        <div className="tr-panel-title">
+          <h2 id="saved-request-content-heading">Request text</h2>
+          <p>Read-only plain text, exactly as saved. No links or send controls.</p>
+        </div>
+        {evidenceAvailable && <Toggle pressed={wrapLines} onPressedChange={setWrapLines} className="tr-wrap-toggle">
+          <WrapText aria-hidden="true" />Wrap lines
+        </Toggle>}
+      </div>
+      {evidenceAvailable ? (
+        <ScrollArea className="tr-code-block" viewportLabel="Saved HTTP request plain text">
+          <pre className={wrapLines ? 'is-wrapped' : 'is-unwrapped'}>{detail.request_text}</pre>
+        </ScrollArea>
       ) : (
-        <div className="traffic-evidence-unavailable">
+        <div className="tr-evidence-unavailable">
           <UnavailableState
             title="Request evidence unavailable"
             detail="Saved prediction metadata is available, but the original request text could not be retrieved."
           />
         </div>
       )}
+      {detail.reference_label && <ReferenceLabel detail={detail} />}
     </section>
-
-    {detail.alert_id && <section className="traffic-detail-card traffic-alert-link">
-      <div>
-        <p className="eyebrow">RELATED ALERT</p>
-        <h2>Informational model detection</h2>
-        <p>This malicious prediction is linked to alert <code>{detail.alert_id}</code>.</p>
-        <Link className="traffic-text-button" href={`/threats/alerts/${encodeURIComponent(detail.alert_id)}`}>
-          View alert<ExternalLink aria-hidden="true" />
-        </Link>
-      </div>
-      <ExternalLink aria-hidden="true" />
-    </section>}
   </div>
 }
