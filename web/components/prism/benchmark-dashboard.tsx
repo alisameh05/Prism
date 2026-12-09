@@ -43,6 +43,7 @@ import {
   type BenchmarkView,
   type EvidenceStatus,
 } from '@/lib/prism/benchmark-service'
+import { prismChartAnimation } from '@/components/prism/chart-config'
 import { EmptyState, ErrorState, LoadingState, StatusIndicator } from '@/components/prism/status-indicator'
 
 const FOCUSED_MODEL_STORAGE_KEY = 'prism.benchmark.focusedModel'
@@ -324,13 +325,13 @@ function ComparisonCharts({ view }: { view: BenchmarkView }) {
               }}
               formatter={(value) => [showPercent(typeof value === 'number' ? value : null)]}
             />
-            <Bar dataKey="logistic_regression" name="Logistic Regression" fill="var(--prism-color-chart-logistic-regression)" radius={[3, 3, 0, 0]}>
+            <Bar {...prismChartAnimation} dataKey="logistic_regression" name="Logistic Regression" fill="var(--prism-color-chart-logistic-regression)" radius={[3, 3, 0, 0]}>
               <LabelList dataKey="logistic_regression" position="top" formatter={(v) => showPercent(typeof v === 'number' ? v : null)} fill="var(--prism-color-muted)" fontSize={10} />
             </Bar>
-            <Bar dataKey="decision_tree" name="Decision Tree" fill="var(--prism-color-chart-decision-tree)" radius={[3, 3, 0, 0]}>
+            <Bar {...prismChartAnimation} dataKey="decision_tree" name="Decision Tree" fill="var(--prism-color-chart-decision-tree)" radius={[3, 3, 0, 0]}>
               <LabelList dataKey="decision_tree" position="top" formatter={(v) => showPercent(typeof v === 'number' ? v : null)} fill="var(--prism-color-muted)" fontSize={10} />
             </Bar>
-            <Bar dataKey="ann" name="Artificial Neural Network" fill="var(--prism-color-chart-artificial-neural-network)" radius={[3, 3, 0, 0]}>
+            <Bar {...prismChartAnimation} dataKey="ann" name="Artificial Neural Network" fill="var(--prism-color-chart-artificial-neural-network)" radius={[3, 3, 0, 0]}>
               <LabelList dataKey="ann" position="top" formatter={(v) => showPercent(typeof v === 'number' ? v : null)} fill="var(--prism-color-muted)" fontSize={10} />
             </Bar>
           </BarChart>
@@ -903,7 +904,7 @@ function ExperimentCurveChart({ name, series }: { name: string; series: Array<Re
               color: 'var(--prism-color-ink)',
             }}
           />
-          <Line type="monotone" dataKey={metricKey} stroke="var(--prism-color-primary)" strokeWidth={2} dot={{ r: 2 }} />
+          <Line {...prismChartAnimation} type="monotone" dataKey={metricKey} stroke="var(--prism-color-primary)" strokeWidth={2} dot={{ r: 2 }} />
         </LineChart>
       </ResponsiveContainer>
     </div>

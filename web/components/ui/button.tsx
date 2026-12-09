@@ -1,59 +1,61 @@
-import { Button as ButtonPrimitive } from '@base-ui/react/button'
+'use client'
+
+// Adapted from coss ui Button (MIT) — https://coss.com/ui/docs/components/button
+// Restyled for Prism: flat ink primary, hairline secondary, 6px corners, 44px touch targets.
+import { mergeProps } from '@base-ui/react/merge-props'
+import { useRender } from '@base-ui/react/use-render'
 import { cva, type VariantProps } from 'class-variance-authority'
-
+import type * as React from 'react'
 import { cn } from '@/lib/utils'
+import { Spinner } from '@/components/ui/spinner'
 
-const buttonVariants = cva(
-  "group/button inline-flex min-h-9 shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-[15px] font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:bg-surface disabled:text-prism-quiet disabled:opacity-100 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/30 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4", 
+export const buttonVariants = cva(
+  "prism-button relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[6px] border font-medium text-[14px] select-none pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 disabled:pointer-events-none disabled:border-transparent disabled:bg-[var(--prism-color-surface-high)] disabled:text-[var(--prism-color-action-disabled-fg)] data-loading:select-none data-loading:text-transparent [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
+    defaultVariants: { size: 'default', variant: 'default' },
     variants: {
-      variant: {
-        default: 'bg-primary text-primary-foreground hover:bg-[#E9EDF1] active:bg-[#D0D6E0]',
-        brand: 'bg-prism-cyan text-[#08090A] hover:bg-[#53E2F6] active:bg-[#00A9BC]',
-        outline:
-          'border-input bg-background hover:border-[#9EA4AE] hover:bg-muted hover:text-foreground',
-        secondary:
-          'border border-[color:var(--prism-color-hairline-veil)] bg-[color:var(--prism-color-overlay-soft)] text-foreground hover:bg-[color:var(--prism-color-surface-high)] active:bg-[color:var(--prism-color-surface-raised)]',
-        ghost:
-          'hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground',
-        destructive:
-          'bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40',
-        link: 'text-primary underline-offset-4 hover:underline',
-      },
       size: {
-        default:
-          'h-9 gap-2 px-4 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
-        xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
-        lg: 'h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        icon: 'size-8',
-        'icon-xs':
-          "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
-        'icon-sm':
-          'size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg',
-        'icon-lg': 'size-9',
+        default: 'h-9 px-3.5',
+        xs: 'h-7 gap-1 px-2 text-[12px]',
+        sm: 'h-8 gap-1.5 px-2.5 text-[13px]',
+        lg: 'h-10 px-4',
+        icon: 'size-9',
+        'icon-xs': 'size-7',
+        'icon-sm': 'size-8',
+        'icon-lg': 'size-10',
       },
-    },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
+      variant: {
+        default: 'border-[var(--prism-color-ink)] bg-[var(--prism-color-ink)] text-[var(--prism-color-canvas)] hover:bg-[var(--prism-color-action-ink-hover)] active:bg-[var(--prism-color-action-ink-pressed)] *:data-[slot=button-loading-indicator]:text-[var(--prism-color-canvas)]',
+        secondary: 'border-[var(--prism-color-hairline-strong)] bg-[var(--prism-color-surface)] text-[var(--prism-color-ink)] hover:bg-[var(--prism-color-surface-high)] active:bg-[var(--prism-color-selection-surface)]',
+        outline: 'border-[var(--prism-color-control-border)] bg-transparent text-[var(--prism-color-ink)] hover:bg-[var(--prism-color-surface-high)] active:bg-[var(--prism-color-selection-surface)]',
+        ghost: 'border-transparent bg-transparent text-[var(--prism-color-body)] hover:bg-[var(--prism-color-surface-high)] hover:text-[var(--prism-color-ink)] aria-expanded:bg-[var(--prism-color-surface-high)]',
+        destructive: 'border-[var(--prism-color-status-malicious)] bg-[var(--prism-color-status-malicious)] text-[var(--prism-color-on-status)] hover:opacity-90',
+        'destructive-outline': 'border-[var(--prism-color-hairline-strong)] bg-transparent text-[var(--prism-color-status-malicious)] hover:bg-[var(--prism-color-status-malicious-bg)]',
+        link: 'h-auto border-transparent px-0 text-[var(--prism-color-ink)] underline decoration-[var(--prism-color-hairline-bright)] underline-offset-4 hover:decoration-[var(--prism-color-ink)]',
+      },
     },
   },
 )
 
-function Button({
-  className,
-  variant = 'default',
-  size = 'default',
-  ...props
-}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
-  return (
-    <ButtonPrimitive
-      data-slot="button"
-      className={cn(buttonVariants({ variant, size, className }))}
-      {...props}
-    />
-  )
+export interface ButtonProps extends useRender.ComponentProps<'button'> {
+  variant?: VariantProps<typeof buttonVariants>['variant']
+  size?: VariantProps<typeof buttonVariants>['size']
+  loading?: boolean
 }
 
-export { Button, buttonVariants }
+export function Button({ className, variant, size, render, children, loading = false, disabled: disabledProp, ...props }: ButtonProps): React.ReactElement {
+  const isDisabled = Boolean(loading || disabledProp)
+  const defaultProps = {
+    children: <>
+      {children}
+      {loading && <Spinner className="pointer-events-none absolute" data-slot="button-loading-indicator" />}
+    </>,
+    className: cn(buttonVariants({ className, size, variant })),
+    'aria-disabled': loading || undefined,
+    'data-loading': loading ? '' : undefined,
+    'data-slot': 'button',
+    disabled: isDisabled,
+    type: render ? undefined : ('button' as const),
+  }
+  return useRender({ defaultTagName: 'button', props: mergeProps<'button'>(defaultProps, props), render })
+}

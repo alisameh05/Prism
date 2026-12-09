@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import Link from 'next/link'
+import { LayoutGroup, motion } from 'motion/react'
 import { ChevronRight, Clock3, Pause, Play, Radio } from 'lucide-react'
 import { RequestHistoryPanel, type InitialHistoryScope } from '@/components/prism/request-history-panel'
 import { SimulationTrafficNav } from '@/components/prism/simulation-traffic'
@@ -11,6 +12,7 @@ import { useLiveStream } from '@/lib/prism/live-stream'
 import { modelFamilies } from '@/lib/prism/model-discovery'
 import type { HistoryMode, HistoryVerdict } from '@/lib/prism/request-history'
 import { simulationControlsHref } from '@/lib/prism/simulation'
+import { prismSpring } from '@/lib/prism/motion'
 
 type View = 'stream' | 'history'
 
@@ -29,6 +31,9 @@ type StreamTableRow = {
 }
 
 function LiveStreamTable({ rows, runId }: { rows: StreamTableRow[]; runId?: string }) {
+  // Rows on screen when the table first renders are already seen; only rows saved after that
+  // get the arrival highlight, so the motion marks a real new prediction and nothing else.
+  const [seenIds] = useState(() => new Set(rows.map((row) => row.id)))
   return <div className="traffic-table-scroll" tabIndex={0} aria-label="Scrollable request records">
     <table className="traffic-table">
       <caption className="sr-only">Saved simulation predictions</caption>
@@ -49,7 +54,7 @@ function LiveStreamTable({ rows, runId }: { rows: StreamTableRow[]; runId?: stri
           const href = runId
             ? `/traffic/requests/${encodeURIComponent(row.id)}?${new URLSearchParams({ fromRun: runId })}`
             : `/traffic/requests/${encodeURIComponent(row.id)}`
-          return <tr key={row.id} tabIndex={0}>
+          return <tr key={row.id} tabIndex={0} data-arrival={seenIds.has(row.id) ? undefined : ''}>
             <td className="traffic-time-cell">
               <time dateTime={row.timestamp}>{formatTrafficTimestamp(row.timestamp)}</time>
               <span>{row.id}</span>
@@ -168,7 +173,7 @@ export function TrafficDashboard({
       </div>
     </header>
 
-    {runId ? (showSimulationChrome && <SimulationTrafficNav view={view} runId={runId} />) : <div className="traffic-tabs" role="tablist" aria-label="Traffic views" onKeyDown={(event) => {
+    {runId ? (showSimulationChrome && <SimulationTrafficNav view={view} runId={runId} />) : <LayoutGroup id="traffic-tabs"><div className="traffic-tabs" role="tablist" aria-label="Traffic views" onKeyDown={(event) => {
       const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
       const activeIndex = tabs.indexOf(document.activeElement as HTMLButtonElement)
       const nextIndex = event.key === 'ArrowRight' ? (activeIndex + 1) % tabs.length : event.key === 'ArrowLeft' ? (activeIndex - 1 + tabs.length) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1
@@ -178,9 +183,9 @@ export function TrafficDashboard({
         setView(nextIndex === 0 ? 'history' : 'stream')
       }
     }}>
-      <button type="button" role="tab" id="traffic-tab-history" aria-controls="traffic-panel-history" aria-selected={view === 'history'} tabIndex={view === 'history' ? 0 : -1} onClick={() => setView('history')}><Clock3 aria-hidden="true" />Request History</button>
-      <button type="button" role="tab" id="traffic-tab-stream" aria-controls="traffic-panel-stream" aria-selected={view === 'stream'} tabIndex={view === 'stream' ? 0 : -1} onClick={() => setView('stream')}><Radio aria-hidden="true" />Live Stream</button>
-    </div>}
+      <button type="button" role="tab" id="traffic-tab-history" aria-controls="traffic-panel-history" aria-selected={view === 'history'} tabIndex={view === 'history' ? 0 : -1} onClick={() => setView('history')}><Clock3 aria-hidden="true" />Request History{view === 'history' && <motion.span layoutId="traffic-tab-indicator" className="prism-tab-indicator" transition={prismSpring.glide} aria-hidden="true" />}</button>
+      <button type="button" role="tab" id="traffic-tab-stream" aria-controls="traffic-panel-stream" aria-selected={view === 'stream'} tabIndex={view === 'stream' ? 0 : -1} onClick={() => setView('stream')}><Radio aria-hidden="true" />Live Stream{view === 'stream' && <motion.span layoutId="traffic-tab-indicator" className="prism-tab-indicator" transition={prismSpring.glide} aria-hidden="true" />}</button>
+    </div></LayoutGroup>}
 
     {view === 'stream' ? <LiveStreamPanel live={live} scoped={Boolean(runId)} showHistory={() => {
       setView('history')
