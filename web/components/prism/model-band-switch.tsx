@@ -11,7 +11,7 @@ import { modelIdentity } from '@/lib/prism/model-identity'
 import { prismSpring } from '@/lib/prism/motion'
 import { cn } from '@/lib/utils'
 
-type ModelOption<Id extends keyof typeof modelIdentity> = { id: Id; name: string }
+type ModelOption<Id extends keyof typeof modelIdentity> = { id: Id; name: string; disabled?: boolean }
 
 export function ModelBandSwitch<Id extends keyof typeof modelIdentity>({
   models,
@@ -44,7 +44,7 @@ export function ModelBandSwitch<Id extends keyof typeof modelIdentity>({
           const selected = model.id === value
           const identity = modelIdentity[model.id]
           return (
-            <Toggle key={model.id} value={model.id} className="prism-band-switch-item" aria-label={model.name}>
+            <Toggle key={model.id} value={model.id} className="prism-band-switch-item" aria-label={model.name} disabled={model.disabled}>
               {selected && (
                 <motion.span layoutId="band-switch-plate" className="prism-band-switch-plate" transition={prismSpring.glide} aria-hidden="true" />
               )}

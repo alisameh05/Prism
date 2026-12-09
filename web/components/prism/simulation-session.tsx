@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { StatusIndicator } from '@/components/prism/status-indicator'
 import {
   controlSimulation, findSimulationStart, isActiveSimulation, isMissingRecord, readCurrentSimulation,
   readSimulation, simulationControlsHref, simulationStates, SimulationApiError, startSimulation,
@@ -173,10 +174,14 @@ export function SimulationStatusLink() {
   const active = run && isActiveSimulation(run)
   const label = pending === 'start' ? 'Starting' : status === 'uncertain' && run ? 'Status unconfirmed'
     : status === 'retry-start' ? 'Start needs attention' : run ? simulationStates[run.state] : ''
+  const tone = status === 'retry-start' || (status === 'uncertain' && run) ? 'warning'
+    : run?.state === 'paused' ? 'information' : 'processing'
   return (
-    <div role={pathname === '/testing' ? undefined : 'status'}>
+    <div className="header-run" role={pathname === '/testing' ? undefined : 'status'}>
       {(active || pending === 'start' || status === 'retry-start') && (
-        <Link className="model-recheck" href={simulationControlsHref}>Simulation · {label}</Link>
+        <Link className="header-run-link" href={simulationControlsHref} aria-label={`Simulation ${label}. Open simulation controls`}>
+          <StatusIndicator status={tone} label={`Simulation · ${label}`} />
+        </Link>
       )}
     </div>
   )

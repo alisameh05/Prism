@@ -36,6 +36,8 @@ import { useSimulationSession } from '@/components/prism/simulation-session'
 import { prismChartAnimation } from '@/components/prism/chart-config'
 import { ErrorState, LoadingState, StatusIndicator } from '@/components/prism/status-indicator'
 import { NumberTicker } from '@/components/magicui/number-ticker'
+import { ModelBandSwitch } from '@/components/prism/model-band-switch'
+import { modelFamilies } from '@/lib/prism/model-discovery'
 import {
   OverviewApiError,
   buildAlertDetailHref,
@@ -465,10 +467,12 @@ function BenchmarkSnapshot({
   activeModelId,
   benchmark,
   onRefresh,
+  modelSwitch,
 }: {
   activeModelId: OverviewModelId | null
   benchmark: OverviewBenchmarkView
   onRefresh: () => void
+  modelSwitch?: React.ReactNode
 }) {
   const effectiveModelId = benchmark.selectedModelId ?? activeModelId
   const modelName = effectiveModelId ? modelNames[effectiveModelId] : 'No model selected'
@@ -489,6 +493,7 @@ function BenchmarkSnapshot({
           </Link>
         }
       />
+      {modelSwitch && <div className="overview-model-switch">{modelSwitch}</div>}
 
       {heldOutSummary ? (
         <div className="overview-evidence-loaded">
@@ -554,6 +559,7 @@ export function OverviewView({
   range,
   provider,
   activeModelId,
+  modelSwitch,
   timeZone,
   onRangeChange,
   onProviderChange,
@@ -568,6 +574,8 @@ export function OverviewView({
   range: OverviewRange
   provider: ProviderSelection
   activeModelId: OverviewModelId | null
+  /** The compact model switch for the benchmark snapshot (the header no longer holds a picker). */
+  modelSwitch?: React.ReactNode
   timeZone: string
   onRangeChange: (value: OverviewRange) => void
   onProviderChange: (value: ProviderSelection) => void
@@ -875,6 +883,7 @@ export function OverviewView({
             activeModelId={activeModelId}
             benchmark={view.benchmark}
             onRefresh={onRefresh}
+            modelSwitch={modelSwitch}
           />
         </>
       ) : null}
@@ -884,7 +893,7 @@ export function OverviewView({
 
 export function OverviewDashboard() {
   const router = useRouter()
-  const { selectedModel, availableModels } = useContext(ModelSelectionContext)
+  const { selectedModel, availableModels, selectModel } = useContext(ModelSelectionContext)
   const { run: simulationRun } = useSimulationSession()
   const [range, setRange] = useState<OverviewRange>('all')
   const [provider, setProvider] = useState<ProviderSelection>('auto')
@@ -946,6 +955,18 @@ export function OverviewDashboard() {
       range={range}
       provider={provider}
       activeModelId={activeModelId}
+      modelSwitch={activeModelId && availableModels.length > 0 ? (
+        <ModelBandSwitch
+          label="Benchmark snapshot model"
+          value={activeModelId}
+          onValueChange={selectModel}
+          models={modelFamilies.map((family) => ({
+            id: family.id,
+            name: family.label,
+            disabled: availableModels.find((model) => model.id === family.id)?.status !== 'ready',
+          }))}
+        />
+      ) : undefined}
       timeZone={timeZone}
       onRangeChange={setRange}
       onProviderChange={setProvider}

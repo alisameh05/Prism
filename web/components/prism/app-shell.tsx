@@ -19,13 +19,10 @@ import {
 } from 'lucide-react'
 import { StatusIndicator } from '@/components/prism/status-indicator'
 import { SimulationSession, SimulationStatusLink } from '@/components/prism/simulation-session'
-import { DispersionStrip } from '@/components/prism/dispersion-strip'
 import { PrismMark } from '@/components/prism/prism-mark'
 import { AnimatedThemeToggler } from '@/components/magicui/animated-theme-toggler'
-import { Select, SelectItem, SelectPopup, SelectTrigger } from '@/components/ui/select'
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { discoverModels, modelFamilies, type ModelAvailability, type ModelDiscovery, type ModelId } from '@/lib/prism/model-discovery'
-import { modelIdentity } from '@/lib/prism/model-identity'
 import { prismDuration, prismEase, prismSpring } from '@/lib/prism/motion'
 import { cn } from '@/lib/utils'
 
@@ -44,12 +41,18 @@ export const ModelSelectionContext = createContext<{
   selectedModel: ModelAvailability | null
   availableModels: readonly ModelAvailability[]
   unavailableReason: string | null
+  /** Whether model discovery is still running, finished, or failed. */
+  discoveryStatus: ModelDiscovery['status']
   checkAvailability: () => Promise<void>
+  /** Choose a ready model. The Testing Lab and the Overview snapshot are the only pickers. */
+  selectModel: (id: ModelId) => void
 }>({
   selectedModel: null,
   availableModels: [],
   unavailableReason: checking.message,
+  discoveryStatus: 'loading',
   checkAvailability: async () => {},
+  selectModel: () => {},
 })
 
 function describeUnavailability(discovery: ModelDiscovery, selected?: ModelAvailability) {
@@ -65,12 +68,6 @@ function activeHref(pathname: string | null) {
   if (pathname.startsWith('/traffic/requests/')) return '/traffic'
   if (pathname.startsWith('/threats/alerts/')) return '/threats'
   return primaryNavigation.find(({ href }) => href !== '/' && pathname.startsWith(href))?.href ?? '/'
-}
-
-/** Short, still-unique display form of a revision; the full value stays in the title and for screen readers. */
-function shortRevision(revision: string) {
-  const [scheme, digest] = revision.includes(':') ? revision.split(':', 2) : ['', revision]
-  return digest.length > 16 ? `${scheme ? `${scheme}:` : ''}${digest.slice(0, 12)}…` : revision
 }
 
 function detailLabel(pathname: string | null) {
@@ -112,49 +109,6 @@ function NavigationLinks({ onNavigate, collapsed = false, scope }: { onNavigate?
         })}
       </nav>
     </LayoutGroup>
-  )
-}
-
-function ModelPicker({ selectedId, discovery, availableModels, onSelect }: {
-  selectedId: ModelId | null
-  discovery: ModelDiscovery
-  availableModels: readonly ModelAvailability[]
-  onSelect: (id: ModelId) => void
-}) {
-  const selectedFamily = modelFamilies.find(({ id }) => id === selectedId)
-  return (
-    <Select
-      value={selectedId ?? ''}
-      onValueChange={(value) => {
-        const chosen = availableModels.find((model) => model.id === value)
-        if (chosen?.status === 'ready') onSelect(chosen.id)
-      }}
-    >
-      <SelectTrigger className="model-select" aria-label="Selected model" aria-describedby="model-availability-status">
-        <span className="model-select-value">
-          {selectedFamily
-            ? <><span className="model-band" style={{ background: modelIdentity[selectedFamily.id].band }} aria-hidden="true" />{selectedFamily.label}</>
-            : <span className="model-select-placeholder">Select a model</span>}
-        </span>
-      </SelectTrigger>
-      <SelectPopup>
-        {modelFamilies.map((family) => {
-          const model = availableModels.find(({ id }) => id === family.id)
-          const detail = model?.status === 'ready'
-            ? model.source === 'mock' ? 'Development mock' : `Trained · ${model.revision}`
-            : discovery.status === 'loading' ? 'Checking…' : 'Unavailable'
-          return (
-            <SelectItem key={family.id} value={family.id} disabled={model?.status !== 'ready'}>
-              <span className="model-option">
-                <span className="model-band" style={{ background: modelIdentity[family.id].band }} aria-hidden="true" />
-                <span className="model-option-label">{family.label}</span>
-                <span className="model-option-detail">{detail}</span>
-              </span>
-            </SelectItem>
-          )
-        })}
-      </SelectPopup>
-    </Select>
   )
 }
 
@@ -235,12 +189,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const section = primaryNavigation.find(({ href }) => href === activeHref(pathname)) ?? primaryNavigation[0]
   const detail = detailLabel(pathname)
   const SectionIcon = section.icon
+  const selectModel = useCallback((id: ModelId) => {
+    if (availableModels.some((model) => model.id === id && model.status === 'ready')) setSelectedId(id)
+  }, [availableModels])
 
   return (
     <MotionConfig reducedMotion="user">
     <TooltipProvider delay={300}>
     <SimulationSession>
-    <ModelSelectionContext.Provider value={{ selectedModel, availableModels, unavailableReason, checkAvailability }}>
+    <ModelSelectionContext.Provider value={{ selectedModel, availableModels, unavailableReason, discoveryStatus: discovery.status, checkAvailability, selectModel }}>
     <div className="prism-app-shell" data-sidebar={collapsed ? 'collapsed' : 'expanded'} data-sidebar-animates={sidebarAnimates ? '' : undefined}>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <motion.aside
@@ -298,39 +255,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {detail && <><ChevronRight aria-hidden="true" className="header-crumb-sep" /><span className="header-detail">{detail}</span></>}
             </p>
             <div className="header-controls">
-              <ModelPicker selectedId={selectedId} discovery={discovery} availableModels={availableModels} onSelect={setSelectedId} />
+              <SimulationStatusLink />
               <div className="header-status" aria-label="Local service status">
                 <StatusIndicator status={serviceStatus} label={serviceLabel} compact />
               </div>
               <AnimatedThemeToggler />
-            </div>
-          </div>
-          <div className="header-figure">
-            <DispersionStrip selectedId={selectedId} models={availableModels} checking={discovery.status === 'loading'} />
-            <p id="model-availability-status" className="model-availability" role="status">
-              {selectedModel?.status === 'ready'
-                ? <>
-                    <span className="model-availability-name">{selectedModel.label}</span>
-                    {selectedModel.source === 'mock'
-                      ? <span className="prism-badge status-mock is-small">Development mock</span>
-                      : <span className="model-availability-meta">Trained</span>}
-                    <span className="model-availability-revision" title={selectedModel.revision}>
-                      <span aria-hidden="true">rev {shortRevision(selectedModel.revision)}</span>
-                      <span className="sr-only">revision {selectedModel.revision}</span>
-                    </span>
-                  </>
-                : <>{discovery.status === 'ready' && selectedModel?.status === 'unavailable' && <strong>{selectedModel.label} unavailable. </strong>}{unavailableReason}{selectedModel?.status === 'unavailable' && availableModels.some((model) => model.status === 'ready') && ' Choose a ready model to continue.'}</>}
-            </p>
-            <div className="header-figure-actions">
-              <SimulationStatusLink />
-              <button
-                className="model-recheck"
-                type="button"
-                aria-disabled={discovery.status === 'loading'}
-                onClick={() => { if (discovery.status !== 'loading') void checkAvailability() }}
-              >
-                Check model availability
-              </button>
             </div>
           </div>
         </header>
