@@ -657,13 +657,15 @@ Done in the Testing Lab pass (styles under `.tl-*` in `globals.css`; the legacy 
 
 ### Model Benchmark — `app/benchmark/page.tsx`, `benchmark-dashboard.tsx`
 
-Already done: draw-in on the comparison bars and trend line, shared states.
+Done in the Model Benchmark pass (new styles under `.bm-*` in `globals.css`; the `.benchmark-*` figure-plate rules remain for shared atoms, tables, matrix and folds).
 
-- [ ] Remove 7 eyebrow uses.
-- [ ] Count up headline metrics (accuracy, precision, recall, F1, inference time) with `NumberTicker`, using exactly the stored precision, and "N/A" with no animation for unavailable metrics.
-- [ ] Apply the model line styles and markers (solid / dash 8-4 / dash-dot, circle / square / triangle) and the confusion-matrix buckets from the Charts section.
-- [ ] Rebuild the sticky section navigation (`.benchmark-section-nav`) on `PrismTabs` styling, keeping its anchors.
-- [ ] Caption every chart with `PrismFigureCaption` (split, sample size, bundle and model revisions), and keep evidence-mismatch warnings visible.
+- [x] No eyebrows; one `h1` with a side lede (Overview heading pattern) and the page evidence status. The one-line bundle strip keeps **Provenance** (coss `Collapsible`) and **Check evidence again** above the recommendation.
+- [x] Sticky section links (`.benchmark-section-nav`) use `PrismTabs` styling with a gliding ink underline and keep their anchors.
+- [x] Validation (white panel, "Validation split" badge): the verdict leads ("Decision Tree is recommended", band swatch), a large mono validation macro F1 that counts up once (`NumberTicker`, stored precision, "N/A" never animates) with averaging, scale and margin to the runner-up in words, then Fig. 1 — a ranked horizontal Recharts bar chart (after shadcn bar charts) in the model bands, the recommended bar at full strength. The exact table below has rank, macro F1, FPR, attack recall and latency with units. A withheld recommendation hides the chart and explains why.
+- [x] Held-out test sits on the Overview ruled plate (3px double hairline, canvas tone, "Held-out test" badge). Fig. 2 is one dot plot of all seven metrics (accuracy, averaged precision/recall/F1, weighted F1, then attack FPR and FNR under a dashed "lower is better" divider) with circle / square / triangle markers; one exact table follows, each model cell carrying its evidence status and revision. The per-model cards were removed. Computational cost stays a compact table under it.
+- [x] Model details: `ModelBandSwitch` (gliding plate) changes only this section. Fig. 3 confusion matrix uses the matrix buckets; the diagonal is outlined in ink; cells fade in once, largest row share first; pointing at or focusing a cell keeps its row and column lit and dims the rest; arrow keys / Home / End move a roving focus; a line under the grid reads the cell in words. The semantic table stays the accessible companion.
+- [x] Experiments: one study at a time under `PrismTabs` (band swatch + short study name + model code), the scorecard (score, setting comparison, Fig. 4+ loss curves that draw in, configuration, downloads) below; the chosen study is kept in `sessionStorage`. "Can these scores be trusted?" and "Local evidence library" are coss `Accordion` folds with one-line summaries.
+- [x] Every figure has a mono `PrismFigureCaption` (split, n, units, averaging); evidence-mismatch warnings stay visible.
 
 ## Implementation notes
 
