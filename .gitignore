@@ -9,4 +9,5 @@ dist/
 /ML/runs/
 /artifacts/current
 /artifacts/generations/
+/demo/
 .ipynb_checkpoints/
