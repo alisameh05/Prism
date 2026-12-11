@@ -95,7 +95,11 @@ def _criterion(passed: bool, failures: list[str]) -> dict[str, Any]:
 
 
 def evaluate_probe_gate(report: dict[str, Any]) -> dict[str, Any]:
-    """Apply the #256 acceptance rules to a scored report. Every variant must satisfy every rule."""
+    """Apply the #256 acceptance rules to a scored report. Every variant must satisfy every rule.
+
+    ``normal_probes_not_flagged`` was added with schema v3: m8-v5 passed this gate while BN2 and A3 were
+    Logistic Regression false positives, because normal Set B probes were unchecked and Set A only failed at 0.90.
+    """
     results = report["results"]
     by_probe: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     for row in results:
@@ -114,6 +118,7 @@ def evaluate_probe_gate(report: dict[str, Any]) -> dict[str, Any]:
     unflagged: list[str] = []
     wrong_class: list[str] = []
     confident_false_positive: list[str] = []
+    normal_flagged: list[str] = []
     key_misses: list[str] = []
     for row in results:
         verdicts = row["verdicts"]
@@ -130,6 +135,12 @@ def evaluate_probe_gate(report: dict[str, Any]) -> dict[str, Any]:
             ]
             if agreeing < AGREEING_MODELS:
                 wrong_class.append(label)
+        if not is_attack:
+            # Every normal probe, in either set, must stay normal for all three models whatever their confidence.
+            normal_flagged += [
+                f"{label}/{model_id}" for model_id in MODEL_IDS
+                if verdicts[model_id] is None or verdicts[model_id]["malicious"]
+            ]
         if row["probe_set"] == "A" and not is_attack:
             confident_false_positive += [
                 f"{label}/{model_id}" for model_id in MODEL_IDS
@@ -144,6 +155,7 @@ def evaluate_probe_gate(report: dict[str, Any]) -> dict[str, Any]:
         "set_b_every_attack_flagged": _criterion(not unflagged, unflagged),
         "set_b_exact_class_by_two_models": _criterion(not wrong_class, wrong_class),
         "set_a_no_confident_false_positive": _criterion(not confident_false_positive, confident_false_positive),
+        "normal_probes_not_flagged": _criterion(not normal_flagged, normal_flagged),
         "set_a_key_attacks_detected_by_two_models": _criterion(not key_misses, key_misses),
     }
     return {"passed": all(item["passed"] for item in criteria.values()), "criteria": criteria}

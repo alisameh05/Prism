@@ -196,3 +196,4 @@ class BundleManifest:
     labels: ComponentRef
     models: Mapping[str, ModelComponentRef | ArtifactValidationError]
     benchmark: ComponentRef | ArtifactValidationError | None = None
+    calibration: ComponentRef | None = None

@@ -8,6 +8,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from core.bundle_loader import load_bundle, resolve_contained_file
+from core.calibration import BundleCalibration
 from core.contracts import MODEL_IDS, PARITY_ATOL, PARITY_RTOL, ArtifactValidationError, LabelMap
 
 from .benchmark_verification import _read_object, _same_json
@@ -30,7 +31,20 @@ SANITIZED_REQUESTS = {
 }
 
 
-def write_parity_fixtures(handoff: Path, staged: Path, bundle_id: str, freeze: dict[str, Any]) -> None:
+def _expected_scores(model_id: str, predict: Any, vectors: np.ndarray, calibration: BundleCalibration | None) -> np.ndarray:
+    """Frozen-model probabilities, calibrated the way the installed handle will calibrate them."""
+
+    item = None if calibration is None else calibration.for_model(model_id)
+    if item is None:
+        return predict(vectors)
+    if model_id == "decision_tree":
+        return predict(vectors, smoothing=float(item.smoothing or 0.0))
+    return item.apply_to_probabilities(predict(vectors))
+
+
+def write_parity_fixtures(
+    handoff: Path, staged: Path, bundle_id: str, freeze: dict[str, Any], calibration: BundleCalibration | None = None,
+) -> None:
     """Generate expectations from the verified M6 handoff for the staged export."""
     preprocessor, labels = _load_frozen_shared_state(handoff / "shared", freeze["inputs"], stage="export_bundle")
     feature_order = list(preprocessor.feature_names)
@@ -40,9 +54,13 @@ def write_parity_fixtures(handoff: Path, staged: Path, bundle_id: str, freeze: d
     winners = {
         winner["family"]: (
             winner["model_revision"],
-            _load_winner(
-                handoff / "selection", winner, len(feature_order), len(class_order), stage="export_bundle",
-            ).predict(vectors),
+            _expected_scores(
+                winner["family"],
+                _load_winner(
+                    handoff / "selection", winner, len(feature_order), len(class_order), stage="export_bundle",
+                ).predict,
+                vectors, calibration,
+            ),
         )
         for winner in freeze["winners"]
     }

@@ -8,6 +8,7 @@ from typing import Any
 from backend.config import Settings
 from backend.services.registry import build_registry
 from core.bundle_loader import read_verified_component
+from core.calibration import BundleCalibration
 from core.contracts import (
     SUPPORTED_BUNDLE_SCHEMA_VERSION, ArtifactValidationError, ComponentRef, require_sha256_hex,
 )
@@ -41,6 +42,7 @@ def export_bundle(
     handoff_dir: Path, verification_id: str, output: Path, *,
     m5_dir: Path | None = None, m5_qualification_id: str | None = None,
     dataset_dir: Path | None = None, budget_dir: Path | None = None, source: SourceSpec = WAMM_SOURCE,
+    calibration_dir: Path | None = None, calibration_id: str | None = None,
 ) -> None:
     """Publish a fresh bundle only after verifying the receipt and loading the staged installation."""
     try:
@@ -69,7 +71,7 @@ def export_bundle(
         with TemporaryDirectory(prefix=".m7-bundle-", dir=output.parent) as scratch:
             staged = Path(scratch) / "bundle"
             staged.mkdir()
-            _stage_bundle(handoff, receipt, staged, evidence)
+            _stage_bundle(handoff, receipt, staged, evidence, _read_calibration_input(calibration_dir, calibration_id))
             _publish(staged, output, stage=STAGE)
     except ArtifactValidationError as exc:
         raise PreparationError(STAGE, exc.code.lower(), exc.safe_message) from None
@@ -82,8 +84,20 @@ def export_bundle(
         raise PreparationError(STAGE, "invalid_handoff", "Could not verify the supplied M6 handoff.") from None
 
 
+def _read_calibration_input(calibration_dir: Path | None, calibration_id: str | None) -> tuple[Path, BundleCalibration] | None:
+    if (calibration_dir is None) != (calibration_id is None):
+        raise PreparationError(STAGE, "calibration_input_required", "Supply both the calibration directory and its SHA-256.")
+    if calibration_dir is None or calibration_id is None:
+        return None
+    from .calibration import CALIBRATION_FILE, read_calibration
+
+    digest = require_sha256_hex(calibration_id, "CALIBRATION_ID_INVALID", "Invalid calibration SHA-256.")
+    return calibration_dir.resolve(strict=True) / CALIBRATION_FILE, read_calibration(calibration_dir, digest)
+
+
 def _stage_bundle(
     handoff: Path, receipt: dict[str, Any], staged: Path, evidence: EvidenceInputs | None,
+    calibration: tuple[Path, BundleCalibration] | None = None,
 ) -> None:
     files = receipt["files"]
     selection = staged.parent / "selection"
@@ -139,8 +153,14 @@ def _stage_bundle(
         "feature_schema_version": inputs["feature_schema_version"], "label_schema_version": inputs["label_schema_version"],
         "shared": shared, "models": models, "benchmark": benchmark,
     }
+    if calibration is not None:
+        source_path, parsed = calibration
+        if parsed.fit.get("freeze_sha256") != receipt["freeze_sha256"]:
+            raise PreparationError(STAGE, "calibration_mismatch", "The calibration was not fitted on this validation freeze.")
+        (staged / "calibration.json").write_bytes(source_path.read_bytes())
+        manifest["calibration"] = {"path": "calibration.json", "sha256": _sha256(staged / "calibration.json")}
     save_evidence(staged / "manifest.json", manifest)
-    write_parity_fixtures(handoff, staged, manifest["bundle_id"], freeze)
+    write_parity_fixtures(handoff, staged, manifest["bundle_id"], freeze, None if calibration is None else calibration[1])
     _verify_installation(staged, manifest, inputs, attachments)
     verify_parity_fixtures(staged)
 
