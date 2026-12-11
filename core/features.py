@@ -319,9 +319,115 @@ def _extract_v2(request_text: str) -> np.ndarray:
     return np.concatenate((structure, methods, np.asarray(mix + tuple(chars) + tuple(vocab), dtype=np.float64)))
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Schema v3: same 54 names and order as v2, but the attack vocabulary is matched on the request's payload surface
+# (target, body, cookies and free-form header values) rather than on the whole text, and the comment, template and
+# URL patterns need paired or well-placed syntax. Header grammar such as ``Accept: */*`` or ``Referer: http://h/``
+# is therefore no longer evidence. Structure, character-mix and character-count features are unchanged.
+# ---------------------------------------------------------------------------------------------------------------
+
+FEATURE_NAMES_V3: tuple[str, ...] = FEATURE_NAMES_V2
+
+_TOKEN = r"[a-z0-9.+_*-]+"
+_ACCEPT_ELEMENT = rf"{_TOKEN}(?:/{_TOKEN})?(?:\s*;\s*{_TOKEN}=(?:{_TOKEN}|\"[a-z0-9 .+_*/-]*\"))*"
+_ACCEPT_RE = re.compile(rf"(?!.*--)\s*{_ACCEPT_ELEMENT}(?:\s*,\s*{_ACCEPT_ELEMENT})*\s*", re.IGNORECASE)
+_HOST_RE = re.compile(r"(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?", re.IGNORECASE)
+_ORIGIN_RE = re.compile(
+    r"[a-z][a-z0-9+.-]*://(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?(?P<rest>[/?#].*)?", re.IGNORECASE | re.DOTALL,
+)
+_BOUNDARY_RE = re.compile(r"boundary=\"?([^;\s\"]{1,70})", re.IGNORECASE)
+_SURFACE_SEPARATOR = "\n"
+
+_BLOCK_COMMENT_RE = re.compile(r"/\*.{0,200}?\*/")
+_VERSIONED_COMMENT_RE = re.compile(r"/\*!\d*(.{0,200}?)\*/")
+
+_V3_SQL_COMMENT = re.compile(
+    r"--(?=\s|$|['\")])|['\")]\s*--|;\s*--|['\")]\s*#|/\*.{0,200}?\*/|['\")]\s*/\*", re.MULTILINE,
+)
+_V3_TEMPLATE_MARKER = re.compile(
+    r"\{\{.{0,120}?\}\}|\$\{.{0,120}?\}|\{%.{0,120}?%\}|<%.{0,120}?%>|#\{.{0,120}?\}|"
+    r"\[\[[^\]\n]{0,120}?(?:\$\{|\*\{|[*+]|\.\w+\()[^\]\n]{0,120}?\]\]"
+)
+_V3_URL_SCHEME = re.compile(
+    r"\b(?:https?|ftp|file|gopher|dict|ldap|php|jar|netdoc|expect|data)://|(?<=[=\"'?&])//[a-z0-9.\[-]"
+)
+_V3_INTERNAL_HOST = re.compile(
+    _V2_PATTERNS[11].pattern[:-1] + r"|\b(?:2130706433|0x7f[0-9a-f]{6}|0177\.0+\.0+\.0*1)\b)"
+)
+assert _V2_PATTERNS[11].pattern.endswith(")")
+_V3_PATTERNS: tuple[re.Pattern[str], ...] = (
+    _V2_PATTERNS[0], _V2_PATTERNS[1], _V3_SQL_COMMENT, _V2_PATTERNS[3], _V2_PATTERNS[4], _V2_PATTERNS[5],
+    _V2_PATTERNS[6], _V2_PATTERNS[7], _V2_PATTERNS[8], _V3_TEMPLATE_MARKER, _V3_URL_SCHEME, _V3_INTERNAL_HOST,
+    _V2_PATTERNS[12], _V2_PATTERNS[13],
+)
+
+
+def _header_value_for_surface(name: str, value: str, boundary: str | None) -> str | None:
+    """The part of one header value that can carry payload text, or None when it is only header grammar."""
+
+    lowered = name.lower()
+    if lowered.startswith("accept") and _ACCEPT_RE.fullmatch(value):
+        return None
+    if lowered == "host" and _HOST_RE.fullmatch(value):
+        return None
+    if lowered in ("referer", "origin"):
+        match = _ORIGIN_RE.fullmatch(value)
+        if match is not None:
+            return match.group("rest") or None
+    return value
+
+
+def _payload_surface(request_text: str) -> str:
+    """Request target, body and header values with well-formed header grammar removed."""
+
+    parsed = parse_http_request(request_text)
+    if parsed.endpoint is None:
+        return request_text
+    boundary = None
+    for name, value in parsed.headers:
+        if name.lower() == "content-type":
+            found = _BOUNDARY_RE.search(value)
+            boundary = found.group(1) if found else None
+    parts = [parsed.endpoint]
+    for name, value in parsed.headers:
+        kept = _header_value_for_surface(name, value, boundary)
+        if kept:
+            parts.append(kept)
+    body = parsed.body
+    if boundary:
+        markers = (f"--{boundary}", f"--{boundary}--")
+        body = "\n".join(line for line in body.split("\n") if line.rstrip("\r") not in markers)
+    if body:
+        parts.append(body)
+    return _SURFACE_SEPARATOR.join(parts)
+
+
+def _normalise_sql_comments(text: str) -> str:
+    """Expose keywords hidden by inline comments: ``1/**/union/**/select`` and ``/*!50000select*/``."""
+
+    return _BLOCK_COMMENT_RE.sub(" ", _VERSIONED_COMMENT_RE.sub(r" \1 ", text))
+
+
+def _extract_v3(request_text: str) -> np.ndarray:
+    """Schema v3: v2 structure and character features with vocabulary counted on the payload surface."""
+
+    request_text = request_text.replace("\r\n", "\n")
+    base = _extract_v2(request_text)
+    surface, _ = _decode_layers(_payload_surface(request_text))
+    lowered = surface.lower()
+    keyword_text = _normalise_sql_comments(lowered)
+    counts = []
+    for index, pattern in enumerate(_V3_PATTERNS):
+        counts.append(len(pattern.findall(lowered if index in (2, 9) else keyword_text)))
+    vocab = [math.log1p(count) for count in counts] + [math.log1p(sum(counts))]
+    first_vocab = FEATURE_NAMES_V2.index("log_sql_keyword")
+    return np.concatenate((base[:first_vocab], np.asarray(vocab, dtype=np.float64)))
+
+
 _FEATURE_SCHEMAS: dict[int, tuple[tuple[str, ...], Callable[[str], np.ndarray]]] = {
     1: (FEATURE_NAMES_V1, _extract_v1),
     2: (FEATURE_NAMES_V2, _extract_v2),
+    3: (FEATURE_NAMES_V3, _extract_v3),
 }
 assert set(_FEATURE_SCHEMAS) == set(SUPPORTED_FEATURE_SCHEMA_VERSIONS)
 
@@ -379,6 +485,19 @@ def _validate_float_vector(raw: Any, length: int, *, positive_only: bool = False
     return np.asarray(parsed, dtype=np.float64)
 
 
+# Columns that are already on a small fixed scale are not standardised from schema v3 on: a column whose values
+# are all 0 or 1 (method one-hots) or that is nonzero in under 10% of training rows (rare vocabulary and character
+# counts). Standardising them turns a single legitimate hit into a z-score of 50 to 160 whenever training barely
+# saw it. The rule reads only training data, and the stored mean 0 and std 1 keep the bundle format unchanged.
+_SPARSE_NONZERO_SHARE = 0.10
+
+
+def _passthrough_columns(matrix: np.ndarray) -> np.ndarray:
+    binary = np.all((matrix == 0.0) | (matrix == 1.0), axis=0)
+    sparse = np.mean(matrix != 0.0, axis=0) < _SPARSE_NONZERO_SHARE
+    return binary | sparse
+
+
 @dataclass(frozen=True)
 class Preprocessor:
     """Frozen feature extractor and z-score normalizer shared by training and runtime."""
@@ -401,6 +520,10 @@ class Preprocessor:
         mean = matrix.mean(axis=0)
         std = matrix.std(axis=0)
         std = np.where((~np.isfinite(std)) | (std <= 1e-12), 1.0, std)
+        if schema_version >= 3:
+            passthrough = _passthrough_columns(matrix)
+            mean = np.where(passthrough, 0.0, mean)
+            std = np.where(passthrough, 1.0, std)
         return cls(
             feature_schema_version=schema_version,
             feature_names=names,

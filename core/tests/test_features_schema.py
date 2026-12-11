@@ -31,8 +31,8 @@ def _value(vector: np.ndarray, name: str) -> float:
 
 
 class FeatureSchemaRegistryTests(unittest.TestCase):
-    def test_supported_versions_include_v1_and_v2(self) -> None:
-        self.assertEqual(SUPPORTED_FEATURE_SCHEMA_VERSIONS, (1, 2))
+    def test_supported_versions_include_v1_v2_and_v3(self) -> None:
+        self.assertEqual(SUPPORTED_FEATURE_SCHEMA_VERSIONS, (1, 2, 3))
 
     def test_v1_keeps_its_36_feature_layout(self) -> None:
         self.assertEqual(len(FEATURE_NAMES_V1), 36)
@@ -51,7 +51,7 @@ class FeatureSchemaRegistryTests(unittest.TestCase):
 
     def test_unknown_schema_version_is_rejected(self) -> None:
         with self.assertRaises(Exception):
-            extract_raw_features(_LF_REQUEST, schema_version=3)
+            extract_raw_features(_LF_REQUEST, schema_version=4)
 
 
 class LineEndingTests(unittest.TestCase):
