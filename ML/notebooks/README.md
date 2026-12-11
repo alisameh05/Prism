@@ -15,6 +15,25 @@ Set-Location .\ML
 
 For an existing uv environment with no pip module, use `uv pip install -e ".[notebooks]"` from the root. Choose the Python 3 kernel from that same environment. Each notebook can be opened on its own and run top to bottom with **Restart Kernel and Run All Cells**.
 
+## Beginner Walkthrough Notebooks (TA Review)
+
+For a concise, beginner-friendly walkthrough of Prism's end-to-end ML pipeline without engineering boilerplate, start with `walkthrough/`:
+
+1. [01 — Exploratory Data Analysis](walkthrough/01_eda.ipynb) inspects dataset scale, class imbalance, request character lengths, HTTP methods, and safe synthetic request examples.
+2. [02 — Data Cleaning & Feature Preprocessing](walkthrough/02_cleaning_and_preprocessing.ipynb) walks through `rejection_reason`, `build_label_map`, `parse_http_request`, Schema v3 `extract_raw_features`, and train-only `Preprocessor` z-score scaling.
+3. [03 — Duplicate Grouping & Train/Val/Test Splitting](walkthrough/03_data_splitting.ipynb) demonstrates why random splitting leaks near-duplicates, how `exact_signature` and `structural_signature` group them, and how `allocate` preserves the 70/15/15 stratified split.
+4. [04 — Model Evaluation & 3-Model Comparison](walkthrough/04_model_evaluation.ipynb) builds intuition for Accuracy vs. Macro F1 with `classification_breakdown` and compares Logistic Regression, Decision Tree, and ANN on the held-out split (including a confusion-matrix heatmap).
+
+Install the notebook dependencies (including `pandas` and `seaborn`) into `.venv` from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[notebooks]"
+# Or, when using an existing uv environment without pip:
+uv pip install --python .\.venv\Scripts\python.exe -e ".[notebooks]"
+```
+
+Unlike the phase notebooks under `m1/`–`m7/`, `ML/notebooks/walkthrough/*.ipynb` keep clean rendered outputs and charts committed (aggregate statistics and safe synthetic examples only, with no raw private WAMM request rows) so TAs and reviewers can read the walkthrough directly on GitHub. Each walkthrough notebook loads local Prism summaries when available and automatically falls back to built-in samples (or `ML/evidence/m6/benchmark.json` in Notebook 4) on a fresh checkout.
+
 ## M1 lessons
 
 1. [Dataset verification and cleaning](m1/01_dataset_verification_and_cleaning.ipynb) compares archive hashes, inspects a read-only fixture schema, round-trips the label map, and reconciles cleaning totals.
