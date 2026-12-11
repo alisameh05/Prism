@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 
 from core.bundle_loader import LoadedANNHandle, load_bundle
-from core.contracts import ClassDefinition, LabelMap
+from core.contracts import SUPPORTED_FEATURE_SCHEMA_VERSION, ClassDefinition, LabelMap
 from core.features import Preprocessor
 from core.models.ann import ANNParams, forward_pass, predict_proba
 from prism_ml.trainers.train_ann import ANNSettings, fit, loss_and_gradients
@@ -191,7 +191,7 @@ class ANNFitTests(unittest.TestCase):
             manifest = {
                 "bundle_schema_version": 1,
                 "bundle_id": "ann-fixture",
-                "feature_schema_version": 1,
+                "feature_schema_version": SUPPORTED_FEATURE_SCHEMA_VERSION,
                 "label_schema_version": 1,
                 "dataset_revision": "fixture",
                 "split_ids": {"train": "train", "validation": "validation", "test": "test"},

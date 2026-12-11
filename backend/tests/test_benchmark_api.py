@@ -973,7 +973,7 @@ class BenchmarkApiTests(unittest.TestCase):
         for field, historical in (
             ("bundle_id", "bundle-previous"),
             ("dataset_revision", "fixture-ds-previous"),
-            ("feature_schema_version", 2),
+            ("feature_schema_version", artifact["feature_schema_version"] + 1),
             ("feature_names", artifact["feature_names"][::-1]),
             ("label_schema_version", 2),
             ("classes", artifact["classes"][::-1]),

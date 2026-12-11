@@ -11,9 +11,14 @@ from pathlib import Path
 import time
 from typing import Any
 
+import numpy as np
+
+from core.bundle_loader import load_shared_artifacts
+from core.contracts import ComponentRef
 from core.models import decision_tree, logistic_regression
 
 from . import experiment_inputs
+from .augmentation import AugmentationSpec, load_synthetic_arrays, publish_synthetic_arrays
 from .baseline_jobs import fit_resource_status, process_peak_ram_bytes, resource_limit_exceeded
 from .data_prep.wamm import PreparationError
 from .experiment_inputs import ExperimentInputs, open_experiment_inputs, verify_selection_inputs
@@ -85,10 +90,14 @@ ANN_BASELINE = replace(DEFAULT_ANN_SETTINGS, optimizer="adam")
 CANDIDATE_PLAN = (
     Candidate("logistic_regression", "baseline", DEFAULT_LR_SETTINGS),
     Candidate("logistic_regression", "stronger_l2", replace(DEFAULT_LR_SETTINGS, l2=1.0)),
+    Candidate("logistic_regression", "balanced", replace(DEFAULT_LR_SETTINGS, imbalance_treatment="balanced")),
     Candidate("decision_tree", "baseline", DEFAULT_TREE_SETTINGS),
     Candidate("decision_tree", "deeper", replace(DEFAULT_TREE_SETTINGS, max_depth=12)),
+    Candidate("decision_tree", "deepest", replace(DEFAULT_TREE_SETTINGS, max_depth=16)),
+    Candidate("decision_tree", "balanced", replace(DEFAULT_TREE_SETTINGS, imbalance_treatment="balanced")),
     Candidate("ann", "baseline", ANN_BASELINE),
     Candidate("ann", "narrower", replace(ANN_BASELINE, hidden_width=16)),
+    Candidate("ann", "balanced", replace(ANN_BASELINE, imbalance_treatment="balanced")),
 )
 FAMILIES = tuple(dict.fromkeys(candidate.family for candidate in CANDIDATE_PLAN))
 
@@ -106,8 +115,12 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+SYNTHETIC_ARRAYS = "augmentation/synthetic.npz"
+
+
 def _fit_candidate(
     inputs: ExperimentInputs, candidate: Candidate, directory: Path, measurement: SelectionMeasurement | None,
+    synthetic: tuple[Path, dict[str, Any]] | None = None,
 ) -> None:
     """Measure one fit before scoring and exporting it in the same process."""
     clock = time.perf_counter if measurement is None else measurement.clock
@@ -118,6 +131,10 @@ def _fit_candidate(
     try:
         train = inputs.load_cohort("train")
         order = tuple(inputs.manifest["class_order"])
+        if synthetic is not None:
+            extra = load_synthetic_arrays(synthetic[0], synthetic[1], order, train[0].shape[1])
+            train = (np.vstack([train[0], extra[0]]), np.concatenate([train[1], extra[1]]))
+            del extra
         settings = candidate.settings
         stage = "fit"
         started = clock()
@@ -175,9 +192,10 @@ def _fit_candidate(
 
 def _run_candidate(
     inputs: ExperimentInputs, candidate: Candidate, directory: Path, measurement: SelectionMeasurement | None,
+    synthetic: tuple[Path, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     worker = multiprocessing.get_context("spawn").Process(
-        target=_fit_candidate, args=(inputs, candidate, directory, measurement),
+        target=_fit_candidate, args=(inputs, candidate, directory, measurement, synthetic),
     )
     with closing(worker):
         try:
@@ -212,9 +230,12 @@ def _pick_winners(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def select_validation_winners(
     inputs_dir: Path, inputs_id: str, split_dir: Path, selected_dir: Path, output: Path, command: Sequence[str],
-    *, measurement: SelectionMeasurement | None = None,
+    *, measurement: SelectionMeasurement | None = None, augmentation: AugmentationSpec | None = None,
 ) -> dict[str, Any]:
-    """Publish a freeze only after all three families have a scored, eligible artifact."""
+    """Publish a freeze only after all three families have a scored, eligible artifact.
+
+    With ``augmentation`` every candidate also trains on generated rows. Validation and held-out data are untouched.
+    """
     inputs = open_experiment_inputs(inputs_dir.resolve(), inputs_id)
     verified_inputs = verify_selection_inputs(inputs, split_dir, selected_dir)
     try:
@@ -243,6 +264,22 @@ def select_validation_winners(
         (logistic_regression.__name__, logistic_regression.__file__),
         (decision_tree.__name__, decision_tree.__file__),
     )
+    synthetic: tuple[Path, dict[str, Any]] | None = None
+    if augmentation is not None:
+        try:
+            shared = verified_inputs["shared"]
+            preprocessor, _ = load_shared_artifacts(
+                selected_dir.resolve(strict=True), ComponentRef(**shared["preprocessor"]), ComponentRef(**shared["labels"]),
+                feature_schema_version=verified_inputs["feature_schema_version"],
+                label_schema_version=verified_inputs["label_schema_version"],
+            )
+            (output / "augmentation").mkdir()
+            evidence = publish_synthetic_arrays(
+                augmentation, preprocessor, verified_inputs["class_order"], output / SYNTHETIC_ARRAYS,
+            )
+            synthetic = (output / SYNTHETIC_ARRAYS, evidence)
+        except (OSError, ValueError, KeyError, TypeError):
+            raise PreparationError("selection", "augmentation_failed", "Could not generate the synthetic training rows.") from None
     binding = {
         "inputs_id": inputs.identity,
         "inputs": verified_inputs,
@@ -250,6 +287,8 @@ def select_validation_winners(
         "scoring_protocol": SCORING_PROTOCOL,
         "timing_plan": TIMING_PLAN,
     }
+    if synthetic is not None:
+        binding["augmentation"] = synthetic[1]
     results: list[dict[str, Any]] = []
     report = {
         **binding,
@@ -267,7 +306,7 @@ def select_validation_winners(
     for candidate in CANDIDATE_PLAN:
         directory = output / "candidates" / candidate.candidate_id
         directory.mkdir(parents=True)
-        fit = _run_candidate(inputs, candidate, directory, measurement)
+        fit = _run_candidate(inputs, candidate, directory, measurement, synthetic)
         results.append({**candidate.evidence(), **fit})
         if fit["status"] == "interrupted":
             report["reason"] = "selection_interrupted"

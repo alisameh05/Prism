@@ -87,12 +87,12 @@ class BinaryMilestoneTests(unittest.TestCase):
         with (self.handoff / "grouped_rows.jsonl").open(encoding="utf-8") as rows:
             for line in rows:
                 row = json.loads(line)
-                lengths[partition_by_group[row["group_id"]]] = len(row["request_text"])
-        length_feature = FEATURE_NAMES.index("request_length")
+                lengths[partition_by_group[row["group_id"]]] = float(np.log1p(len(row["request_text"].replace("\r\n", "\n"))))
+        length_feature = FEATURE_NAMES.index("log_request_length")
         # Train has one group of repeated requests, so the saved length std is 1.
-        np.testing.assert_array_equal(inputs.train.features[:, length_feature], np.zeros(5))
-        np.testing.assert_array_equal(inputs.validation.features[:, length_feature],
-                                      np.full(5, lengths["validation"] - lengths["train"]))
+        np.testing.assert_allclose(inputs.train.features[:, length_feature], np.zeros(5), rtol=0, atol=1e-12)
+        np.testing.assert_allclose(inputs.validation.features[:, length_feature],
+                                   np.full(5, lengths["validation"] - lengths["train"]), rtol=0, atol=1e-12)
 
     def test_command_fits_binary_targets_and_scores_verified_validation(self):
         self.invoke("binary-milestone", *self.inputs, "--decision-tree", "--output-dir", self.output)
@@ -284,7 +284,7 @@ class BinaryMilestoneTests(unittest.TestCase):
     def test_rejects_preprocessor_with_mismatched_fitted_state_after_digest_check(self):
         preprocessor = self.pilot / "preprocessor.json"
         fitted = json.loads(preprocessor.read_bytes())
-        fitted["mean"][FEATURE_NAMES.index("request_length")] += 1
+        fitted["mean"][FEATURE_NAMES.index("log_request_length")] += 1
         payload = json.dumps(fitted).encode()
         preprocessor.write_bytes(payload)
 

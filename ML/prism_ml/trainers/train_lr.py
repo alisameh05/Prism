@@ -15,6 +15,8 @@ from core.models.logistic_regression import (
     validate_logistic_regression_arrays,
 )
 
+from .class_weights import balanced_loss_weights, check_imbalance_treatment
+
 FloatArray = NDArray[np.float64]
 TrainingData = tuple[FloatArray, NDArray[np.int64]]
 
@@ -26,9 +28,10 @@ class LogisticRegressionSettings:
     l2: float
     seed: int
     optimizer: str = field(default="gradient_descent", init=False)
-    imbalance_treatment: str = field(default="unweighted", init=False)
+    imbalance_treatment: str = "unweighted"
 
     def __post_init__(self) -> None:
+        check_imbalance_treatment(self.imbalance_treatment, "Logistic Regression")
         if type(self.epochs) is not int or self.epochs < 1:
             raise ValueError("Logistic Regression epochs must be a positive integer.")
         if type(self.seed) is not int or self.seed < 0:
@@ -79,7 +82,7 @@ def _checked_data(features: FloatArray, labels: NDArray[np.int64], class_count: 
 
 
 def _objective(
-    data: TrainingData, params: LogisticRegressionParams, l2_per_row: float,
+    data: TrainingData, params: LogisticRegressionParams, l2_per_row: float, row_weights: FloatArray | None = None,
 ) -> tuple[float, FloatArray, FloatArray]:
     features, labels = data
     logits = features @ params.weights + params.bias
@@ -87,7 +90,8 @@ def _objective(
     exponentials = np.exp(shifted)
     totals = exponentials.sum(axis=1, keepdims=True)
     # Work in log space so a true class with an underflowed score still has finite loss.
-    cross_entropy = np.mean(np.log(totals[:, 0]) - shifted[np.arange(len(labels)), labels])
+    row_loss = np.log(totals[:, 0]) - shifted[np.arange(len(labels)), labels]
+    cross_entropy = np.mean(row_loss if row_weights is None else row_weights * row_loss)
     penalty = l2_per_row / 2 * np.vdot(params.weights, params.weights) if l2_per_row else 0.0
     loss = float(cross_entropy + penalty)
     if not math.isfinite(loss):
@@ -97,11 +101,13 @@ def _objective(
 
 def _gradients(
     data: TrainingData, params: LogisticRegressionParams, l2_per_row: float,
-    exponentials: FloatArray, totals: FloatArray,
+    exponentials: FloatArray, totals: FloatArray, row_weights: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     features, labels = data
     residual = exponentials / totals
     residual[np.arange(len(labels)), labels] -= 1
+    if row_weights is not None:
+        residual *= row_weights[:, None]
     residual /= len(labels)
     return features.T @ residual + l2_per_row * params.weights, residual.sum(axis=0)
 
@@ -146,23 +152,29 @@ def fit(
         if validation[0].shape[1] != width:
             raise ValueError("Validation and training feature widths must match.")
 
+    class_weights = (
+        balanced_loss_weights(training[1], len(class_order)) if settings.imbalance_treatment == "balanced" else None
+    )
+    training_weights = None if class_weights is None else class_weights[training[1]]
+    validation_weights = None if class_weights is None or validation is None else class_weights[validation[1]]
+
     rng = np.random.default_rng(settings.seed)
     params = LogisticRegressionParams(rng.normal(0.0, 0.01, (width, len(class_order))), np.zeros(len(class_order)))
     l2_per_row = settings.l2 / len(training[1])
     training_loss: list[float] = []
     validation_loss: list[float] = []
     with np.errstate(over="raise", invalid="raise", under="ignore"):
-        _, exponentials, totals = _objective(training, params, l2_per_row)
+        _, exponentials, totals = _objective(training, params, l2_per_row, training_weights)
         for epoch in range(1, settings.epochs + 1):
-            d_weights, d_bias = _gradients(training, params, l2_per_row, exponentials, totals)
+            d_weights, d_bias = _gradients(training, params, l2_per_row, exponentials, totals, training_weights)
             params = LogisticRegressionParams(
                 params.weights - settings.learning_rate * d_weights,
                 params.bias - settings.learning_rate * d_bias,
             )
-            loss, exponentials, totals = _objective(training, params, l2_per_row)
+            loss, exponentials, totals = _objective(training, params, l2_per_row, training_weights)
             training_loss.append(loss)
             if validation is not None:
-                validation_loss.append(_objective(validation, params, l2_per_row)[0])
+                validation_loss.append(_objective(validation, params, l2_per_row, validation_weights)[0])
             if on_epoch is not None:
                 on_epoch(epoch, loss, validation_loss[-1] if validation is not None else None)
     params.weights.setflags(write=False)

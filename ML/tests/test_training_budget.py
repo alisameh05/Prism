@@ -9,6 +9,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+
 from prism_ml.__main__ import main
 from prism_ml.baseline_jobs import MeasurementRuntime
 from prism_ml.data_prep.wamm import SourceSpec, compute_archive_hashes
@@ -121,8 +123,8 @@ class TrainingBudgetTests(unittest.TestCase):
         self.assertEqual(rows.row_ids, tuple(row["row_id"] for row in chosen))
         preprocessor = selected.candidate.pilot.preprocessor
         self.assertAlmostEqual(
-            preprocessor.mean[preprocessor.feature_names.index("request_length")],
-            sum(map(len, rows.request_texts)) / len(rows.request_texts),
+            preprocessor.mean[preprocessor.feature_names.index("log_request_length")],
+            sum(np.log1p(len(text.replace("\r\n", "\n"))) for text in rows.request_texts) / len(rows.request_texts),
         )
         self.assertEqual(selected.handoff["authoritative_preprocessor"], attempts[-1]["candidate"]["shared"]["preprocessor"])
 

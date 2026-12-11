@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 
 from core.bundle_loader import LoadedDecisionTreeHandle, load_bundle
-from core.contracts import ClassDefinition, LabelMap
+from core.contracts import SUPPORTED_FEATURE_SCHEMA_VERSION, ClassDefinition, LabelMap
 from core.features import Preprocessor
 from core.models.decision_tree import predict_proba
 from prism_ml.trainers.train_tree import DecisionTreeSettings, fit
@@ -159,7 +159,7 @@ class DecisionTreeBundleTests(unittest.TestCase):
             manifest = {
                 "bundle_schema_version": 1,
                 "bundle_id": "tree-fixture",
-                "feature_schema_version": 1,
+                "feature_schema_version": SUPPORTED_FEATURE_SCHEMA_VERSION,
                 "label_schema_version": 1,
                 "dataset_revision": "fixture",
                 "split_ids": {"train": "train", "validation": "validation", "test": "test"},

@@ -17,13 +17,14 @@ from numpy.lib.npyio import NpzFile
 from core.contracts import (
     MODEL_IDS,
     SUPPORTED_BUNDLE_SCHEMA_VERSION,
-    SUPPORTED_FEATURE_SCHEMA_VERSION,
+    SUPPORTED_FEATURE_SCHEMA_VERSIONS,
     SUPPORTED_LABEL_SCHEMA_VERSION,
     ArtifactValidationError,
     BundleManifest,
     ComponentRef,
     LabelMap,
     ModelComponentRef,
+    is_exact_int,
     require_non_empty_str,
     require_sha256_hex,
     require_supported_version,
@@ -237,12 +238,11 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
         invalid_code="BUNDLE_INVALID",
         label="bundle_schema_version",
     )
-    feature_version = require_supported_version(
-        payload.get("feature_schema_version"),
-        SUPPORTED_FEATURE_SCHEMA_VERSION,
-        invalid_code="BUNDLE_INVALID",
-        label="feature_schema_version",
-    )
+    feature_version = payload.get("feature_schema_version")
+    if not is_exact_int(feature_version):
+        raise ArtifactValidationError("BUNDLE_INVALID", "feature_schema_version must be an integer.")
+    if feature_version not in SUPPORTED_FEATURE_SCHEMA_VERSIONS:
+        raise ArtifactValidationError("UNSUPPORTED_SCHEMA_VERSION", "feature_schema_version is not supported.")
     label_version = require_supported_version(
         payload.get("label_schema_version"),
         SUPPORTED_LABEL_SCHEMA_VERSION,

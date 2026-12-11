@@ -19,7 +19,8 @@ from fastapi.testclient import TestClient
 from backend.config import load_settings
 from backend.main import create_app
 from backend.storage import connect_database, initialize_database
-from core.features import FEATURE_NAMES, Preprocessor
+from core.contracts import SUPPORTED_FEATURE_SCHEMA_VERSION
+from core.features import FEATURE_NAMES, Preprocessor, feature_names_for
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -39,13 +40,15 @@ def build_valid_bundle(
     ann_version: str = "ann-fixture-1",
     classes: list[dict[str, object]] | None = None,
     training_requests: list[str] | None = None,
+    feature_schema_version: int = SUPPORTED_FEATURE_SCHEMA_VERSION,
 ) -> dict[str, Any]:
     bundle_dir.mkdir(parents=True, exist_ok=True)
     preprocessor = Preprocessor.fit(
         training_requests if training_requests is not None else [
             "GET /health HTTP/1.1\r\nHost: example.test\r\n\r\n",
             "POST /login?user=admin' OR '1'='1 HTTP/1.1\r\nHost: example.test\r\n\r\na=1",
-        ]
+        ],
+        schema_version=feature_schema_version,
     )
     pre_bytes = json.dumps(preprocessor.to_dict()).encode("utf-8")
     (bundle_dir / "preprocessor.json").write_bytes(pre_bytes)
@@ -71,7 +74,7 @@ def build_valid_bundle(
     labels_bytes = json.dumps(labels_payload).encode("utf-8")
     (bundle_dir / "labels.json").write_bytes(labels_bytes)
 
-    feature_count = len(FEATURE_NAMES)
+    feature_count = len(feature_names_for(feature_schema_version))
     class_count = len(labels_payload["classes"])
     lr_weights = weights if weights is not None else np.zeros((feature_count, class_count), dtype=np.float64)
     lr_bias = bias if bias is not None else np.array([1.0, 0.0], dtype=np.float64)
@@ -108,7 +111,7 @@ def build_valid_bundle(
     manifest: dict[str, object] = {
         "bundle_schema_version": 1,
         "bundle_id": bundle_id,
-        "feature_schema_version": 1,
+        "feature_schema_version": feature_schema_version,
         "label_schema_version": 1,
         "dataset_revision": "fixture-ds-1",
         "split_ids": {
@@ -934,7 +937,7 @@ class TestBundleAndReadiness(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     bundle_dir = Path(tmp) / "bundle_v1"
                     manifest = build_valid_bundle(bundle_dir)
-                    manifest[field] = 2
+                    manifest[field] = 99
                     (bundle_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
                     with make_client(bundle_dir) as client:
