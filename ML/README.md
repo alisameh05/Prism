@@ -590,5 +590,24 @@ Add `-ReuseFrom runs/m8-v4` to copy an earlier run's pilot, budget and inputs an
 ..\.venv\Scripts\python.exe -m prism_ml score-manual-probes --bundle-dir runs/m8-v5/install/generations/<generation>/bundle_v1 --output runs/m8-v5/manual_probes.json
 ```
 
-The gate requires identical verdicts across line endings, every Set B attack flagged malicious, the exact Set B class from at least two of three models, no Set A normal request flagged malicious at 90% confidence or more, and the Set A UNION SQL injection and path traversal requests named by at least two models.
+The gate requires identical verdicts across line endings, every Set B attack flagged malicious, the exact Set B class from at least two of three models, no Set A normal request flagged malicious at 90% confidence or more, and the Set A UNION SQL injection and path traversal requests named by at least two models. A strict rule added with schema v3 also requires every normal probe (A1–A3, BN1, BN2), in both line endings, to stay normal for all three models whatever their confidence. m8-v5 passed the older rules while Logistic Regression flagged A3 and BN2.
+
+## Retrain on feature schema v3, with calibration (run m8-v6)
+
+Schema v2 matched attack vocabulary over the whole request, so ordinary header syntax counted as evidence. `*/*` in `Accept` fired the SQL-comment pattern on 99–100% of the dataset's XSS, SSTI, SSRF and code rows, because the captured attack sessions used a browser `Accept` header. In 78–97% of those rows the `Accept` header was the only hit, and it pushed Logistic Regression toward SQL injection on normal requests such as BN2. Standardizing one-hot columns also gave one PUT request a z-score of 157, which flipped probe A3. Schema v3 ([API](../docs/API.md#feature-schema-versions-and-calibration)) matches vocabulary on the payload surface, needs paired or well-placed syntax for comments and template markers, and leaves binary and sparse columns unscaled. v1 and v2 extraction is unchanged, so installed v2 bundles keep loading and behaving as before.
+
+Schema v3 changes every feature vector, so the pilot, training-budget search and experiment inputs must be rebuilt: never pass `-ReuseFrom` a schema v2 run. The run takes about 2 to 3 hours.
+
+```powershell
+pwsh ML/retrain_v3.ps1 -Run runs/m8-v6 -BundleId prism-wamm-v3 -SyntheticRowsPerClass 3000
+```
+
+Differences from `retrain_v2.ps1`:
+
+- Logistic Regression gains a 1,000-epoch `longer` candidate. m8-v5's two L2 variants scored identically, so its fit was limited by optimisation, not regularisation.
+- Generated rows come from generator v2: the browser session header profile now appears equally on attack and benign rows. `command_injection` is still not generated. Its WAMM rows carry SQL-style tautologies such as `' or 6797=6800--`, not a convention distinct from SQL injection or OS command injection.
+- `fit-calibration` fits one temperature for Logistic Regression and the ANN, and a leaf pseudo-count for the Decision Tree, on the frozen validation cohort only, by minimizing negative log-likelihood. It never changes a predicted class. The result is installed as the optional `calibration.json` bundle component through `--calibration-dir` and `--calibration-id`.
+- After the held-out split is scored once, `report-calibration-held-out` and `report-evidence-breakdown` publish reporting-only files under `runs/m8-v6/reports/`. Nothing in them selects or tunes anything.
+
+`report-evidence-breakdown` splits held-out recall by whether a row carries any payload evidence (any v3 vocabulary group except `url_scheme`). WAMM labels attack sessions, not requests. On m8-v5, 57% of OS-command, 75% of XSS and 95% of SSRF held-out rows carry no recognisable payload, yet OS-command rows were recalled at 98%: the models partly learn the capture session. Per-class minority scores therefore measure session recognition as much as attack detection, and feature work cannot remove that ceiling. Held-out rows come from the same capture sessions as training, so held-out scores overstate how the models treat hand-written requests, and calibration fitted on validation inherits that limit.
 

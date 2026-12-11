@@ -93,7 +93,7 @@ Discovery always lists `logistic_regression`, `decision_tree` and `ann`. Unavail
 
 ### Analyze one request
 
-Pass nonblank `request_text` as classifier input. Trained inference uses the installed label map for `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Trained confidence is the model’s estimated score for the predicted class. Explicit development mocks use deterministic binary fixture classes and synthetic confidence with `source: mock` and a `mock-` revision. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
+Pass nonblank `request_text` as classifier input. Trained inference uses the installed label map for `class_id` and `class_label`. Class `normal` yields a `normal` classification. Every other verified class yields `malicious`. Trained confidence is the model’s estimated score for the predicted class. When the installed bundle carries a [calibration component](#feature-schema-versions-and-calibration), the score is calibrated on validation data and never changes the predicted class. Either way it is not a guarantee that the verdict is correct, and unfamiliar traffic can still score high. Explicit development mocks use deterministic binary fixture classes and synthetic confidence with `source: mock` and a `mock-` revision. Inference time is measured in milliseconds and includes preprocessing and prediction, excluding transport and storage. All three modes use these inference fields. Reference labels enter evaluation after inference.
 
 Manual submissions require `model_id` and `request_text`; the B3.1 two-field form remains valid. The decoded text must contain a non-whitespace character and encode to at most 65,536 UTF-8 bytes. The parser records request metadata without changing the text passed to inference or storage. Unparseable request lines remain analyzable with method `UNKNOWN` and a null endpoint. A successful inference always returns a save receipt; IDs are populated only after the request and any linked alert commit together. Untracked submissions use a null `operation_key` and do not guarantee replay. Dashboard submissions may add all three fields `operation_key`, `expected_model_version`, and `expected_source`; partial tracking fields are invalid. Keys contain 8–128 ASCII letters, digits, underscores, or hyphens, the expected revision is nonblank, and the source is `trained` or `mock`.
 
@@ -1205,7 +1205,7 @@ Use the application error envelope for new application errors. [Errors and readi
 
 ## Model bundle v1
 
-The student exports one installed local bundle with `manifest.json`, `preprocessor.json`, `labels.json`, one numeric `.npz` per model, and `benchmark.json`. The backend loads fitted state at startup without retraining.
+The student exports one installed local bundle with `manifest.json`, `preprocessor.json`, `labels.json`, one numeric `.npz` per model, `benchmark.json`, and an optional `calibration.json`. The backend loads fitted state at startup without retraining.
 
 | File | Required contents |
 | --- | --- |
@@ -1213,13 +1213,14 @@ The student exports one installed local bundle with `manifest.json`, `preprocess
 | `preprocessor.json` | Ordered features and all fitted transformation settings. Fit on training inputs and reuse the frozen state. |
 | `labels.json` | Ordered class IDs, display labels and verified source labels. Model class indices follow this order. |
 | `benchmark.json` | Trained model revisions, evaluation split for each result, protocol and required metrics. D7 covers the exact evidence schema. |
+| `calibration.json` | Optional. Validation-fitted score calibration for all three models. See [Feature schema versions and calibration](#feature-schema-versions-and-calibration). |
 
 Let `F` be feature count, `C` class count, `N` tree node count and `H` ANN hidden-layer width.
 
 ### Frozen D9 bundle schemas and validation
 
-- **`manifest.json`**: Requires `bundle_schema_version` (`1`), `feature_schema_version` (`1` or `2`), `label_schema_version` (`1`), non-empty strings `bundle_id` and `dataset_revision`, `split_ids` (`{ "train": string, "validation": string, "test": string }`, all non-empty), `shared` (`{ "preprocessor": ComponentRef, "labels": ComponentRef }`), and `models` (object keyed by recognized model IDs `logistic_regression`, `decision_tree`, `ann`, each entry `{ "model_version": string, "path": string, "sha256": string }`). Optional `benchmark` (`ComponentRef`) is allowed. Each `ComponentRef` has a relative `path` that resolves strictly within the bundle root (including after symlink resolution) and a lowercase 64-hex `sha256` verified against the exact file bytes before decoding.
-- **`preprocessor.json`**: Requires `feature_schema_version` (`1` or `2`), `feature_names` (ordered list matching the frozen names of that schema version in `core.features`, length `F > 0`: 36 for version 1, 54 for version 2), `mean` (list of `F` finite numbers), and `std` (list of `F` finite numbers strictly greater than `0`).
+- **`manifest.json`**: Requires `bundle_schema_version` (`1`), `feature_schema_version` (`1`, `2` or `3`), `label_schema_version` (`1`), non-empty strings `bundle_id` and `dataset_revision`, `split_ids` (`{ "train": string, "validation": string, "test": string }`, all non-empty), `shared` (`{ "preprocessor": ComponentRef, "labels": ComponentRef }`), and `models` (object keyed by recognized model IDs `logistic_regression`, `decision_tree`, `ann`, each entry `{ "model_version": string, "path": string, "sha256": string }`). Optional `benchmark` (`ComponentRef`) is allowed. Each `ComponentRef` has a relative `path` that resolves strictly within the bundle root (including after symlink resolution) and a lowercase 64-hex `sha256` verified against the exact file bytes before decoding.
+- **`preprocessor.json`**: Requires `feature_schema_version` (`1`, `2` or `3`), `feature_names` (ordered list matching the frozen names of that schema version in `core.features`, length `F > 0`: 36 for version 1, 54 for versions 2 and 3), `mean` (list of `F` finite numbers), and `std` (list of `F` finite numbers strictly greater than `0`).
 - **`labels.json`**: Requires `label_schema_version` (`1`) and `classes` (ordered list of length `C >= 2`). Each entry has `index` (integer matching its `0..C-1` position), unique non-empty `class_id` (with index `0` equal to `"normal"`), unique non-empty `display_label`, and non-empty `source_labels` (unique non-empty strings, disjoint case-insensitively across classes).
 
 | Model | Required arrays |
@@ -1229,6 +1230,20 @@ Let `F` be feature count, `C` class count, `N` tree node count and `H` ANN hidde
 | `ann` | `hidden_weights` `[F, H]` (`float64`, finite), `hidden_bias` `[H]` (`float64`, finite), `output_weights` `[H, C]` (`float64`, finite) and `output_bias` `[C]` (`float64`, finite), with `H >= 1`. ReLU hidden activation and softmax output. |
 
 Load numeric arrays with `allow_pickle=False`. Verify supported schema versions, component digests, shapes, dtypes, finite values, class order and model revisions before advertising readiness. Shared artifact failure disables the dependent models. The offline demo uses the tested trained bundle and its matching benchmark. I1 verifies end-to-end training-to-API parity. [TR-API-01](TRD.md#model-artifacts-and-api) · [NumPy loading reference](https://numpy.org/doc/stable/reference/generated/numpy.load.html)
+
+### Feature schema versions and calibration
+
+**Feature schemas.** A feature definition never changes silently: a new meaning gets a new version, and installed bundles keep the version they were fitted with.
+
+| Version | Features | Notes |
+| --- | --- | --- |
+| 1 | 36 | Raw counts and ratios on the undecoded text. |
+| 2 | 54 | Log-scaled structure, decoded character counts and attack vocabulary matched over the whole request. Every column is standardized. |
+| 3 | 54 (same names and order as 2) | Attack vocabulary is matched on the payload surface: the request target, body, cookies and free-form header values. Well-formed `Accept*` and `Host` values are not scanned, and `Referer` and `Origin` are scanned without their `scheme://authority`. SQL comments need `--` before whitespace, a quote, or end of line, a quote followed by `--` or `#`, or a paired `/* … */`. Template markers need paired delimiters. `Preprocessor.fit` leaves columns that are all 0 or 1, or nonzero in under 10% of training rows, unscaled (stored mean 0 and std 1). |
+
+New fits use version 3. Version 3 keeps the version 2 JSON layout, so the loader and `preprocessor.json` validation are unchanged. Line endings are normalized before extraction, so LF and CRLF requests give identical vectors in every version.
+
+**`calibration.json`.** Optional and bound to the manifest by `{ "path", "sha256" }`. It requires `calibration_version` (`1`), `models` with exactly the three model IDs, and `fit` (evidence object). Logistic Regression and ANN entries carry one `temperature` in `(0, 100]`. The Decision Tree entry carries one `smoothing` pseudo-count in `[0, 1000]`. Every handle applies it inside `predict` and `predict_proba`, so manual, simulation and bulk analysis stay on one code path. Temperature scaling divides log-probabilities by `T`. Smoothing adds the pseudo-count to every class of the reached leaf before normalizing. Both preserve the predicted class and ties. Parameters are fitted on the validation cohort only by minimizing negative log-likelihood. Held-out data is used only to report calibration quality afterward. A missing, malformed or digest-mismatched calibration makes the bundle fail to load, so uncalibrated scores are never served as calibrated ones. A bundle without the component serves raw scores, as before.
 
 ## Decision register
 
