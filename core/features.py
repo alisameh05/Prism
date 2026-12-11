@@ -342,10 +342,11 @@ _BLOCK_COMMENT_RE = re.compile(r"/\*.{0,200}?\*/")
 _VERSIONED_COMMENT_RE = re.compile(r"/\*!\d*(.{0,200}?)\*/")
 
 _V3_SQL_COMMENT = re.compile(
-    r"--(?=\s|$|['\")])|['\")]\s*--|;\s*--|['\")]\s*#|/\*.{0,200}?\*/|['\")]\s*/\*", re.MULTILINE,
+    r"(?<=[^\s-])--(?=\s|$|['\")+])|(?<=\s)--(?!-)[\s+-]*(?=$|[&;'\")\n])|['\")]\s*--|;\s*--|['\")]\s*#|"
+    r"/\*.{0,200}?\*/|['\")]\s*/\*", re.MULTILINE,
 )
 _V3_TEMPLATE_MARKER = re.compile(
-    r"\{\{.{0,120}?\}\}|\$\{.{0,120}?\}|\{%.{0,120}?%\}|<%.{0,120}?%>|#\{.{0,120}?\}|"
+    r"\{\{.{0,120}?\}\}|\$\{.{0,120}?\}|\{%.{0,120}?%\}|<%.{0,120}?%>|#\{.{0,120}?\}|<#(?:assign|if|list|include)\b|"
     r"\[\[[^\]\n]{0,120}?(?:\$\{|\*\{|[*+]|\.\w+\()[^\]\n]{0,120}?\]\]"
 )
 _V3_URL_SCHEME = re.compile(
@@ -355,10 +356,38 @@ _V3_INTERNAL_HOST = re.compile(
     _V2_PATTERNS[11].pattern[:-1] + r"|\b(?:2130706433|0x7f[0-9a-f]{6}|0177\.0+\.0+\.0*1)\b)"
 )
 assert _V2_PATTERNS[11].pattern.endswith(")")
+# Command names that are unambiguous after a separator or at the start of a line, and names that are also ordinary
+# words or cookie and parameter names, which only count after a symbolic separator and never before ``=`` or ``:``.
+_SHELL_STRONG = (
+    r"cat|ls|id|whoami|uname|wget|curl|nc|ncat|netcat|ping|sleep|bash|sh|cmd(?:\.exe)?|powershell|echo|nslookup|dir|type|"
+    r"rm|chmod|python\d?|perl|php|ifconfig|ipconfig|net\s+user|timeout|"
+    r"hostname|uptime|printenv|netstat|tasklist|systeminfo|lsof|nmap|telnet|certutil|bitsadmin|crontab|useradd|"
+    r"traceroute|tracert|mshta|rundll32|regsvr32|wscript|cscript|killall"
+)
+_SHELL_LOOSE = (
+    r"ps|env|pwd|ss|ip\s+(?:a|addr|route|link)|find|grep|head|tail|kill|date|df|du|mount|tar|more|less|ssh|scp|ftp|"
+    r"mkdir|zip|unzip|xargs|awk|nl|tee|node|java|ruby|route|arp|base64"
+)
+_V3_SHELL_COMMAND = re.compile(
+    rf"(?:;|\||&|`|\$\(|\n)\s*(?:{_SHELL_STRONG})\b(?![=:])|(?:;|\||&&|`|\$\()\s*(?:{_SHELL_LOOSE})\b(?![=:])"
+)
+# SQL keywords that need SQL structure, so prose such as "select a plan from the list where possible" does not count.
+_V3_SQL_KEYWORD = re.compile(
+    r"\bselect\s+(?:\*|distinct\b|top\s+\d|null\b|\d|@@|[\w.`\"]+\s*\(|[\w.`\"]+\s*,)|"
+    r"\bunion\s+(?:all\s+)?select\b|\binsert\s+into\b|\bupdate\s+\w+\s+set\b|\bdelete\s+from\b|"
+    r"\bdrop\s+(?:table|database)\b|\b(?:where|having)\s+[\w.'\"`()]+\s*(?:=|<|>|like\b|in\b|between\b|is\b)|"
+    r"\border\s+by\s+\d|\bgroup\s+by\s+[\w,.]+\s+having\b|\b(?:sleep|benchmark|concat|extractvalue|updatexml)\s*\(|"
+    r"\bwaitfor\s+delay\b|\bxmltype\b|\binformation_schema\b|\bload_file\b|\binto\s+outfile\b|\bpg_sleep\b|\bdual\b"
+)
+_V3_CODE_EXEC = re.compile(
+    _V2_PATTERNS[12].pattern[:-6] + r"|create_function|call_user_func(?:_array)?|pcntl_exec|execfile|child_process)\s*\("
+)
+assert _V2_PATTERNS[12].pattern.endswith(r")\s*\(")
+
 _V3_PATTERNS: tuple[re.Pattern[str], ...] = (
-    _V2_PATTERNS[0], _V2_PATTERNS[1], _V3_SQL_COMMENT, _V2_PATTERNS[3], _V2_PATTERNS[4], _V2_PATTERNS[5],
-    _V2_PATTERNS[6], _V2_PATTERNS[7], _V2_PATTERNS[8], _V3_TEMPLATE_MARKER, _V3_URL_SCHEME, _V3_INTERNAL_HOST,
-    _V2_PATTERNS[12], _V2_PATTERNS[13],
+    _V3_SQL_KEYWORD, _V2_PATTERNS[1], _V3_SQL_COMMENT, _V2_PATTERNS[3], _V2_PATTERNS[4], _V2_PATTERNS[5],
+    _V2_PATTERNS[6], _V3_SHELL_COMMAND, _V2_PATTERNS[8], _V3_TEMPLATE_MARKER, _V3_URL_SCHEME, _V3_INTERNAL_HOST,
+    _V3_CODE_EXEC, _V2_PATTERNS[13],
 )
 
 

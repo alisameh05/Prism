@@ -93,6 +93,7 @@ CANDIDATE_PLAN = (
     # The m8-v5 stronger_l2 and baseline fits scored identically, so its Logistic Regression was limited by
     # optimisation (100 full-batch epochs), not regularisation. A longer fit is the single change that tests that.
     Candidate("logistic_regression", "longer", replace(DEFAULT_LR_SETTINGS, epochs=1000)),
+    Candidate("logistic_regression", "longest", replace(DEFAULT_LR_SETTINGS, epochs=3000)),
     Candidate("logistic_regression", "balanced", replace(DEFAULT_LR_SETTINGS, imbalance_treatment="balanced")),
     Candidate("decision_tree", "baseline", DEFAULT_TREE_SETTINGS),
     Candidate("decision_tree", "deeper", replace(DEFAULT_TREE_SETTINGS, max_depth=12)),

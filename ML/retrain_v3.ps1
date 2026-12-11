@@ -112,4 +112,6 @@ Step 'install-offline'
 Step 'score-manual-probes'
 & $prismPython -m prism_ml score-manual-probes --bundle-dir (Join-Path (Get-ChildItem -LiteralPath "$install/generations" -Directory | Select-Object -First 1).FullName 'bundle_v1') --output "$run/manual_probes.json"
 if ($LASTEXITCODE) { Write-Warning 'The strict manual-probe gate failed. See manual_probes.json. Do not switch the demo install to this run.' }
+Step 'score-dev-probes (configuration choice only, not a gate)'
+& $prismPython -m prism_ml score-dev-probes --bundle-dir (Join-Path (Get-ChildItem -LiteralPath "$install/generations" -Directory | Select-Object -First 1).FullName 'bundle_v1') --output "$run/dev_probes.json"
 Step 'done'

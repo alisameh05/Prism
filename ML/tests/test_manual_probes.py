@@ -236,6 +236,36 @@ class GateTests(unittest.TestCase):
         self.assertFalse(gate["criteria"]["set_a_key_attacks_detected_by_two_models"]["passed"])
 
 
+class DevProbeTests(unittest.TestCase):
+    def test_dev_set_is_independent_of_the_acceptance_probes(self):
+        from prism_ml.manual_probes import DEV_PROBE_FIXTURE
+
+        dev = load_probes(DEV_PROBE_FIXTURE)
+        acceptance = load_probes()
+        self.assertEqual(len({probe.probe_id for probe in dev}), len(dev))
+        self.assertFalse({probe.probe_id for probe in dev} & {probe.probe_id for probe in acceptance})
+        self.assertFalse({probe.request_text for probe in dev} & {probe.request_text for probe in acceptance})
+        self.assertGreaterEqual(sum(probe.expected == ("normal",) for probe in dev), 10)
+        self.assertTrue(all(probe.probe_set == "D" and "\r" not in probe.request_text for probe in dev))
+
+    def test_summary_counts_flags_exact_class_and_false_alarms(self):
+        from prism_ml.manual_probes import summarise_dev_scores
+
+        def rule(probe, variant, model_id):
+            if model_id == "ann":
+                return probe.expected[0], 0.9
+            if probe.is_attack:
+                return "normal", 0.9
+            return "sql_injection", 0.8
+
+        summary = summarise_dev_scores(_report(rule))
+        self.assertEqual(summary["ann"]["attacks_flagged"], summary["ann"]["attacks"])
+        self.assertEqual(summary["ann"]["normals_flagged"], 0)
+        self.assertEqual(summary["logistic_regression"]["attacks_flagged"], 0)
+        self.assertEqual(len(summary["logistic_regression"]["missed"]), summary["logistic_regression"]["attacks"])
+        self.assertEqual(summary["logistic_regression"]["normals_flagged"], summary["logistic_regression"]["normals"])
+
+
 class CLITests(unittest.TestCase):
     def _run(self, report, *extra):
         from prism_ml.__main__ import main

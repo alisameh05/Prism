@@ -161,6 +161,56 @@ class AttackEvidenceIsStillDetectedTests(unittest.TestCase):
         self.assertAlmostEqual(features["log_attack_vocab_total"], float(expected), places=12)
 
 
+class VocabularyBreadthTests(unittest.TestCase):
+    """Added after the dev probe set showed missed commands, SQL prose false alarms and a missing template form."""
+
+    def fires(self, text: str, name: str) -> bool:
+        return v3(text)[name] > 0.0
+
+    def test_prose_that_sounds_like_sql_is_not_a_keyword_or_comment(self) -> None:
+        body = '{"bio": "Please select a plan from the list below; where possible I order by price -- thanks"}'
+        text = request("/api/v2/profile", "Content-Type: application/json\n", body, "PATCH")
+        features = v3(text)
+        self.assertEqual(features["log_sql_keyword"], 0.0)
+        self.assertEqual(features["log_sql_comment"], 0.0)
+        self.assertEqual(v3(request("/c?text=Great+post+--+really+enjoyed+it"))["log_sql_comment"], 0.0)
+        self.assertEqual(v3(request("/h?q=how+to+compute+the+union+of+two+sets"))["log_sql_keyword"], 0.0)
+
+    def test_real_sql_still_counts_as_keyword_and_comment(self) -> None:
+        for target in (
+            "/x?id=1%20union%20select%201,2", "/x?id=1;select%20version()", "/x?q=select%20*%20from%20users",
+            "/x?q=select%20username,password%20from%20users", "/x?id=1%20order%20by%205", "/x?id=1%20or%201=1%20where%20id=1",
+            "/x?id=1%20and%20sleep(5)", "/x?id=1%20waitfor%20delay%20'0:0:5'",
+        ):
+            self.assertTrue(self.fires(request(target), "log_sql_keyword"), target)
+        for target in ("/x?id=1--", "/x?id=1%20--%20", "/x?id=1%20--+-", "/x?id=1%27--&p=2", "/x?id=1%20--"):
+            self.assertTrue(self.fires(request(target), "log_sql_comment"), target)
+
+    def test_dashes_that_are_not_comments(self) -> None:
+        for target in ("/x?s=-----", "/x?rule=%0A-----%0A", "/x?a=b---c", "/x?t=a-b--c"):
+            self.assertFalse(self.fires(request(target), "log_sql_comment"), target)
+
+    def test_more_shell_commands_after_a_separator(self) -> None:
+        for payload in ("8.8.8.8 && ps aux", "example.test;hostname -f", "x|uptime", "$(hostname)", "`printenv`", "\"&sleep 15&\"", "a;env", "a;pwd"):
+            text = request("/t", "Content-Type: application/x-www-form-urlencoded\n", "h=" + payload, "POST")
+            self.assertTrue(self.fires(text, "log_shell_command"), payload)
+
+    def test_command_like_names_in_cookies_and_user_agents_are_not_shell_commands(self) -> None:
+        for headers in (
+            "Cookie: a=1; id=5; ps=2; env=prod; date=today; find=x\n",
+            "User-Agent: Mozilla/5.0 (compatible; MSIE 11.0; Windows NT 6.3; Trident/7.0; Touch; rv:11.0) like Gecko\n",
+            "Cookie: sid=1; type=a; dir=ltr; ip=1.2.3.4\n",
+        ):
+            self.assertFalse(self.fires(request(extra_headers=headers), "log_shell_command"), headers)
+        self.assertFalse(self.fires(request("/s?id=7&type=book&dir=asc&ps=20"), "log_shell_command"))
+
+    def test_template_directives_and_php_code_calls(self) -> None:
+        self.assertTrue(self.fires(request("/p?t=<#assign ex=1>"), "log_template_marker"))
+        self.assertTrue(self.fires(request("/p?x=create_function('', $a)"), "log_code_exec_call"))
+        self.assertTrue(self.fires(request("/p?x=call_user_func_array('f', $a)"), "log_code_exec_call"))
+        self.assertFalse(self.fires(request("/p?x=ib+create+function+list"), "log_code_exec_call"))
+
+
 class LineEndingAndSafetyTests(unittest.TestCase):
     def test_every_probe_has_identical_vectors_for_lf_and_crlf(self) -> None:
         for probe in PROBES:

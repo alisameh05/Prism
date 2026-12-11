@@ -167,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
     probes.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory.")
     probes.add_argument("--output", type=Path, help="Optional JSON file for the full probe report and gate.")
 
+    dev_probes = subparsers.add_parser(
+        "score-dev-probes", help="Score an installed Bundle v1 on the independent dev probe set (config choice only, not a gate).",
+    )
+    dev_probes.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory.")
+    dev_probes.add_argument("--output", type=Path, help="Optional JSON file for the full dev report and summary.")
+
     sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
     sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
     for samples in (sample_export, sample_check):
@@ -429,6 +435,20 @@ def main(
                 for failure in criterion["failures"]:
                     print(f"    {failure}")
             return 0 if gate["passed"] else 1
+        elif args.command == "score-dev-probes":
+            from .manual_probes import DEV_PROBE_FIXTURE, score_bundle, summarise_dev_scores
+            from core.bundle_loader import load_bundle
+
+            dev_report = score_bundle(load_bundle(args.bundle_dir), DEV_PROBE_FIXTURE)
+            dev_summary = summarise_dev_scores(dev_report)
+            if args.output is not None:
+                args.output.write_text(json.dumps({**dev_report, "summary": dev_summary}, indent=2) + "\n", encoding="utf-8")
+            for model_id, row in dev_summary.items():
+                print(
+                    f"{model_id}: attacks flagged {row['attacks_flagged']}/{row['attacks']}, exact class {row['attacks_exact_class']}, "
+                    f"normal flagged {row['normals_flagged']}/{row['normals']}; missed {row['missed']}; false alarms {row['false_alarms']}",
+                )
+            return 0
         elif args.command == "export-samples":
             pack_id = export_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.output_dir, source=source)
             print(f"Held-out samples exported. Sample pack ID: {pack_id}")

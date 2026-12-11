@@ -32,6 +32,15 @@ PROBE_PAYLOADS = (
 )
 
 
+# Distinctive payload text of the dev probe set (ML/probes/dev_probes_v1.json), which chooses between retraining
+# configurations and so must stay independent of the generated rows.
+DEV_PAYLOADS = (
+    "ps aux", "hostname -f", "$(hostname)", "`uptime`", "etc/issue", "onerror=prompt(8)", "confirm(2)", "cycler",
+    "namespace.__init__", "processbuilder", "create_function", "user-data", "gopher://10.1.2.3", "system.ini",
+    "etc/hostname", "drop table accounts", "'a'='a", "select version())", "freemarker", "etc%252fissue",
+)
+
+
 class GenerationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -69,6 +78,18 @@ class GenerationTests(unittest.TestCase):
         for row in corpus:
             lowered = row.request_text.lower()
             for payload in PROBE_PAYLOADS:
+                self.assertNotIn(payload.lower(), lowered, payload)
+
+    def test_no_dev_probe_payload_appears_in_any_synthetic_row(self):
+        from urllib.parse import unquote_plus
+
+        from prism_ml.manual_probes import DEV_PROBE_FIXTURE
+
+        dev_texts = {probe.request_text.replace("\r\n", "\n") for probe in load_probes(DEV_PROBE_FIXTURE)}
+        for row in generate_synthetic_rows(attack_rows_per_class=1200, seed=256):
+            self.assertNotIn(row.request_text.replace("\r\n", "\n"), dev_texts)
+            lowered = unquote_plus(row.request_text).lower()
+            for payload in DEV_PAYLOADS:
                 self.assertNotIn(payload.lower(), lowered, payload)
 
     def test_no_synthetic_request_equals_a_probe_request(self):
