@@ -125,8 +125,8 @@ class B6HandoffTests(unittest.TestCase):
 
     def install_fixture(self) -> None:
         weights = np.zeros((len(FEATURE_NAMES), 2))
-        weights[FEATURE_NAMES.index("method_get"), 0] = 1
-        manifest = build_valid_bundle(self.settings.bundle_dir, model_version=REVISION, weights=weights, bias=np.zeros(2))
+        weights[FEATURE_NAMES.index("method_get"), 0] = 2  # v3 leaves method_get unscaled: GET logits [1, 0], POST [-1, 0], as v2 centring gave
+        manifest = build_valid_bundle(self.settings.bundle_dir, model_version=REVISION, weights=weights, bias=np.array([-1.0, 0.0]))
         write_valid_sample_pack(self.settings.samples_dir, manifest, samples=[
             {"sample_id": "first", "class_id": "normal", "request_text": NORMAL},
             {"sample_id": "second", "class_id": "sql_injection", "request_text": LATE_SAMPLE_TEXT},

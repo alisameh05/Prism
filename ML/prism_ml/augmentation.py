@@ -22,7 +22,7 @@ from numpy.typing import NDArray
 
 from core.features import Preprocessor
 
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2
 PLACEMENTS = ("query", "form", "json", "cookie", "referer", "path")
 SYNTHETIC_ATTACK_CLASSES = (
     "sql_injection", "cross_site_scripting", "path_traversal", "os_command_injection",
@@ -158,9 +158,20 @@ def _encode(r: SqlRng, placement: str, value: str) -> str:
 
 def _headers(r: SqlRng, host: str, extra: Sequence[tuple[str, str]] = ()) -> list[tuple[str, str]]:
     agent = r.choice(_AGENTS)
-    profile = r.randrange(3)
+    profile = r.randrange(4)
     headers = [("Host", host), ("User-Agent", agent)]
-    if profile == 0:
+    if profile == 3:
+        # The browser profile of the captured sessions. The dataset's attack rows nearly all carry it, so benign
+        # and attack rows here carry it equally often and a model cannot read the label from it.
+        origin = f"https://{r.choice(_HOSTS)}"
+        headers += [
+            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"),
+            ("Accept-Language", "en-US,en;q=0.5"), ("Accept-Encoding", "gzip, deflate, br"),
+            ("Referer", f"{origin}/{r.choice(_ROUTES)}"), ("Origin", origin),
+            ("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "same-origin"),
+            ("Cookie", f"_ga=GA1.2.{r.randint(10**8, 10**9)}.{r.randint(10**9, 2 * 10**9)}; theme={r.choice(('dark', 'light'))}"),
+        ]
+    elif profile == 0:
         headers.append(("Accept", "*/*"))
     elif profile == 1:
         headers += [

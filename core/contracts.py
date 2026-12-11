@@ -15,8 +15,8 @@ MODEL_NAMES = {
 MODEL_IDS: tuple[str, ...] = tuple(MODEL_NAMES)
 SUPPORTED_BUNDLE_SCHEMA_VERSION = 1
 # New preprocessors are fitted with SUPPORTED_FEATURE_SCHEMA_VERSION; earlier bundles remain loadable.
-SUPPORTED_FEATURE_SCHEMA_VERSION = 2
-SUPPORTED_FEATURE_SCHEMA_VERSIONS: tuple[int, ...] = (1, 2)
+SUPPORTED_FEATURE_SCHEMA_VERSION = 3
+SUPPORTED_FEATURE_SCHEMA_VERSIONS: tuple[int, ...] = (1, 2, 3)
 SUPPORTED_LABEL_SCHEMA_VERSION = 1
 PARITY_RTOL = 1e-6
 PARITY_ATOL = 1e-6
@@ -196,3 +196,4 @@ class BundleManifest:
     labels: ComponentRef
     models: Mapping[str, ModelComponentRef | ArtifactValidationError]
     benchmark: ComponentRef | ArtifactValidationError | None = None
+    calibration: ComponentRef | None = None

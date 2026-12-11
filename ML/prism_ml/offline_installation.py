@@ -67,11 +67,12 @@ def _place_generation(stage: Path, generations: Path, files: dict[str, str]) -> 
 def install_offline(
     install_dir: Path, *, m6_dir: Path, verification_id: str, dataset_dir: Path, split_dir: Path,
     m5_dir: Path, m5_qualification_id: str, budget_dir: Path | None = None, source: SourceSpec = WAMM_SOURCE,
+    calibration_dir: Path | None = None, calibration_id: str | None = None,
 ) -> Path:
     """Select a verified generation without moving or changing the currently selected files."""
     try:
         root = install_dir.resolve()
-        inputs = (m6_dir, dataset_dir, split_dir, m5_dir, budget_dir)
+        inputs = (m6_dir, dataset_dir, split_dir, m5_dir, budget_dir, calibration_dir)
         if any(root.is_relative_to(path.resolve()) for path in inputs if path is not None):
             raise PreparationError(STAGE, "output_inside_input", "Keep the installation outside the input directories.")
         generations = root / GENERATIONS
@@ -86,6 +87,7 @@ def install_offline(
             export_bundle(
                 m6_dir, verification_id, bundle, m5_dir=m5_dir, m5_qualification_id=m5_qualification_id,
                 dataset_dir=dataset_dir, budget_dir=budget_dir, source=source,
+                calibration_dir=calibration_dir, calibration_id=calibration_id,
             )
             pack_id = export_samples(bundle, dataset_dir, split_dir, samples, source=source)
             files = _component_digests(stage)

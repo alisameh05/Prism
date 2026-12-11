@@ -160,7 +160,7 @@ def validate_decision_tree_arrays(
     )
 
 
-def _predict_row_proba(row: np.ndarray, params: DecisionTreeParams) -> np.ndarray:
+def _predict_row_proba(row: np.ndarray, params: DecisionTreeParams, smoothing: float = 0.0) -> np.ndarray:
     node = 0
     node_count = int(params.feature_index.shape[0])
     for _ in range(node_count):
@@ -171,7 +171,7 @@ def _predict_row_proba(row: np.ndarray, params: DecisionTreeParams) -> np.ndarra
             total = float(np.sum(counts))
             if total <= 0.0 or not np.isfinite(total):
                 raise ValueError("Decision Tree leaf class_counts must sum to a positive finite value.")
-            probs = counts / total
+            probs = (counts + smoothing) / (total + smoothing * counts.shape[0])
             if not np.all(np.isfinite(probs)):
                 raise ValueError("Decision Tree probabilities are not finite.")
             return probs
@@ -184,8 +184,11 @@ def _predict_row_proba(row: np.ndarray, params: DecisionTreeParams) -> np.ndarra
     raise ValueError("Decision Tree traversal exceeded node count without reaching a leaf.")
 
 
-def predict_proba(features: np.ndarray, params: DecisionTreeParams) -> np.ndarray:
-    """Compute leaf class probability distributions for 1D (F,) or 2D (M, F) inputs."""
+def predict_proba(features: np.ndarray, params: DecisionTreeParams, smoothing: float = 0.0) -> np.ndarray:
+    """Compute leaf class probability distributions for 1D (F,) or 2D (M, F) inputs.
+
+    ``smoothing`` is a fitted pseudo-count added to every class of the leaf (0 returns raw leaf frequencies).
+    """
 
     x = np.asarray(features, dtype=np.float64)
     if x.ndim == 1:
@@ -201,10 +204,10 @@ def predict_proba(features: np.ndarray, params: DecisionTreeParams) -> np.ndarra
         raise ValueError("Feature values must be finite.")
 
     if x.ndim == 1:
-        return _predict_row_proba(x, params)
+        return _predict_row_proba(x, params, smoothing)
     if x.shape[0] == 0:
         return np.empty((0, params.class_counts.shape[1]), dtype=np.float64)
-    return np.vstack([_predict_row_proba(row, params) for row in x])
+    return np.vstack([_predict_row_proba(row, params, smoothing) for row in x])
 
 
 def predict_one(features: np.ndarray, params: DecisionTreeParams) -> tuple[int, float]:

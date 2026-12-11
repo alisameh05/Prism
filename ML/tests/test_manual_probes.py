@@ -148,6 +148,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(set(gate["criteria"]), {
             "line_endings_identical", "set_b_every_attack_flagged", "set_b_exact_class_by_two_models",
             "set_a_no_confident_false_positive", "set_a_key_attacks_detected_by_two_models",
+            "normal_probes_not_flagged",
         })
 
     def test_a_line_ending_flip_fails_the_gate(self):
@@ -206,6 +207,25 @@ class GateTests(unittest.TestCase):
 
         self.assertTrue(evaluate_probe_gate(_report(timid))["criteria"]["set_a_no_confident_false_positive"]["passed"])
 
+    def test_a_low_confidence_false_positive_on_any_normal_probe_fails_the_strict_rule(self):
+        for probe_id in ("A3", "BN2"):
+            def flagged(probe, variant, model_id, probe_id=probe_id):
+                if probe.probe_id == probe_id and model_id == "logistic_regression":
+                    return "sql_injection", 0.26
+                return _perfect(probe, variant, model_id)
+
+            gate = evaluate_probe_gate(_report(flagged))
+            self.assertFalse(gate["criteria"]["normal_probes_not_flagged"]["passed"], probe_id)
+            self.assertIn(f"{probe_id}/lf/logistic_regression", gate["criteria"]["normal_probes_not_flagged"]["failures"])
+            self.assertFalse(gate["passed"])
+
+    def test_a_missing_model_verdict_on_a_normal_probe_fails_the_strict_rule(self):
+        report = _report(_perfect)
+        for row in report["results"]:
+            if row["probe_id"] == "BN1":
+                row["verdicts"]["ann"] = None
+        self.assertFalse(evaluate_probe_gate(report)["criteria"]["normal_probes_not_flagged"]["passed"])
+
     def test_key_attacks_need_two_models_to_name_the_class(self):
         def drop_union(probe, variant, model_id):
             if probe.probe_id == "A5" and model_id != "ann":
@@ -214,6 +234,36 @@ class GateTests(unittest.TestCase):
 
         gate = evaluate_probe_gate(_report(drop_union))
         self.assertFalse(gate["criteria"]["set_a_key_attacks_detected_by_two_models"]["passed"])
+
+
+class DevProbeTests(unittest.TestCase):
+    def test_dev_set_is_independent_of_the_acceptance_probes(self):
+        from prism_ml.manual_probes import DEV_PROBE_FIXTURE
+
+        dev = load_probes(DEV_PROBE_FIXTURE)
+        acceptance = load_probes()
+        self.assertEqual(len({probe.probe_id for probe in dev}), len(dev))
+        self.assertFalse({probe.probe_id for probe in dev} & {probe.probe_id for probe in acceptance})
+        self.assertFalse({probe.request_text for probe in dev} & {probe.request_text for probe in acceptance})
+        self.assertGreaterEqual(sum(probe.expected == ("normal",) for probe in dev), 10)
+        self.assertTrue(all(probe.probe_set == "D" and "\r" not in probe.request_text for probe in dev))
+
+    def test_summary_counts_flags_exact_class_and_false_alarms(self):
+        from prism_ml.manual_probes import summarise_dev_scores
+
+        def rule(probe, variant, model_id):
+            if model_id == "ann":
+                return probe.expected[0], 0.9
+            if probe.is_attack:
+                return "normal", 0.9
+            return "sql_injection", 0.8
+
+        summary = summarise_dev_scores(_report(rule))
+        self.assertEqual(summary["ann"]["attacks_flagged"], summary["ann"]["attacks"])
+        self.assertEqual(summary["ann"]["normals_flagged"], 0)
+        self.assertEqual(summary["logistic_regression"]["attacks_flagged"], 0)
+        self.assertEqual(len(summary["logistic_regression"]["missed"]), summary["logistic_regression"]["attacks"])
+        self.assertEqual(summary["logistic_regression"]["normals_flagged"], summary["logistic_regression"]["normals"])
 
 
 class CLITests(unittest.TestCase):

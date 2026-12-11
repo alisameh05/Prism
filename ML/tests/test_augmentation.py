@@ -32,6 +32,15 @@ PROBE_PAYLOADS = (
 )
 
 
+# Distinctive payload text of the dev probe set (ML/probes/dev_probes_v1.json), which chooses between retraining
+# configurations and so must stay independent of the generated rows.
+DEV_PAYLOADS = (
+    "ps aux", "hostname -f", "$(hostname)", "`uptime`", "etc/issue", "onerror=prompt(8)", "confirm(2)", "cycler",
+    "namespace.__init__", "processbuilder", "create_function", "user-data", "gopher://10.1.2.3", "system.ini",
+    "etc/hostname", "drop table accounts", "'a'='a", "select version())", "freemarker", "etc%252fissue",
+)
+
+
 class GenerationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -71,6 +80,18 @@ class GenerationTests(unittest.TestCase):
             for payload in PROBE_PAYLOADS:
                 self.assertNotIn(payload.lower(), lowered, payload)
 
+    def test_no_dev_probe_payload_appears_in_any_synthetic_row(self):
+        from urllib.parse import unquote_plus
+
+        from prism_ml.manual_probes import DEV_PROBE_FIXTURE
+
+        dev_texts = {probe.request_text.replace("\r\n", "\n") for probe in load_probes(DEV_PROBE_FIXTURE)}
+        for row in generate_synthetic_rows(attack_rows_per_class=1200, seed=256):
+            self.assertNotIn(row.request_text.replace("\r\n", "\n"), dev_texts)
+            lowered = unquote_plus(row.request_text).lower()
+            for payload in DEV_PAYLOADS:
+                self.assertNotIn(payload.lower(), lowered, payload)
+
     def test_no_synthetic_request_equals_a_probe_request(self):
         probe_texts = {probe.request_text.replace("\r\n", "\n") for probe in load_probes()}
         for row in self.rows:
@@ -84,8 +105,20 @@ class GenerationTests(unittest.TestCase):
                 for marker in markers:
                     self.assertNotIn(marker, lowered, row.request_text)
 
+    def test_browser_session_headers_appear_equally_on_attack_and_benign_rows(self):
+        def share(is_attack: bool) -> float:
+            rows = [row for row in self.rows if (row.class_id != "normal") == is_attack]
+            return sum("Sec-Fetch-Mode: navigate" in row.request_text for row in rows) / len(rows)
+
+        self.assertGreater(share(True), 0.10)
+        self.assertGreater(share(False), 0.10)
+        self.assertLess(abs(share(True) - share(False)), 0.15)
+
+    def test_command_injection_is_not_synthesised_because_the_dataset_gives_it_no_distinct_payload(self):
+        self.assertNotIn("command_injection", SYNTHETIC_ATTACK_CLASSES)
+
     def test_generator_version_is_recorded(self):
-        self.assertEqual(GENERATOR_VERSION, 1)
+        self.assertEqual(GENERATOR_VERSION, 2)
         self.assertEqual({row.generator_version for row in self.rows}, {GENERATOR_VERSION})
 
 
@@ -102,7 +135,7 @@ class ArrayTests(unittest.TestCase):
         self.root = Path(scratch.name)
         self.spec = AugmentationSpec(attack_rows_per_class=12, seed=5)
         rows = generate_synthetic_rows(attack_rows_per_class=12, seed=5)
-        self.preprocessor = Preprocessor.fit([row.request_text for row in rows[:40]], schema_version=2)
+        self.preprocessor = Preprocessor.fit([row.request_text for row in rows[:40]], schema_version=3)
 
     def test_publish_records_counts_and_digests_and_loads_back_identically(self):
         evidence = publish_synthetic_arrays(self.spec, self.preprocessor, CLASS_ORDER, self.root / "synthetic.npz")

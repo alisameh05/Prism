@@ -44,7 +44,8 @@ class TestCoreFeaturesAndLogisticRegression(unittest.TestCase):
             "GET /index.html HTTP/1.1\r\nHost: example.test\r\n\r\n",
             "GET /search?q=1' OR '1'='1 HTTP/1.1\r\nHost: example.test\r\n\r\n",
         ]
-        fitted = Preprocessor.fit(samples)
+        # Schema 2 standardises every column. Schema 3 passes binary and sparse columns through (test_features_v3).
+        fitted = Preprocessor.fit(samples, schema_version=2)
         roundtripped = Preprocessor.from_dict(fitted.to_dict())
 
         self.assertEqual(roundtripped.feature_names, FEATURE_NAMES)

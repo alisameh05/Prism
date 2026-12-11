@@ -112,6 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
     bundle.add_argument("--m5-qualification-id", help="Recorded SHA-256 of the M5 qualification.json.")
     bundle.add_argument("--dataset-handoff-dir", type=Path, help="Original M1 handoff for cleaning and grouping evidence.")
     bundle.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
+    bundle.add_argument("--calibration-dir", type=Path, help="Directory published by fit-calibration. Optional.")
+    bundle.add_argument("--calibration-id", help="Recorded SHA-256 of that calibration.json.")
     install = subparsers.add_parser("install-offline", help="Verify and publish a complete offline installation.")
     install.add_argument("--install-dir", type=Path, required=True, help="Installation root to create or replace.")
     install.add_argument("--m6-handoff-dir", type=Path, required=True, help="Directory published by verify-m6-benchmark.")
@@ -121,6 +123,35 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--m5-evidence-dir", type=Path, required=True, help="M5 qualification and original study exports.")
     install.add_argument("--m5-qualification-id", required=True, help="Recorded SHA-256 of the M5 qualification.json.")
     install.add_argument("--training-budget-dir", type=Path, help="Qualified M2 training-budget run for measured subset evidence.")
+    install.add_argument("--calibration-dir", type=Path, help="Directory published by fit-calibration. Optional.")
+    install.add_argument("--calibration-id", help="Recorded SHA-256 of that calibration.json.")
+    fit_cal = subparsers.add_parser("fit-calibration", help="Fit calibration on the frozen validation cohort only.")
+    fit_cal.add_argument("--inputs-dir", type=Path, required=True, help="Directory published by prepare-experiment-inputs.")
+    fit_cal.add_argument("--inputs-id", required=True, help="SHA-256 printed by prepare-experiment-inputs.")
+    fit_cal.add_argument("--freeze-dir", type=Path, required=True, help="Directory published by select-validation-winners.")
+    fit_cal.add_argument("--freeze-id", required=True, help="Recorded SHA-256 of the completed freeze.json.")
+    fit_cal.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for calibration.json and its report.")
+    report_cal = subparsers.add_parser(
+        "report-calibration-held-out", help="After the freeze, report calibration quality on the held-out cohort (reporting only).",
+    )
+    report_cal.add_argument("--freeze-dir", type=Path, required=True, help="Directory published by select-validation-winners.")
+    report_cal.add_argument("--freeze-id", required=True, help="Recorded SHA-256 of the completed freeze.json.")
+    report_cal.add_argument("--handoff-dir", type=Path, required=True, help="Directory containing the complete M1 handoff.")
+    report_cal.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split.")
+    report_cal.add_argument("--selected-dir", type=Path, required=True, help="The selected directory published by training-budget.")
+    report_cal.add_argument("--calibration-dir", type=Path, required=True, help="Directory published by fit-calibration.")
+    report_cal.add_argument("--calibration-id", required=True, help="Recorded SHA-256 of that calibration.json.")
+    report_cal.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for the report.")
+    evidence_cmd = subparsers.add_parser(
+        "report-evidence-breakdown", help="After scoring, report held-out recall with and without payload evidence (reporting only).",
+    )
+    for name, help_text in (
+        ("--freeze-dir", "Directory published by select-validation-winners."), ("--handoff-dir", "Directory containing the complete M1 handoff."),
+        ("--split-dir", "Directory containing the frozen M2 split."), ("--held-out-dir", "Directory published by score-held-out."),
+        ("--output-dir", "Fresh directory for the report."),
+    ):
+        evidence_cmd.add_argument(name, type=Path, required=True, help=help_text)
+    evidence_cmd.add_argument("--freeze-id", required=True, help="Recorded SHA-256 of the completed freeze.json.")
     parity = subparsers.add_parser("verify-parity", help="Verify training expectations against an installed Bundle v1 offline.")
     parity.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory with parity fixtures.")
 
@@ -135,6 +166,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probes.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory.")
     probes.add_argument("--output", type=Path, help="Optional JSON file for the full probe report and gate.")
+
+    dev_probes = subparsers.add_parser(
+        "score-dev-probes", help="Score an installed Bundle v1 on the independent dev probe set (config choice only, not a gate).",
+    )
+    dev_probes.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory.")
+    dev_probes.add_argument("--output", type=Path, help="Optional JSON file for the full dev report and summary.")
 
     sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
     sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
@@ -337,6 +374,7 @@ def main(
                 args.handoff_dir, args.verification_id, args.output_dir,
                 m5_dir=args.m5_evidence_dir, m5_qualification_id=args.m5_qualification_id,
                 dataset_dir=args.dataset_handoff_dir, budget_dir=args.training_budget_dir, source=source,
+                calibration_dir=args.calibration_dir, calibration_id=args.calibration_id,
             )
             print("Bundle v1 installed with three trained models.")
             return 0
@@ -345,8 +383,33 @@ def main(
                 args.install_dir, m6_dir=args.m6_handoff_dir, verification_id=args.verification_id,
                 dataset_dir=args.dataset_handoff_dir, split_dir=args.split_dir, m5_dir=args.m5_evidence_dir,
                 m5_qualification_id=args.m5_qualification_id, budget_dir=args.training_budget_dir, source=source,
+                calibration_dir=args.calibration_dir, calibration_id=args.calibration_id,
             )
             print(f"Offline installation verified. Generation ID: {generation.name}")
+            return 0
+        elif args.command == "fit-calibration":
+            from .calibration import fit_calibration
+
+            calibration_id = fit_calibration(args.inputs_dir, args.inputs_id, args.freeze_dir, args.freeze_id, args.output_dir)
+            print("Calibration fitted on the validation cohort only.")
+            print(f"Calibration ID: {calibration_id}")
+            return 0
+        elif args.command == "report-calibration-held-out":
+            from .calibration import report_held_out_calibration
+
+            report_held_out_calibration(
+                args.freeze_dir, args.freeze_id, args.handoff_dir, args.split_dir, args.selected_dir,
+                args.calibration_dir, args.calibration_id, args.output_dir, source=source,
+            )
+            print("Held-out calibration report published (reporting only).")
+            return 0
+        elif args.command == "report-evidence-breakdown":
+            from .payload_evidence import report_evidence_breakdown
+
+            report_evidence_breakdown(
+                args.freeze_dir, args.freeze_id, args.handoff_dir, args.split_dir, args.held_out_dir, args.output_dir, source=source,
+            )
+            print("Evidence breakdown published (reporting only).")
             return 0
         elif args.command == "verify-parity":
             verify_parity_fixtures(args.bundle_dir)
@@ -372,6 +435,20 @@ def main(
                 for failure in criterion["failures"]:
                     print(f"    {failure}")
             return 0 if gate["passed"] else 1
+        elif args.command == "score-dev-probes":
+            from .manual_probes import DEV_PROBE_FIXTURE, score_bundle, summarise_dev_scores
+            from core.bundle_loader import load_bundle
+
+            dev_report = score_bundle(load_bundle(args.bundle_dir), DEV_PROBE_FIXTURE)
+            dev_summary = summarise_dev_scores(dev_report)
+            if args.output is not None:
+                args.output.write_text(json.dumps({**dev_report, "summary": dev_summary}, indent=2) + "\n", encoding="utf-8")
+            for model_id, row in dev_summary.items():
+                print(
+                    f"{model_id}: attacks flagged {row['attacks_flagged']}/{row['attacks']}, exact class {row['attacks_exact_class']}, "
+                    f"normal flagged {row['normals_flagged']}/{row['normals']}; missed {row['missed']}; false alarms {row['false_alarms']}",
+                )
+            return 0
         elif args.command == "export-samples":
             pack_id = export_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.output_dir, source=source)
             print(f"Held-out samples exported. Sample pack ID: {pack_id}")

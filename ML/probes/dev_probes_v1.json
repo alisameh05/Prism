@@ -1,0 +1,336 @@
+{
+  "dev_probes_version": 1,
+  "description": "Independent hand-written requests used only to choose between pre-declared retraining configurations. Never used for training, validation, held-out scoring or the acceptance gate. Text is stored with bare line feeds.",
+  "probes": [
+    {
+      "probe_id": "D-N01",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Apostrophe in a search",
+      "request_text": "GET /catalog/search?q=O%27Reilly+programming+books&sort=rating HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-N02",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "JSON login",
+      "request_text": "POST /api/v2/auth/login HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/json\nContent-Length: 64\n\n{\"email\": \"nour.adel@mail.example\", \"password\": \"Cl0udy-Skies!\"}"
+    },
+    {
+      "probe_id": "D-N03",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "PATCH with SQL-like prose",
+      "request_text": "PATCH /api/v2/profile HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/json\nContent-Length: 94\n\n{\"bio\": \"Please select a plan from the list below; where possible I order by price -- thanks\"}"
+    },
+    {
+      "probe_id": "D-N04",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "DELETE a cart line",
+      "request_text": "DELETE /api/v2/cart/items/7731 HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nAuthorization: Bearer 5d41402abc4b2a76b9719d911017c592\n\n"
+    },
+    {
+      "probe_id": "D-N05",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "PUT with browser headers and cookie",
+      "request_text": "PUT /api/v2/users/418/preferences HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nReferer: https://portal.example.test/settings\nOrigin: https://portal.example.test\nCookie: sid=b81f0c7a22de45ee; csrftoken=Zk3mQpTt91\nContent-Type: application/json\nContent-Length: 51\n\n{\"theme\": \"dark\", \"language\": \"ar\", \"digest\": true}"
+    },
+    {
+      "probe_id": "D-N06",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Asset fetch with referer, origin and cookies",
+      "request_text": "GET /static/js/app.4f2a91.js HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nReferer: https://portal.example.test/dashboard\nOrigin: https://portal.example.test\nCookie: sid=b81f0c7a22de45ee; consent=analytics%3Dyes%26ads%3Dno\n\n"
+    },
+    {
+      "probe_id": "D-N07",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Multipart upload",
+      "request_text": "POST /api/v2/avatar HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: multipart/form-data; boundary=b0undaryX81\nContent-Length: 92\n\n--b0undaryX81\nContent-Disposition: form-data; name=\"caption\"\n\nholiday photo\n--b0undaryX81--\n"
+    },
+    {
+      "probe_id": "D-N08",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Search about set union",
+      "request_text": "GET /help/search?q=how+to+compute+the+union+of+two+sets HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\n\n"
+    },
+    {
+      "probe_id": "D-N09",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Form comment with dashes",
+      "request_text": "POST /comments HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 62\n\nauthor=Salma&text=Great+post+--+really+enjoyed+it+%28part+2%29"
+    },
+    {
+      "probe_id": "D-N10",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Benign redirect URL parameter",
+      "request_text": "GET /out?next=https%3A%2F%2Fnews.example.test%2Farticle%2F42%3Futm%3Dmail HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nReferer: https://portal.example.test/inbox\n\n"
+    },
+    {
+      "probe_id": "D-N11",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "CORS preflight",
+      "request_text": "OPTIONS /api/v2/orders HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nOrigin: https://portal.example.test\nAccess-Control-Request-Method: POST\n\n"
+    },
+    {
+      "probe_id": "D-N12",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Cookie with base64 and JSON-looking value",
+      "request_text": "GET /account/overview HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nCookie: sid=b81f0c7a22de45ee; prefs=eyJ0aGVtZSI6ImRhcmsifQ%3D%3D; ab={%22v%22:2}\n\n"
+    },
+    {
+      "probe_id": "D-N13",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Paging query",
+      "request_text": "GET /api/v2/orders?status=shipped&page=3&per_page=25&sort=-created_at HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-N14",
+      "probe_set": "D",
+      "expected": [
+        "normal"
+      ],
+      "note": "Form with percent-encoded symbols",
+      "request_text": "POST /newsletter HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nReferer: https://portal.example.test/\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 71\n\nemail=karim%2Btest%40mail.example&topics=tech%2Cdesign&note=100%25+free"
+    },
+    {
+      "probe_id": "D-S01",
+      "probe_set": "D",
+      "expected": [
+        "sql_injection"
+      ],
+      "note": "Error-based cast in the query",
+      "request_text": "GET /api/v2/items?id=5%20AND%201%3DCAST((SELECT%20version())%20AS%20int)-- HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-S02",
+      "probe_set": "D",
+      "expected": [
+        "sql_injection"
+      ],
+      "note": "Boolean tautology in a form body",
+      "request_text": "POST /members/login HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 37\n\nuser=guest&pass=%27+OR+%27a%27%3D%27a"
+    },
+    {
+      "probe_id": "D-S03",
+      "probe_set": "D",
+      "expected": [
+        "sql_injection"
+      ],
+      "note": "Time-based in a cookie",
+      "request_text": "GET /account/overview HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nCookie: sid=b81f0c7a22de45ee; ref=9%27%20AND%20%28SELECT%204%20FROM%20%28SELECT%20SLEEP%283%29%29q%29--%20\n\n"
+    },
+    {
+      "probe_id": "D-S04",
+      "probe_set": "D",
+      "expected": [
+        "sql_injection"
+      ],
+      "note": "Stacked statement in JSON",
+      "request_text": "POST /api/v2/search HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/json\nContent-Length: 39\n\n{\"term\": \"x'; DROP TABLE accounts; --\"}"
+    },
+    {
+      "probe_id": "D-X01",
+      "probe_set": "D",
+      "expected": [
+        "cross_site_scripting"
+      ],
+      "note": "Image onerror in the query",
+      "request_text": "GET /search?q=%22%3E%3Cimg+src%3Dx+onerror%3Dprompt%288%29%3E HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-X02",
+      "probe_set": "D",
+      "expected": [
+        "cross_site_scripting"
+      ],
+      "note": "SVG onload in JSON",
+      "request_text": "POST /api/v2/comments HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/json\nContent-Length: 35\n\n{\"name\": \"<svg onload=confirm(2)>\"}"
+    },
+    {
+      "probe_id": "D-X03",
+      "probe_set": "D",
+      "expected": [
+        "cross_site_scripting"
+      ],
+      "note": "Script in a cookie",
+      "request_text": "GET /account/profile HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nCookie: sid=b81f0c7a22de45ee; nick=%3Cscript%3Efetch%28%27%2F%2Fc.example%2Fk%27%29%3C%2Fscript%3E\n\n"
+    },
+    {
+      "probe_id": "D-T01",
+      "probe_set": "D",
+      "expected": [
+        "path_traversal"
+      ],
+      "note": "Windows traversal in the query",
+      "request_text": "GET /download?doc=..%5C..%5C..%5Cwindows%5Csystem.ini HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-T02",
+      "probe_set": "D",
+      "expected": [
+        "path_traversal"
+      ],
+      "note": "Null-byte traversal in a cookie",
+      "request_text": "GET /home HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nCookie: sid=b81f0c7a22de45ee; lang=..%2F..%2F..%2F..%2Fetc%2Fhostname%00\n\n"
+    },
+    {
+      "probe_id": "D-T03",
+      "probe_set": "D",
+      "expected": [
+        "path_traversal"
+      ],
+      "note": "Traversal in a path segment",
+      "request_text": "GET /assets/..%252f..%252f..%252fetc%252fissue HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\n\n"
+    },
+    {
+      "probe_id": "D-F01",
+      "probe_set": "D",
+      "expected": [
+        "server_side_request_forgery"
+      ],
+      "note": "IPv6 loopback in the query",
+      "request_text": "GET /fetch?target=http%3A%2F%2F%5B%3A%3A1%5D%3A8080%2Fadmin HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-F02",
+      "probe_set": "D",
+      "expected": [
+        "server_side_request_forgery"
+      ],
+      "note": "Cloud metadata in JSON",
+      "request_text": "POST /api/v2/webhooks HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/json\nContent-Length: 55\n\n{\"callback\": \"http://169.254.169.254/latest/user-data\"}"
+    },
+    {
+      "probe_id": "D-F03",
+      "probe_set": "D",
+      "expected": [
+        "server_side_request_forgery"
+      ],
+      "note": "Gopher URL in a form",
+      "request_text": "POST /tools/preview HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 44\n\nurl=gopher%3A%2F%2F10.1.2.3%3A11211%2F_stats"
+    },
+    {
+      "probe_id": "D-O01",
+      "probe_set": "D",
+      "expected": [
+        "os_command_injection",
+        "command_injection"
+      ],
+      "note": "AND-chained command in a form",
+      "request_text": "POST /tools/lookup HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 26\n\naddr=8.8.8.8+%26%26+ps+aux"
+    },
+    {
+      "probe_id": "D-O02",
+      "probe_set": "D",
+      "expected": [
+        "os_command_injection",
+        "command_injection"
+      ],
+      "note": "Semicolon command in the query",
+      "request_text": "GET /tools/whois?domain=example.test%3Bhostname+-f HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-O03",
+      "probe_set": "D",
+      "expected": [
+        "os_command_injection",
+        "command_injection"
+      ],
+      "note": "Command substitution in a cookie",
+      "request_text": "GET /home HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nCookie: sid=b81f0c7a22de45ee; uid=%24%28hostname%29\n\n"
+    },
+    {
+      "probe_id": "D-O04",
+      "probe_set": "D",
+      "expected": [
+        "os_command_injection",
+        "command_injection"
+      ],
+      "note": "Backticks in a form",
+      "request_text": "POST /tools/ping HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 17\n\nhost=%60uptime%60"
+    },
+    {
+      "probe_id": "D-I01",
+      "probe_set": "D",
+      "expected": [
+        "server_side_template_injection"
+      ],
+      "note": "Jinja attribute chain in the query",
+      "request_text": "GET /greet?name=%7B%7Bcycler.__init__.__globals__.os%7D%7D HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    },
+    {
+      "probe_id": "D-I02",
+      "probe_set": "D",
+      "expected": [
+        "server_side_template_injection"
+      ],
+      "note": "Namespace probe in a cookie",
+      "request_text": "GET /home HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\nAccept-Language: en-US,en;q=0.5\nAccept-Encoding: gzip, deflate, br\nConnection: keep-alive\nUpgrade-Insecure-Requests: 1\nCache-Control: no-cache\nCookie: sid=b81f0c7a22de45ee; greeting=%7B%7Bnamespace.__init__%7D%7D\n\n"
+    },
+    {
+      "probe_id": "D-I03",
+      "probe_set": "D",
+      "expected": [
+        "server_side_template_injection"
+      ],
+      "note": "Freemarker assign in a form",
+      "request_text": "POST /preview HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 78\n\ntpl=%3C%23assign+ex%3D%22freemarker.template.utility.Execute%22%3Fnew%28%29%3E"
+    },
+    {
+      "probe_id": "D-C01",
+      "probe_set": "D",
+      "expected": [
+        "code_injection",
+        "os_command_injection"
+      ],
+      "note": "ProcessBuilder expression in JSON",
+      "request_text": "POST /api/v2/rules HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\nContent-Type: application/json\nContent-Length: 62\n\n{\"expr\": \"new ProcessBuilder(\\\"sh\\\", \\\"-c\\\", \\\"id\\\").start()\"}"
+    },
+    {
+      "probe_id": "D-C02",
+      "probe_set": "D",
+      "expected": [
+        "code_injection",
+        "os_command_injection"
+      ],
+      "note": "PHP create_function in the query",
+      "request_text": "GET /run?x=create_function(%27%27%2C+%24_GET%5B1%5D) HTTP/1.1\nHost: portal.example.test\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\nAccept-Language: en-GB,en;q=0.8\nAccept-Encoding: gzip, deflate\n\n"
+    }
+  ]
+}

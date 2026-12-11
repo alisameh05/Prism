@@ -14,6 +14,7 @@ import zipfile
 import numpy as np
 from numpy.lib.npyio import NpzFile
 
+from core.calibration import BundleCalibration, ModelCalibration
 from core.contracts import (
     MODEL_IDS,
     SUPPORTED_BUNDLE_SCHEMA_VERSION,
@@ -73,6 +74,13 @@ class TrainedModelHandle(ModelHandle, Protocol):
     def predict_proba(self, features: np.ndarray) -> np.ndarray: ...
 
 
+def _top_class(probabilities: np.ndarray) -> tuple[int, float]:
+    """The first-highest class and its probability, exactly as the uncalibrated ``predict_one`` functions pick it."""
+
+    class_index = int(np.argmax(probabilities))
+    return class_index, float(min(1.0, max(0.0, probabilities[class_index])))
+
+
 @dataclass(frozen=True)
 class LoadedLogisticRegressionHandle:
     """Validated Logistic Regression model handle ready for inference."""
@@ -81,14 +89,18 @@ class LoadedLogisticRegressionHandle:
     model_version: str
     source: Literal["trained"]
     params: LogisticRegressionParams
+    calibration: ModelCalibration | None = None
 
     def predict(self, features: np.ndarray) -> tuple[int, float]:
         """Run the Logistic Regression forward pass on one standardized feature vector."""
 
-        return predict_logistic_regression_one(features, self.params)
+        if self.calibration is None:
+            return predict_logistic_regression_one(features, self.params)
+        return _top_class(self.predict_proba(features))
 
     def predict_proba(self, features: np.ndarray) -> np.ndarray:
-        return predict_logistic_regression_proba(features, self.params)
+        probabilities = predict_logistic_regression_proba(features, self.params)
+        return probabilities if self.calibration is None else self.calibration.apply_to_probabilities(probabilities)
 
 
 @dataclass(frozen=True)
@@ -99,14 +111,18 @@ class LoadedDecisionTreeHandle:
     model_version: str
     source: Literal["trained"]
     params: DecisionTreeParams
+    calibration: ModelCalibration | None = None
 
     def predict(self, features: np.ndarray) -> tuple[int, float]:
         """Run the Decision Tree forward pass on one standardized feature vector."""
 
-        return predict_decision_tree_one(features, self.params)
+        if self.calibration is None:
+            return predict_decision_tree_one(features, self.params)
+        return _top_class(self.predict_proba(features))
 
     def predict_proba(self, features: np.ndarray) -> np.ndarray:
-        return predict_decision_tree_proba(features, self.params)
+        smoothing = 0.0 if self.calibration is None else float(self.calibration.smoothing or 0.0)
+        return predict_decision_tree_proba(features, self.params, smoothing)
 
 
 @dataclass(frozen=True)
@@ -117,14 +133,18 @@ class LoadedANNHandle:
     model_version: str
     source: Literal["trained"]
     params: ANNParams
+    calibration: ModelCalibration | None = None
 
     def predict(self, features: np.ndarray) -> tuple[int, float]:
         """Run the ANN forward pass on one standardized feature vector."""
 
-        return predict_ann_one(features, self.params)
+        if self.calibration is None:
+            return predict_ann_one(features, self.params)
+        return _top_class(self.predict_proba(features))
 
     def predict_proba(self, features: np.ndarray) -> np.ndarray:
-        return predict_ann_proba(features, self.params)
+        probabilities = predict_ann_proba(features, self.params)
+        return probabilities if self.calibration is None else self.calibration.apply_to_probabilities(probabilities)
 
 
 @dataclass(frozen=True)
@@ -149,6 +169,7 @@ class LoadedBundle:
     label_map: LabelMap | None
     models: dict[str, LoadedModelOutcome]
     shared_reason: tuple[str, str] | None = None
+    calibration: BundleCalibration | None = None
 
 
 def _is_safe_relative_path(raw_path: str) -> bool:
@@ -324,6 +345,14 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
             # Benchmark evidence is optional and cannot disable inference readiness.
             benchmark = exc
 
+    raw_calibration = payload.get("calibration")
+    calibration_ref: ComponentRef | None = None
+    if raw_calibration is not None:
+        # Unlike benchmark evidence, a calibration that cannot be trusted must not fall back to raw scores silently.
+        if not isinstance(raw_calibration, Mapping) or set(raw_calibration) != {"path", "sha256"}:
+            raise ArtifactValidationError("BUNDLE_INVALID", "Calibration reference must contain path and sha256.")
+        calibration_ref = _parse_component_ref(raw_calibration, code="BUNDLE_INVALID", label="Calibration")
+
     return BundleManifest(
         bundle_schema_version=bundle_version,
         bundle_id=bundle_id,
@@ -335,6 +364,7 @@ def _parse_manifest(raw_bytes: bytes) -> BundleManifest:
         labels=labels_ref,
         models=parsed_models,
         benchmark=benchmark,
+        calibration=calibration_ref,
     )
 
 
@@ -494,8 +524,17 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
             feature_schema_version=manifest.feature_schema_version,
             label_schema_version=manifest.label_schema_version,
         )
+        calibration: BundleCalibration | None = None
+        if manifest.calibration is not None:
+            calibration_bytes = read_verified_component(bundle_root, manifest.calibration, missing_code="COMPONENT_MISSING")
+            calibration = BundleCalibration.from_dict(
+                _decode_json_object(calibration_bytes, invalid_message="Calibration artifact is not valid UTF-8 JSON."),
+            )
     except ArtifactValidationError as exc:
         return _failed_bundle(exc.code, exc.safe_message, manifest=manifest)
+
+    def calibration_for(model_id: str) -> ModelCalibration | None:
+        return None if calibration is None else calibration.for_model(model_id)
 
     feature_count = len(preprocessor.feature_names)
     class_count = len(label_map.classes)
@@ -515,6 +554,7 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
                 model_version=version,
                 source="trained",
                 params=params,
+                calibration=calibration_for("logistic_regression"),
             ),
         ),
         "decision_tree": _load_npz_model(
@@ -532,6 +572,7 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
                 model_version=version,
                 source="trained",
                 params=params,
+                calibration=calibration_for("decision_tree"),
             ),
         ),
         "ann": _load_npz_model(
@@ -549,6 +590,7 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
                 model_version=version,
                 source="trained",
                 params=params,
+                calibration=calibration_for("ann"),
             ),
         ),
     }
@@ -559,4 +601,5 @@ def load_bundle(bundle_dir: Path) -> LoadedBundle:
         label_map=label_map,
         models=outcomes,
         shared_reason=None,
+        calibration=calibration,
     )
