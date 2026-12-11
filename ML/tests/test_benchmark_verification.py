@@ -146,13 +146,13 @@ class BenchmarkVerificationTests(ExperimentCLIFixture, unittest.TestCase):
         self.assertEqual(parity["class_order"], [label["class_id"] for label in evidence["classes"]])
         self.assertGreaterEqual(len(parity["fixtures"]), 2)
         preprocessor = json.loads((output / "shared/preprocessor.json").read_bytes())
-        length_index = parity["feature_order"].index("request_length")
+        length_index = parity["feature_order"].index("log_request_length")
         for fixture in parity["fixtures"].values():
             vector = fixture["feature_vector"]
             self.assertEqual(len(vector), len(parity["feature_order"]))
             self.assertEqual(
                 vector[length_index],
-                (len(fixture["request_text"]) - preprocessor["mean"][length_index]) / preprocessor["std"][length_index],
+                (np.log1p(len(fixture["request_text"].replace("\r\n", "\n"))) - preprocessor["mean"][length_index]) / preprocessor["std"][length_index],
             )
             self.assertEqual(set(fixture["models"]), set(models))
             for family, prediction in fixture["models"].items():

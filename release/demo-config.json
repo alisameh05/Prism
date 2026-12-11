@@ -10,7 +10,7 @@
     "port": 3000,
     "origin": "http://127.0.0.1:3000"
   },
-  "install_dir": "ML/runs/m7-200-wamm-install",
+  "install_dir": "ML/runs/m8-v4/install",
   "db_path": "demo/prism-demo.sqlite3",
   "allow_mocks": false,
   "next_telemetry_disabled": "1",

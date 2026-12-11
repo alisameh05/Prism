@@ -14,11 +14,12 @@ from core.bundle_loader import load_shared_artifacts, read_verified_component
 from core.contracts import (
     PARITY_ATOL,
     PARITY_RTOL,
-    SUPPORTED_FEATURE_SCHEMA_VERSION,
+    SUPPORTED_FEATURE_SCHEMA_VERSIONS,
     SUPPORTED_LABEL_SCHEMA_VERSION,
     ArtifactValidationError,
     ComponentRef,
     LabelMap,
+    is_exact_int,
     require_sha256_hex,
 )
 from core.features import Preprocessor
@@ -61,7 +62,7 @@ class ResolvedCandidate:
             )
         except OSError:
             raise PreparationError("pilot", "invalid_grouped_row", "Cannot read the verified M1 rows.") from None
-        fitted = Preprocessor.fit(rows.request_texts)
+        fitted = Preprocessor.fit(rows.request_texts, schema_version=self.pilot.preprocessor.feature_schema_version)
         if not (
             np.allclose(fitted.mean, self.pilot.preprocessor.mean, rtol=PARITY_RTOL, atol=PARITY_ATOL)
             and np.allclose(fitted.std, self.pilot.preprocessor.std, rtol=PARITY_RTOL, atol=PARITY_ATOL)
@@ -203,7 +204,7 @@ def _load_export(
         raise PreparationError("pilot", "invalid_manifest", "Missing shared artifact references.") from None
     preprocessor, label_map = load_shared_artifacts(
         root, refs["preprocessor"], refs["labels"],
-        feature_schema_version=SUPPORTED_FEATURE_SCHEMA_VERSION,
+        feature_schema_version=_recorded_feature_schema_version(recorded),
         label_schema_version=SUPPORTED_LABEL_SCHEMA_VERSION,
     )
     if label_map != split.handoff.label_map:
@@ -212,6 +213,13 @@ def _load_export(
     if _json_bytes(recorded) != _json_bytes(expected):
         raise PreparationError("pilot", "manifest_mismatch", "Published evidence differs from the verified candidate and artifacts.")
     return VerifiedPilot(expected, preprocessor, label_map)
+
+
+def _recorded_feature_schema_version(recorded: Any) -> int:
+    version = recorded.get("feature_schema_version") if isinstance(recorded, dict) else None
+    if not is_exact_int(version) or version not in SUPPORTED_FEATURE_SCHEMA_VERSIONS:
+        raise PreparationError("pilot", "invalid_manifest", "Unsupported feature schema version.")
+    return version
 
 
 def _manifest(

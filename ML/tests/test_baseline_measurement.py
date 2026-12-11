@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from core.features import FEATURE_NAMES
 from prism_ml.__main__ import main
 from prism_ml.baseline_jobs import BASELINES, FitInput, MeasurementRuntime
 from prism_ml.baseline_trainers import fit_ann, fit_decision_tree, fit_logistic_regression
@@ -84,7 +85,7 @@ class FixtureFit:
         assert inputs.feature_names == self.feature_names
         assert inputs.class_order == self.class_order
         np.testing.assert_array_equal(inputs.label_indices, np.repeat(np.arange(len(self.class_order)), 6))
-        np.testing.assert_allclose(inputs.features[:, inputs.feature_names.index("request_length")], self.feature_values)
+        np.testing.assert_allclose(inputs.features[:, inputs.feature_names.index("log_request_length")], self.feature_values)
         assert not inputs.features.flags.writeable
         assert not inputs.label_indices.flags.writeable
         order = ("logistic_regression", "decision_tree", "ann")
@@ -326,7 +327,7 @@ class RealBaselineMeasurementTests(MeasurementCLITestCase):
         self.assertEqual(candidate["class_order"], class_order)
         self.assertEqual(candidate["class_rows"], dict.fromkeys(class_order, 6))
         self.assertEqual(candidate["rows"], 54)
-        self.assertEqual(candidate["feature_dimension"], 36)
+        self.assertEqual(candidate["feature_dimension"], len(FEATURE_NAMES))
         membership = csv.DictReader(self.input_files[self.candidate / "candidate_groups.csv"].decode().splitlines())
         self.assertEqual({row["group_id"] for row in membership}, self.training_groups())
 
@@ -347,15 +348,20 @@ class RealBaselineMeasurementTests(MeasurementCLITestCase):
 
     def test_cli_measures_one_sequential_fit_per_model_on_the_shared_input(self):
         groups = self.training_groups()
-        rows = map(json.loads, self.input_files[self.handoff / "grouped_rows.jsonl"].splitlines())
+        rows = list(map(json.loads, self.input_files[self.handoff / "grouped_rows.jsonl"].splitlines()))
         preprocessor = json.loads(self.input_files[self.candidate / "preprocessor.json"])
-        # The nine equally frequent request lengths differ by one character.
-        standardized_lengths = np.arange(-4, 5) / np.sqrt(60 / 9)
+        length = preprocessor["feature_names"].index("log_request_length")
+        # Each row carries its log-scaled length, standardized with the saved mean and std.
+        standardized_lengths = np.array([
+            (np.log1p(len(row["request_text"].replace("\r\n", "\n"))) - preprocessor["mean"][length])
+            / preprocessor["std"][length]
+            for row in rows if row["group_id"] in groups
+        ])
         fit = FixtureFit(
             self.output, self.pilot["candidate_id"], self.pilot["artifact_id"],
             tuple(row["row_id"] for row in rows if row["group_id"] in groups),
             tuple(preprocessor["feature_names"]), tuple(class_id for class_id, _ in WAMM_LABEL_MAPPING.values()),
-            tuple(np.repeat(standardized_lengths, 6)),
+            tuple(standardized_lengths),
         )
         self.invoke(*self.measure_args, measurement_runtime=MeasurementRuntime(fit, FixtureClock(), fixture_peak))
 

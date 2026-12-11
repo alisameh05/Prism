@@ -200,7 +200,7 @@ class TestManualPredictions(unittest.TestCase):
 
     def test_numerical_inference_failure_has_stable_error(self):
         weights = np.zeros((len(FEATURE_NAMES), 2), dtype=np.float64)
-        weights[FEATURE_NAMES.index("request_length"), :] = [1.7e308, -1.7e308]
+        weights[FEATURE_NAMES.index("log_request_length"), :] = [1.7e308, -1.7e308]
         failing_bundle = self.root / "failing-bundle"
         build_valid_bundle(failing_bundle, weights=weights, bias=np.array([0.0, 0.0]))
         settings = load_settings({

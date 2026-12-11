@@ -124,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
     served.add_argument("--install-dir", type=Path, required=True, help="Offline installation root with a current generation.")
     served.add_argument("--qualification-receipt", type=Path, required=True, help="M7 qualification.json for that generation.")
 
+    probes = subparsers.add_parser(
+        "score-manual-probes", help="Score an installed Bundle v1 on the hand-written manual probe sets and apply the gate.",
+    )
+    probes.add_argument("--bundle-dir", type=Path, required=True, help="Installed Bundle v1 directory.")
+    probes.add_argument("--output", type=Path, help="Optional JSON file for the full probe report and gate.")
+
     sample_export = subparsers.add_parser("export-samples", help="Export a verified held-out sample pack and demo CSV.")
     sample_check = subparsers.add_parser("verify-samples", help="Reconcile exported samples against frozen test membership.")
     for samples in (sample_export, sample_check):
@@ -344,6 +350,18 @@ def main(
             if failure := report.get("failure"):
                 print(f"[{STAGE}] {failure['reason']}: {failure['message']}", file=sys.stderr)
             return 0 if report["status"] == "verified" else 1
+        elif args.command == "score-manual-probes":
+            from .manual_probes import evaluate_probe_gate, score_installed_bundle
+
+            probe_report = score_installed_bundle(args.bundle_dir)
+            gate = evaluate_probe_gate(probe_report)
+            if args.output is not None:
+                args.output.write_text(json.dumps({**probe_report, "gate": gate}, indent=2) + "\n", encoding="utf-8")
+            for name, criterion in gate["criteria"].items():
+                print(f"{'PASS' if criterion['passed'] else 'FAIL'} {name}")
+                for failure in criterion["failures"]:
+                    print(f"    {failure}")
+            return 0 if gate["passed"] else 1
         elif args.command == "export-samples":
             pack_id = export_samples(args.bundle_dir, args.handoff_dir, args.split_dir, args.output_dir, source=source)
             print(f"Held-out samples exported. Sample pack ID: {pack_id}")

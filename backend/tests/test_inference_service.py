@@ -75,8 +75,8 @@ class TestInferenceService(unittest.TestCase):
             tmp_path = Path(tmp)
             bundle_dir = tmp_path / "bundle_v1"
             feature_count = len(FEATURE_NAMES)
-            # Use feature index 19 (count_single_quote) to separate normal vs sql_injection
-            quote_idx = FEATURE_NAMES.index("count_single_quote")
+            # Use feature index 19 (log_single_quote) to separate normal vs sql_injection
+            quote_idx = FEATURE_NAMES.index("log_single_quote")
             weights = np.zeros((feature_count, 2), dtype=np.float64)
             weights[quote_idx, 0] = -1.5
             weights[quote_idx, 1] = 2.0
@@ -252,8 +252,8 @@ class TestInferenceService(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bundle_dir = tmp_path / "bundle_v1"
-            quote_idx = FEATURE_NAMES.index("count_single_quote")
-            length_idx = FEATURE_NAMES.index("request_length")
+            quote_idx = FEATURE_NAMES.index("log_single_quote")
+            length_idx = FEATURE_NAMES.index("log_request_length")
 
             # Use 3 classes so non-binary ordered class resolution is exercised too.
             classes = [
@@ -342,7 +342,7 @@ class TestInferenceService(unittest.TestCase):
             self.assertAlmostEqual(mal_result.confidence, 3.0 / 4.0, places=12)
             self.assertAlmostEqual(mal_result.inference_time_ms, 3.0, places=9)
 
-            xss_req = "GET /search?q=''<script>alert('1')</script>&pad=" + ("a" * 200) + " HTTP/1.1\r\nHost: example.test\r\n\r\n"
+            xss_req = "GET /search?q=''<script>alert('1')</script>&pad=" + ("a" * 20000) + " HTTP/1.1\r\nHost: example.test\r\n\r\n"
             xss_ticks = iter([70.0, 70.002])
             xss_result = run_inference(entry, xss_req, clock=lambda: next(xss_ticks))
 
@@ -371,8 +371,8 @@ class TestInferenceService(unittest.TestCase):
             tmp_path = Path(tmp)
             bundle_dir = tmp_path / "bundle_v1"
             feature_count = len(FEATURE_NAMES)
-            quote_idx = FEATURE_NAMES.index("count_single_quote")
-            length_idx = FEATURE_NAMES.index("request_length")
+            quote_idx = FEATURE_NAMES.index("log_single_quote")
+            length_idx = FEATURE_NAMES.index("log_request_length")
 
             classes = [
                 {

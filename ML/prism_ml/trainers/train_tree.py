@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .class_weights import balanced_integer_weights, check_imbalance_treatment
 from core.models.decision_tree import DecisionTreeParams, predict_proba, validate_decision_tree_arrays
 
 FloatArray = NDArray[np.float64]
@@ -22,9 +23,10 @@ class DecisionTreeSettings:
     min_samples_leaf: int
     seed: int
     criterion: str = field(default="entropy", init=False)
-    imbalance_treatment: str = field(default="unweighted", init=False)
+    imbalance_treatment: str = "unweighted"
 
     def __post_init__(self) -> None:
+        check_imbalance_treatment(self.imbalance_treatment, "Decision Tree")
         for name, value, minimum in (
             ("max_depth", self.max_depth, 0),
             ("min_samples_split", self.min_samples_split, 2),
@@ -95,8 +97,11 @@ def _precise_gain(parent: IntArray, left: IntArray, right: IntArray) -> Decimal:
 
 def _best_split(
     features: FloatArray, labels: IntArray, rows: IntArray, counts: IntArray, min_leaf: int,
+    class_weights: IntArray,
 ) -> tuple[int, float, float] | None:
+    """Counts are class weights summed over rows. Row counts only bound the leaf size."""
     size = len(rows)
+    total = int(counts.sum())
     parent_entropy = _entropy(counts[None, :])[0]
     roundoff = 16 * ulp(max(1.0, float(parent_entropy)))
     best_gain = Decimal(0)
@@ -112,19 +117,21 @@ def _best_split(
             continue
 
         cumulative = np.zeros((size, len(counts)), dtype=np.int64)
-        cumulative[np.arange(size), labels[rows[order]]] = 1
+        row_labels = labels[rows[order]]
+        cumulative[np.arange(size), row_labels] = class_weights[row_labels]
         np.cumsum(cumulative, axis=0, out=cumulative)
         left_counts = cumulative[boundaries - 1]
         right_counts = counts - left_counts
+        left_total = left_counts.sum(axis=1)
         gains = (
-            boundaries * (parent_entropy - _entropy(left_counts))
-            + (size - boundaries) * (parent_entropy - _entropy(right_counts))
-        ) / size
+            left_total * (parent_entropy - _entropy(left_counts))
+            + (total - left_total) * (parent_entropy - _entropy(right_counts))
+        ) / total
         # Screen candidates in NumPy, then resolve competitive gains at high precision.
         # Subtracting similar entropies can hide a small positive gain or break an exact tie.
         finalists = np.flatnonzero(gains >= max(float(gains.max()), float(best_gain)) - roundoff)
         different_proportions = np.any(
-            left_counts[finalists] * size != boundaries[finalists, None] * counts, axis=1,
+            left_counts[finalists] * total != left_total[finalists, None] * counts, axis=1,
         )
         for winner in finalists[different_proportions]:
             gain = _precise_gain(counts, left_counts[winner], right_counts[winner])
@@ -160,6 +167,10 @@ def fit(
     if np.any(y < 0) or np.any(y >= len(class_order)):
         raise ValueError("A class index is outside the ordered label map.")
     y = y.astype(np.int64, copy=False)
+    class_weights = (
+        balanced_integer_weights(y, len(class_order)) if settings.imbalance_treatment == "balanced"
+        else np.ones(len(class_order), dtype=np.int64)
+    )
 
     feature_index: list[int] = []
     thresholds: list[float] = []
@@ -175,7 +186,7 @@ def fit(
         node = len(feature_index)
         if parent >= 0:
             parent_child_indices[parent] = node
-        counts = np.bincount(y[rows], minlength=len(class_order)).astype(np.int64, copy=False)
+        counts = np.bincount(y[rows], minlength=len(class_order)).astype(np.int64, copy=False) * class_weights
         depth = max(depth, node_depth)
         feature_index.append(-1)
         thresholds.append(0.0)
@@ -190,7 +201,7 @@ def fit(
             or np.count_nonzero(counts) == 1
         ):
             continue
-        split = _best_split(x, y, rows, counts, settings.min_samples_leaf)
+        split = _best_split(x, y, rows, counts, settings.min_samples_leaf, class_weights)
         if split is not None:
             feature, threshold, gain = split
             feature_index[node] = feature

@@ -13,7 +13,10 @@ from backend.tests.test_bundle_and_readiness import (
     write_valid_benchmark_evidence,
 )
 from core.bundle_loader import LoadedBundle, load_bundle
-from core.features import FEATURE_NAMES
+# The published API examples document a schema v1 bundle, so this fixture pins the v1 feature schema.
+from core.features import FEATURE_NAMES_V1 as FEATURE_NAMES
+
+FEATURE_SCHEMA_VERSION = 1
 
 
 SCENARIOS = ("current", "tied", "historical", "partial", "identity-only", "unavailable")
@@ -136,10 +139,11 @@ def install_bundle(bundle_dir: Path, scenario: str = "current") -> Path:
         model_version="b7-lr-v1", tree_version="b7-tree-tied-v1" if tied else "b7-tree-v1",
         ann_version="b7-ann-v1",
         weights=weights, bias=np.zeros(2),
-        decision_tree=tree, ann=default_ann_arrays(),
+        decision_tree=tree, ann=default_ann_arrays(feature_count=len(FEATURE_NAMES)),
         classes=[{"index": index, "class_id": class_id, "display_label": label, "source_labels": [label]}
                  for index, (class_id, label) in enumerate(zip(CLASS_IDS, ("Normal", "Synthetic attack"), strict=True))],
         training_requests=requests("train", TRAIN),
+        feature_schema_version=FEATURE_SCHEMA_VERSION,
     )
     if scenario == "identity-only":
         return write_valid_benchmark_evidence(bundle_dir, manifest)
@@ -153,7 +157,7 @@ def install_bundle(bundle_dir: Path, scenario: str = "current") -> Path:
                 class_id: sum(actual == index for _, actual in rows) for index, class_id in enumerate(CLASS_IDS)
             }} for split, rows in (("train", TRAIN), ("validation", VALIDATION), ("test", TEST))
         },
-        "preprocessing": {"feature_schema_version": 1, "feature_names": FEATURE_NAMES,
+        "preprocessing": {"feature_schema_version": FEATURE_SCHEMA_VERSION, "feature_names": FEATURE_NAMES,
                           "fit_split_id": split_ids["train"], "preprocessor_sha256": manifest["shared"]["preprocessor"]["sha256"]},
         "label_verification": {"source": "fabricated reference labels"},
         "cleaning": {"removed": 0}, "duplicate_grouping": {"cross_split_groups": 0},

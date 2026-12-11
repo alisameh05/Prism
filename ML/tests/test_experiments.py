@@ -339,7 +339,9 @@ class ExperimentCLITests(ExperimentCLIFixture, unittest.TestCase):
     def test_replayed_observations_agree_and_metrics_reconcile_independently(self):
         identity = self.snapshot()
         output = self.root / "first"
-        self.run_study(output, identity, "--epochs", 5, "--batch-size", 4, "--loss-target", 0.69)
+        # The fixture's schema v2 features start both optimizers below 0.69. At 0.60 Adam reaches the target
+        # at epoch 2 and gradient descent stays above it.
+        self.run_study(output, identity, "--epochs", 5, "--batch-size", 4, "--loss-target", 0.6)
         first = json.loads((output / "experiment.json").read_bytes())
         second = self.replay(first)
         for key in ("inputs_id", "inputs", "changed_variable", "fixed_settings", "protocol", "code"):
@@ -360,7 +362,7 @@ class ExperimentCLITests(ExperimentCLIFixture, unittest.TestCase):
             self.assertAlmostEqual(rerun["validation"]["macro_f1"], expected_f1, places=12)
             self.assertEqual(rerun["convergence"], variant["convergence"])
             epochs = variant["epochs"]
-            qualifying_epochs = {point["epoch"] for point in epochs if point["validation_loss"] <= 0.69}
+            qualifying_epochs = {point["epoch"] for point in epochs if point["validation_loss"] <= 0.6}
             expected_epoch = min(qualifying_epochs, default=None)
             expected_status = "unreached" if expected_epoch is None else "reached"
             self.assertEqual(variant["convergence"], {"first_epoch": expected_epoch, "status": expected_status})

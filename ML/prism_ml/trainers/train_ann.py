@@ -1,7 +1,7 @@
 """Fit a multiclass ReLU network with NumPy and manual backpropagation."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 from numpy.typing import NDArray
 
+from .class_weights import balanced_loss_weights, check_imbalance_treatment
 from core.models.ann import ANNForwardPass, ANNParams, forward_pass, predict_proba, validate_ann_arrays
 
 FloatArray = NDArray[np.float64]
@@ -32,9 +33,10 @@ class ANNSettings:
     seed: int
     batch_size: int | None = None
     optimizer: str = "gradient_descent"
-    imbalance_treatment: str = field(default="unweighted", init=False)
+    imbalance_treatment: str = "unweighted"
 
     def __post_init__(self) -> None:
+        check_imbalance_treatment(self.imbalance_treatment, "ANN")
         for name, value in (("hidden width", self.hidden_width), ("epochs", self.epochs)):
             if type(value) is not int or value < 1:
                 raise ValueError(f"ANN {name} must be a positive integer.")
@@ -129,13 +131,14 @@ def _checked_data(features: FloatArray, labels: NDArray[np.int64], class_count: 
 
 
 def _objective(
-    data: TrainingData, params: ANNParams, l2_per_training_row: float,
+    data: TrainingData, params: ANNParams, l2_per_training_row: float, row_weights: FloatArray | None = None,
 ) -> tuple[float, ANNForwardPass]:
     features, labels = data
     forward = forward_pass(features, params)
     # Log-space cross-entropy stays finite when the target probability underflows.
     target_logits = forward.shifted_logits[np.arange(len(labels)), labels]
-    cross_entropy = np.mean(np.log(forward.normalizer[:, 0]) - target_logits)
+    row_loss = np.log(forward.normalizer[:, 0]) - target_logits
+    cross_entropy = np.mean(row_loss if row_weights is None else row_weights * row_loss)
     penalty = 0.0
     if l2_per_training_row:
         squared_weights = np.vdot(params.hidden_weights, params.hidden_weights) + np.vdot(
@@ -150,11 +153,14 @@ def _objective(
 
 def _gradients(
     data: TrainingData, params: ANNParams, l2_per_training_row: float, forward: ANNForwardPass,
+    row_weights: FloatArray | None = None,
 ) -> ANNParams:
     features, labels = data
     # Each row has every output column even when the batch omits some classes.
     output_delta = forward.scores.copy()
     output_delta[np.arange(len(labels)), labels] -= 1
+    if row_weights is not None:
+        output_delta *= row_weights[:, None]
     output_delta /= len(labels)
     hidden_delta = (output_delta @ params.output_weights.T) * (forward.hidden > 0)
     return ANNParams(
@@ -223,6 +229,11 @@ def fit(
         output_weights=rng.normal(0.0, math.sqrt(1 / hidden_width), (hidden_width, class_count)),
         output_bias=np.zeros(class_count),
     )
+    class_weights = (
+        balanced_loss_weights(y, class_count) if settings.imbalance_treatment == "balanced" else None
+    )
+    row_weights = None if class_weights is None else class_weights[y]
+    validation_weights = None if class_weights is None or validation is None else class_weights[validation[1]]
     adam = _Adam(params) if settings.optimizer == "adam" else None
     batch_size = min(settings.batch_size or row_count, row_count)
     rate = settings.learning_rate
@@ -234,11 +245,13 @@ def fit(
             order = shuffle_rng.permutation(row_count) if batch_size < row_count else None
             for start in range(0, row_count, batch_size):
                 batch = training
+                batch_weights = row_weights
                 if order is not None:
                     indices = order[start:start + batch_size]
                     batch = x[indices], y[indices]
-                _, forward = _objective(batch, params, l2_per_training_row)
-                gradients = _gradients(batch, params, l2_per_training_row, forward)
+                    batch_weights = None if row_weights is None else row_weights[indices]
+                _, forward = _objective(batch, params, l2_per_training_row, batch_weights)
+                gradients = _gradients(batch, params, l2_per_training_row, forward, batch_weights)
                 if adam is None:
                     params = ANNParams(
                         hidden_weights=params.hidden_weights - rate * gradients.hidden_weights,
@@ -248,9 +261,9 @@ def fit(
                     )
                 else:
                     params = adam.update(params, gradients, rate)
-            training_loss.append(_objective(training, params, l2_per_training_row)[0])
+            training_loss.append(_objective(training, params, l2_per_training_row, row_weights)[0])
             if validation is not None:
-                validation_loss.append(_objective(validation, params, l2_per_training_row)[0])
+                validation_loss.append(_objective(validation, params, l2_per_training_row, validation_weights)[0])
             if on_epoch is not None:
                 on_epoch(epoch, training_loss[-1], validation_loss[-1] if validation is not None else None)
 

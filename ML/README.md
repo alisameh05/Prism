@@ -400,7 +400,7 @@ From `ML/`, run the selection command with the verified snapshot and a fresh out
     --split-dir runs/m2-115-split-a --selected-dir runs/m2-118-qualified-01/selected --output-dir runs/m6-selection-01
 ```
 
-The candidate plan runs the M2 settings first for each family, then compares Logistic Regression L2 of `1.0`, Decision Tree depth of `12`, and ANN width of `16`. Each comparison changes one setting. Both ANN widths use the same independent, seeded shuffle stream so the weight shapes cannot change training order. All six fits are measured in separate processes. Duration covers the M4 trainer call. Process peak RAM covers startup and training array loading through the end of the fit. Fits above 1,800 seconds or 4 GiB, incomplete fits and fits without usable resource evidence are ineligible.
+The candidate plan runs the M2 settings first for each family, then compares Logistic Regression L2 of `1.0`, Decision Tree depths of `12` and `16`, and ANN width of `16`, and finally the same baseline with `balanced` class weighting. Each comparison changes one setting. Both ANN widths use the same independent, seeded shuffle stream so the weight shapes cannot change training order. All ten fits are measured in separate processes. Duration covers the M4 trainer call. Process peak RAM covers startup and training array loading through the end of the fit. Fits above 1,800 seconds or 4 GiB, incomplete fits and fits without usable resource evidence are ineligible.
 
 `selection.json` records the plan before fitting and checkpoints the observed outcomes, including the settings, software revision, replay command and the reasons for exclusions. Each eligible candidate retains the serialized model and the validation score it earned. Selection compares full-precision validation macro F1 and records every exact tie, with the first tied plan entry winning. A scored report records the completed comparisons. The freeze is complete once `freeze.json` exists. It binds the selection report and exact winner archives by SHA-256, together with the input identities and the scoring and inference timing protocols.
 
@@ -567,3 +567,27 @@ $sampleInputs = @(
 The exporter takes the first eligible frozen test row per available class in M1 source order, then emits the samples in installed class order. It requires normal and malicious references. It publishes `sample-pack.json` and `demo_bulk.csv` together after both production readers accept them and every row matches the frozen test data. Repeating the export with the same inputs yields the same bytes and [D2 sample pack ID](../docs/API.md#d2-sample-pack-readiness-b25).
 
 Set `PRISM_SAMPLES_DIR` to the absolute output path for simulation. Upload `demo_bulk.csv` in the Testing Lab for bulk analysis. Its `Label` column contains installed class IDs. Keep both files local under the ignored `ML/runs/` directory because they contain original request text.
+
+## Retrain on feature schema v2 and check the manual probes
+
+Feature schema v1 (36 numbers) counts raw characters and cannot see attack content. Schema v2 (54 numbers, the default for new fits) takes `log1p` of lengths and counts, decodes the request (up to three URL-decoding layers, then HTML unescaping) before counting special characters, and adds 14 attack-vocabulary counts plus their total (`log_attack_vocab_total`, so a tree can flag a payload type its training rows never showed), such as `log_sql_keyword`, `log_xss_tag`, `log_traversal_sequence` and `log_template_marker`. It normalises `
+
+` to `
+` first, so the Testing Lab textarea (bare line feeds) and captured requests (CRLF) give identical vectors. Bundles record `feature_schema_version`, and the loader accepts both versions, so a v1 bundle still loads and passes `verify-parity`.
+
+`imbalance_treatment` is `unweighted` or `balanced`. Balanced weights Logistic Regression and ANN cross-entropy by `n / (K n_c)` over the classes present. The Decision Tree weights each class by `round(n_max / n_c)`, at least 1, so exported leaf counts stay integers and leaf probabilities describe the balanced class mix. Selection compares an unweighted and a balanced candidate in every family on validation macro F1.
+
+`ML/retrain_v2.ps1` runs the pinned chain from the M1 handoff `m1-88-a` and the frozen split `m2-115-split-a`, then scores the new installation on the manual probes. Each stage is skipped when its output exists.
+
+```powershell
+pwsh ML/retrain_v2.ps1 -Run runs/m8-v4 -BundleId prism-wamm-v2
+```
+
+`score-manual-probes` scores an installed Bundle v1 on `ML/probes/manual_probes_v1.json`: Set A has textbook requests and Set B follows the WAMM capture format. Each probe is sent with bare line feeds and with CRLF. The held-out split comes from the same capture sessions as training, so it cannot show how the models treat a hand-written request. The command prints one line per rule and exits 1 when a rule fails.
+
+```powershell
+..\.venv\Scripts\python.exe -m prism_ml score-manual-probes --bundle-dir runs/m8-v4/install/generations/<generation>/bundle_v1 --output runs/m8-v4/manual_probes.json
+```
+
+The gate requires identical verdicts across line endings, every Set B attack flagged malicious, the exact Set B class from at least two of three models, no Set A normal request flagged malicious at 90% confidence or more, and the Set A UNION SQL injection and path traversal requests named by at least two models.
+

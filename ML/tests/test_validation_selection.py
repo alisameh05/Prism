@@ -62,7 +62,10 @@ class ValidationSelectionCLITests(ExperimentCLIFixture, unittest.TestCase):
         ])
         tree = freeze["winners"][1]
         self.assertEqual(tree["candidate_id"], "decision_tree/baseline")
-        self.assertEqual(tree["tied_candidate_ids"], ["decision_tree/baseline", "decision_tree/deeper"])
+        self.assertEqual(
+            tree["tied_candidate_ids"],
+            ["decision_tree/baseline", "decision_tree/deeper", "decision_tree/deepest", "decision_tree/balanced"],
+        )
         self.assertEqual(tree["validation"]["macro_f1"], 1.0)
         validators = (
             (logistic_regression.validate_logistic_regression_arrays, logistic_regression.predict_proba),
@@ -83,9 +86,17 @@ class ValidationSelectionCLITests(ExperimentCLIFixture, unittest.TestCase):
             observed = [[int(((labels == actual) & (predicted == guess)).sum()) for guess in range(2)] for actual in range(2)]
             self.assertEqual(observed, winner["validation"]["confusion_matrix"])
 
-        for baseline, comparison in zip(selection["candidate_plan"][::2], selection["candidate_plan"][1::2], strict=True):
-            self.assertEqual(baseline["family"], comparison["family"])
-            self.assertEqual(sum(value != comparison["settings"][name] for name, value in baseline["settings"].items()), 1)
+        plan = selection["candidate_plan"]
+        for family in ("logistic_regression", "decision_tree", "ann"):
+            baseline, *comparisons = (candidate for candidate in plan if candidate["family"] == family)
+            self.assertEqual(baseline["settings"]["imbalance_treatment"], "unweighted")
+            self.assertEqual(len(comparisons), 3 if family == "decision_tree" else 2)
+            for comparison in comparisons:
+                self.assertEqual(
+                    sum(value != comparison["settings"][name] for name, value in baseline["settings"].items()), 1,
+                )
+            self.assertEqual(comparisons[-1]["candidate_id"], f"{family}/balanced")
+            self.assertEqual(comparisons[-1]["settings"]["imbalance_treatment"], "balanced")
 
         replay_output = self.root / "replay"
         command = selection["command"].copy()
@@ -153,7 +164,7 @@ class ValidationSelectionCLITests(ExperimentCLIFixture, unittest.TestCase):
         selection = json.loads((output / "selection.json").read_bytes())
         self.assertEqual(selection["missing_families"], ["ann"])
         self.assertEqual(selection["measurement"]["method"]["mode"], "controlled_fixture")
-        lr, lr_l2, tree, _, ann_fit, _ = selection["results"]
+        lr, lr_l2, _, tree, _, _, _, ann_fit, _, _ = selection["results"]
         self.assertEqual((lr["status"], lr["reason"]), ("incomplete", "missing_measurement"))
         self.assertEqual(lr_l2["status"], "eligible")
         self.assertEqual(tree["resources"], {"fit_wall_seconds": 1800, "peak_ram_bytes": 4 * 1024**3, "status": "passed"})

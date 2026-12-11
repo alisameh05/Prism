@@ -85,10 +85,14 @@ ANN_BASELINE = replace(DEFAULT_ANN_SETTINGS, optimizer="adam")
 CANDIDATE_PLAN = (
     Candidate("logistic_regression", "baseline", DEFAULT_LR_SETTINGS),
     Candidate("logistic_regression", "stronger_l2", replace(DEFAULT_LR_SETTINGS, l2=1.0)),
+    Candidate("logistic_regression", "balanced", replace(DEFAULT_LR_SETTINGS, imbalance_treatment="balanced")),
     Candidate("decision_tree", "baseline", DEFAULT_TREE_SETTINGS),
     Candidate("decision_tree", "deeper", replace(DEFAULT_TREE_SETTINGS, max_depth=12)),
+    Candidate("decision_tree", "deepest", replace(DEFAULT_TREE_SETTINGS, max_depth=16)),
+    Candidate("decision_tree", "balanced", replace(DEFAULT_TREE_SETTINGS, imbalance_treatment="balanced")),
     Candidate("ann", "baseline", ANN_BASELINE),
     Candidate("ann", "narrower", replace(ANN_BASELINE, hidden_width=16)),
+    Candidate("ann", "balanced", replace(ANN_BASELINE, imbalance_treatment="balanced")),
 )
 FAMILIES = tuple(dict.fromkeys(candidate.family for candidate in CANDIDATE_PLAN))
 

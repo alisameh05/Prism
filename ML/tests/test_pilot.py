@@ -110,10 +110,10 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(evidence["class_order"], ["normal", "alpha", "zebra"])
         self.assertEqual(bundle.preprocessor.feature_names, FEATURE_NAMES)
         self.assertEqual(len(FEATURE_NAMES), evidence["feature_dimension"])
-        lengths = [len(row["request_text"]) for row in chosen]
-        held_lengths = [len(row["request_text"]) for row in held_out]
-        self.assertGreater(np.mean(held_lengths), 400)
-        length_index = FEATURE_NAMES.index("request_length")
+        lengths = [float(np.log1p(len(row["request_text"].replace("\r\n", "\n")))) for row in chosen]
+        held_lengths = [float(np.log1p(len(row["request_text"].replace("\r\n", "\n")))) for row in held_out]
+        self.assertGreater(np.mean(held_lengths), np.log1p(400))
+        length_index = FEATURE_NAMES.index("log_request_length")
         self.assertAlmostEqual(bundle.preprocessor.mean[length_index], np.mean(lengths))
         self.assertAlmostEqual(bundle.preprocessor.std[length_index], np.std(lengths) or 1.0)
         self.assertNotAlmostEqual(bundle.preprocessor.mean[length_index], np.mean(lengths + held_lengths))
