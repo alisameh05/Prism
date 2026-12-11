@@ -84,8 +84,20 @@ class GenerationTests(unittest.TestCase):
                 for marker in markers:
                     self.assertNotIn(marker, lowered, row.request_text)
 
+    def test_browser_session_headers_appear_equally_on_attack_and_benign_rows(self):
+        def share(is_attack: bool) -> float:
+            rows = [row for row in self.rows if (row.class_id != "normal") == is_attack]
+            return sum("Sec-Fetch-Mode: navigate" in row.request_text for row in rows) / len(rows)
+
+        self.assertGreater(share(True), 0.10)
+        self.assertGreater(share(False), 0.10)
+        self.assertLess(abs(share(True) - share(False)), 0.15)
+
+    def test_command_injection_is_not_synthesised_because_the_dataset_gives_it_no_distinct_payload(self):
+        self.assertNotIn("command_injection", SYNTHETIC_ATTACK_CLASSES)
+
     def test_generator_version_is_recorded(self):
-        self.assertEqual(GENERATOR_VERSION, 1)
+        self.assertEqual(GENERATOR_VERSION, 2)
         self.assertEqual({row.generator_version for row in self.rows}, {GENERATOR_VERSION})
 
 
@@ -102,7 +114,7 @@ class ArrayTests(unittest.TestCase):
         self.root = Path(scratch.name)
         self.spec = AugmentationSpec(attack_rows_per_class=12, seed=5)
         rows = generate_synthetic_rows(attack_rows_per_class=12, seed=5)
-        self.preprocessor = Preprocessor.fit([row.request_text for row in rows[:40]], schema_version=2)
+        self.preprocessor = Preprocessor.fit([row.request_text for row in rows[:40]], schema_version=3)
 
     def test_publish_records_counts_and_digests_and_loads_back_identically(self):
         evidence = publish_synthetic_arrays(self.spec, self.preprocessor, CLASS_ORDER, self.root / "synthetic.npz")

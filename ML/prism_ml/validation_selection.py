@@ -90,6 +90,9 @@ ANN_BASELINE = replace(DEFAULT_ANN_SETTINGS, optimizer="adam")
 CANDIDATE_PLAN = (
     Candidate("logistic_regression", "baseline", DEFAULT_LR_SETTINGS),
     Candidate("logistic_regression", "stronger_l2", replace(DEFAULT_LR_SETTINGS, l2=1.0)),
+    # The m8-v5 stronger_l2 and baseline fits scored identically, so its Logistic Regression was limited by
+    # optimisation (100 full-batch epochs), not regularisation. A longer fit is the single change that tests that.
+    Candidate("logistic_regression", "longer", replace(DEFAULT_LR_SETTINGS, epochs=1000)),
     Candidate("logistic_regression", "balanced", replace(DEFAULT_LR_SETTINGS, imbalance_treatment="balanced")),
     Candidate("decision_tree", "baseline", DEFAULT_TREE_SETTINGS),
     Candidate("decision_tree", "deeper", replace(DEFAULT_TREE_SETTINGS, max_depth=12)),
