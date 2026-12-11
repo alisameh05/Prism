@@ -155,6 +155,17 @@ class ValidationSelectionCLITests(ExperimentCLIFixture, unittest.TestCase):
                 self.assertIn("selection_provenance_mismatch", self.select(hashlib.sha256(altered).hexdigest(), output, expected=1))
                 self.assertFalse(output.exists())
 
+    def test_synthetic_rows_are_refused_when_the_class_map_lacks_their_classes(self):
+        identity = self.snapshot()
+        output = self.root / "augmented"
+        stderr = self.invoke(
+            "select-validation-winners", "--inputs-dir", self.bundle, "--inputs-id", identity,
+            "--split-dir", self.root / "split", "--selected-dir", self.root / "budget/selected",
+            "--output-dir", output, "--synthetic-rows-per-class", "6", expected=1,
+        )
+        self.assertIn("augmentation_failed", stderr)
+        self.assertFalse((output / "freeze.json").exists())
+
     def test_missing_and_excessive_peak_readings_cannot_make_a_winner(self):
         identity = self.snapshot()
         output = self.root / "over-budget"

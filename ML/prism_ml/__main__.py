@@ -35,6 +35,7 @@ from .trainers.train_ann import ANNSettings
 from .training_budget import qualify_training_budget, verify_selected_subset
 from .training_pilot import DEFAULT_TARGET_ROWS, publish_pilot, verify_pilot
 from .held_out import HELD_OUT, PREDICTIONS, score_held_out
+from .augmentation import AugmentationSpec
 from .validation_selection import FREEZE_REPORT, SELECTION_REPORT, SelectionMeasurement, select_validation_winners
 from .winner_costs import COMPUTATIONAL, VALIDATION, WINNER_COSTS, measure_winner_costs
 
@@ -83,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--split-dir", type=Path, required=True, help="Directory containing the frozen M2 split metadata.")
     selection.add_argument("--selected-dir", type=Path, required=True, help="The selected directory published by training-budget.")
     selection.add_argument("--output-dir", type=Path, required=True, help="Fresh directory for selection evidence.")
+    selection.add_argument(
+        "--synthetic-rows-per-class", type=int, default=0,
+        help="Add this many generated attack rows per attack class, plus matching benign rows, to training only (default 0: none).",
+    )
+    selection.add_argument("--synthetic-seed", type=int, default=256, help="Seed for the generated rows (default 256).")
     held_out = subparsers.add_parser("score-held-out", help="Verify the validation freeze and score its common test split.")
     costs = subparsers.add_parser("measure-winner-costs", help="Measure frozen winners and export validation and resource records.")
     benchmark = subparsers.add_parser("verify-m6-benchmark", help="Verify frozen M6 evidence and publish a replayable M7 handoff.")
@@ -291,6 +297,10 @@ def main(
                 report = select_validation_winners(
                     args.inputs_dir, args.inputs_id, args.split_dir, args.selected_dir, args.output_dir,
                     [sys.executable, "-m", "prism_ml", *arguments], measurement=selection_measurement,
+                    augmentation=(
+                        AugmentationSpec(args.synthetic_rows_per_class, args.synthetic_seed)
+                        if args.synthetic_rows_per_class > 0 else None
+                    ),
                 )
             except OSError:
                 raise PreparationError("selection", "filesystem_error", "Could not read or write selection evidence.") from None

@@ -1,11 +1,16 @@
-# Retrain all three models on feature schema v2 with balanced class weighting among the candidates,
+# Retrain all three models on feature schema v2 with balanced class weighting among the candidates and generated
+# attack/benign rows in training only,
 # publish a new offline installation and apply the manual-probe gate.
 # Reuses the pinned M1 handoff and frozen M2 split; reuses the M5 study evidence (feature schema v1) as historical evidence.
-# Run from anywhere: pwsh ML/retrain_v2.ps1 -Run runs/m8-v4 -BundleId prism-wamm-v2 (Run is relative to ML/).
+# Run from anywhere: pwsh ML/retrain_v2.ps1 -Run runs/m8-v5 -BundleId prism-wamm-v2 (Run is relative to ML/).
 # Every stage is skipped when its output already exists, so an interrupted run resumes.
 param(
-    [string]$Run = 'runs/m8-v4',
-    [string]$BundleId = 'prism-wamm-v2'
+    [string]$Run = 'runs/m8-v5',
+    [string]$BundleId = 'prism-wamm-v2',
+    # Generated attack rows per attack class (plus the same total of benign rows), added to training only. 0 disables.
+    [int]$SyntheticRowsPerClass = 3000,
+    # Optional earlier run whose pilot, budget and inputs are copied in, skipping the 1.5 hour budget search.
+    [string]$ReuseFrom = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
@@ -13,6 +18,10 @@ $prismPython = (Resolve-Path '../.venv/Scripts/python.exe').Path
 $env:PYTHONPATH = (Resolve-Path ..).Path
 $env:OPENBLAS_NUM_THREADS = '1'
 
+if ($ReuseFrom -and -not (Test-Path -LiteralPath $Run)) {
+    New-Item -ItemType Directory -Path $Run | Out-Null
+    foreach ($part in 'pilot', 'budget', 'inputs') { Copy-Item -LiteralPath "$ReuseFrom/$part" -Destination "$Run/$part" -Recurse }
+}
 $handoff = 'data/processed/m1-88-a'
 $split = 'runs/m2-115-split-a'
 $pilot = "$run/pilot"
@@ -47,7 +56,8 @@ $inputsId = (Get-FileHash -Algorithm SHA256 -LiteralPath "$inputs/inputs.json").
 if (-not (Test-Path -LiteralPath "$selection/freeze.json")) {
     Step 'select-validation-winners'
     & $prismPython -m prism_ml select-validation-winners --inputs-dir $inputs --inputs-id $inputsId `
-        --split-dir $split --selected-dir "$budget/selected" --output-dir $selection; Check 'Validation selection'
+        --split-dir $split --selected-dir "$budget/selected" --output-dir $selection `
+        --synthetic-rows-per-class $SyntheticRowsPerClass; Check 'Validation selection'
 }
 $freezeId = (Get-FileHash -Algorithm SHA256 -LiteralPath "$selection/freeze.json").Hash.ToLowerInvariant()
 $frozen = @('--freeze-dir', $selection, '--freeze-id', $freezeId, '--handoff-dir', $handoff, '--split-dir', $split, '--selected-dir', "$budget/selected")

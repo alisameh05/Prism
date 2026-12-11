@@ -147,3 +147,12 @@ Tune one variable at a time in a small, recorded candidate set, such as L2 stren
 ### OQ-11. Prediction and artifact contract
 
 Both workstreams use the versioned local JSON API and artifact format defined in [API.md](API.md). Before integration, verify prediction parity between training and the application using shared fixtures. The application stays open when a model bundle cannot load and reports the affected model as unavailable. The final offline demo requires all three genuine models. (FR-4, FR-7, RULE-5, RULE-6)
+
+### OQ-12. Synthetic training rows for placements the dataset lacks
+
+Added for [#256](https://github.com/alisameh05/Prism/issues/256), where hand-written requests with attacks in query strings, bodies, cookies and referers were mostly missed. The pinned WAMM data holds almost no such placements: its non-SQL attack classes come from a few long capture sessions, so models learn capture artifacts. The project owner chose to add generated rows to the **training side only**.
+
+- A deterministic generator in `ML/prism_ml/augmentation.py` writes attack rows for seven attack classes in six placements (query, form, JSON, cookie, referer and path). It pairs them with an equal total of benign rows in the same placements, headers and parameter names, so a wrapper alone cannot identify a class. The recorded seed, counts and digest are in the selection and freeze evidence.
+- Synthetic rows are never part of the frozen train, validation or held-out partitions, their counts, the observed counts or the reference-labeled evaluation. Validation selection scores and the final held-out comparison use WAMM rows only. Report the training rows as "pinned subset plus generated rows".
+- Payload text is written independently of the manual probes. A test fails if a probe payload string appears in any generated row.
+- Keep the class map unchanged. The overlapping `code_injection`, `command_injection` and `server_side_template_injection` labels stay separate. Revisit merging them only with a new decision.

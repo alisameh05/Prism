@@ -570,23 +570,24 @@ Set `PRISM_SAMPLES_DIR` to the absolute output path for simulation. Upload `demo
 
 ## Retrain on feature schema v2 and check the manual probes
 
-Feature schema v1 (36 numbers) counts raw characters and cannot see attack content. Schema v2 (54 numbers, the default for new fits) takes `log1p` of lengths and counts, decodes the request (up to three URL-decoding layers, then HTML unescaping) before counting special characters, and adds 14 attack-vocabulary counts plus their total (`log_attack_vocab_total`, so a tree can flag a payload type its training rows never showed), such as `log_sql_keyword`, `log_xss_tag`, `log_traversal_sequence` and `log_template_marker`. It normalises `
-
-` to `
-` first, so the Testing Lab textarea (bare line feeds) and captured requests (CRLF) give identical vectors. Bundles record `feature_schema_version`, and the loader accepts both versions, so a v1 bundle still loads and passes `verify-parity`.
+Feature schema v1 (36 numbers) counts raw characters and cannot see attack content. Schema v2 (54 numbers, the default for new fits) takes `log1p` of lengths and counts, decodes the request (up to three URL-decoding layers, then HTML unescaping) before counting special characters, and adds 14 attack-vocabulary counts plus their total (`log_attack_vocab_total`, so a tree can flag a payload type its training rows never showed), such as `log_sql_keyword`, `log_xss_tag`, `log_traversal_sequence` and `log_template_marker`. It normalises `\r\n` to `\n` first, so the Testing Lab textarea (bare line feeds) and captured requests (CRLF) give identical vectors. Bundles record `feature_schema_version`, and the loader accepts both versions, so a v1 bundle still loads and passes `verify-parity`.
 
 `imbalance_treatment` is `unweighted` or `balanced`. Balanced weights Logistic Regression and ANN cross-entropy by `n / (K n_c)` over the classes present. The Decision Tree weights each class by `round(n_max / n_c)`, at least 1, so exported leaf counts stay integers and leaf probabilities describe the balanced class mix. Selection compares an unweighted and a balanced candidate in every family on validation macro F1.
+
+The dataset holds almost no attacks in query strings, bodies, cookies or referers, so ([PRD OQ-12](../docs/PRD.md#oq-12-synthetic-training-rows-for-placements-the-dataset-lacks)) selection can add generated rows to training only. `prism_ml/augmentation.py` writes the same number of rows for each of seven attack classes in six placements, with an equal total of benign rows over the same placements and parameter names. Payloads are independent of the manual probes, and a test fails if a probe payload appears. `select-validation-winners --synthetic-rows-per-class N` (default 0, none) records the seed, counts and digests under `augmentation` in `selection.json` and `freeze.json`. Validation and held-out scoring still use WAMM rows only, and the training counts in the evidence describe the pinned subset without the generated rows.
 
 `ML/retrain_v2.ps1` runs the pinned chain from the M1 handoff `m1-88-a` and the frozen split `m2-115-split-a`, then scores the new installation on the manual probes. Each stage is skipped when its output exists.
 
 ```powershell
-pwsh ML/retrain_v2.ps1 -Run runs/m8-v4 -BundleId prism-wamm-v2
+pwsh ML/retrain_v2.ps1 -Run runs/m8-v5 -BundleId prism-wamm-v2 -SyntheticRowsPerClass 3000
 ```
+
+Add `-ReuseFrom runs/m8-v4` to copy an earlier run's pilot, budget and inputs and skip the 1.5 hour budget search; these do not depend on the generated rows.
 
 `score-manual-probes` scores an installed Bundle v1 on `ML/probes/manual_probes_v1.json`: Set A has textbook requests and Set B follows the WAMM capture format. Each probe is sent with bare line feeds and with CRLF. The held-out split comes from the same capture sessions as training, so it cannot show how the models treat a hand-written request. The command prints one line per rule and exits 1 when a rule fails.
 
 ```powershell
-..\.venv\Scripts\python.exe -m prism_ml score-manual-probes --bundle-dir runs/m8-v4/install/generations/<generation>/bundle_v1 --output runs/m8-v4/manual_probes.json
+..\.venv\Scripts\python.exe -m prism_ml score-manual-probes --bundle-dir runs/m8-v5/install/generations/<generation>/bundle_v1 --output runs/m8-v5/manual_probes.json
 ```
 
 The gate requires identical verdicts across line endings, every Set B attack flagged malicious, the exact Set B class from at least two of three models, no Set A normal request flagged malicious at 90% confidence or more, and the Set A UNION SQL injection and path traversal requests named by at least two models.
