@@ -1,3 +1,5 @@
+> **Superseded.** This is the report for m8-v6, which failed the strict probe gate. The vocabulary was then amended before release and the result is [m8-v7](M8_V7_REPORT.md), now the demo bundle.
+
 # m8-v6 report: feature schema v3, calibration and the strict probe gate
 
 **Status.** The m8-v6 bundle (`prism-wamm-v3`) is built, verified and installed under `ML/runs/m8-v6/install`, but it is **not** the demo bundle. The strict manual-probe gate fails on one rule and the ANN's held-out normal-flagged rate is marginally higher than m8-v5's, so `release/demo-config.json` still points at `ML/runs/m8-v5/install`. Section 6 lists what would have to change.

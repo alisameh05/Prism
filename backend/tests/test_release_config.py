@@ -55,7 +55,7 @@ class TestReleaseDemoConfiguration(unittest.TestCase):
         self.assertEqual(api_env["OPENBLAS_NUM_THREADS"], "1")
         self.assertEqual(
             Path(api_env["PRISM_INSTALL_DIR"]).resolve(),
-            (PROJECT_ROOT / "ML" / "runs" / "m8-v5" / "install").resolve(),
+            (PROJECT_ROOT / "ML" / "runs" / "m8-v7" / "install").resolve(),
         )
         self.assertEqual(
             Path(api_env["PRISM_DB_PATH"]).resolve(),
@@ -72,7 +72,7 @@ class TestReleaseDemoConfiguration(unittest.TestCase):
         self.assertEqual(web_env["PORT"], "3000")
 
         # Verify backend settings loader accepts the standardized environment without separate bundle/sample paths
-        if (PROJECT_ROOT / "ML" / "runs" / "m8-v5" / "install" / "current").exists():
+        if (PROJECT_ROOT / "ML" / "runs" / "m8-v7" / "install" / "current").exists():
             settings = load_settings(api_env)
             self.assertEqual(settings.host, "127.0.0.1")
             self.assertEqual(settings.port, 8000)
