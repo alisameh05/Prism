@@ -118,7 +118,7 @@ test('I3.1 release configuration removes analytics telemetry and locks demo orig
   assert.equal(demoConfig.dashboard.port, 3000)
   assert.equal(demoConfig.allow_mocks, false)
   assert.equal(demoConfig.next_telemetry_disabled, '1')
-  assert.equal(demoConfig.install_dir, 'ML/runs/m7-200-wamm-install')
+  assert.equal(demoConfig.install_dir, 'ML/runs/m8-v7/install')
   assert.equal(demoConfig.db_path, 'demo/prism-demo.sqlite3')
 })
 
