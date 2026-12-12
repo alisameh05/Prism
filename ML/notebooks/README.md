@@ -32,7 +32,7 @@ Install the notebook dependencies (including `pandas` and `seaborn`) into `.venv
 uv pip install --python .\.venv\Scripts\python.exe -e ".[notebooks]"
 ```
 
-Unlike the phase notebooks under `m1/`–`m7/`, `ML/notebooks/walkthrough/*.ipynb` keep clean rendered outputs and charts committed (aggregate statistics and safe synthetic examples only, with no raw private WAMM request rows) so TAs and reviewers can read the walkthrough directly on GitHub. Each walkthrough notebook loads local Prism summaries when available and automatically falls back to built-in samples (or `ML/evidence/m6/benchmark.json` in Notebook 4) on a fresh checkout.
+Unlike the phase notebooks under `m1/`–`m7/`, `ML/notebooks/walkthrough/*.ipynb` keep clean rendered outputs and charts committed (aggregate statistics and safe synthetic examples only, with no raw private WAMM request rows) so TAs and reviewers can read the walkthrough directly on GitHub. Each walkthrough notebook loads local Prism summaries when available and automatically falls back to built-in samples (or `ML/evidence/m8-v7/benchmark.json`, the committed m8-v7 benchmark, in Notebook 4) on a fresh checkout.
 
 ## M1 lessons
 
