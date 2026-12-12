@@ -106,7 +106,7 @@ The ANN was already well calibrated on this data, so calibration slightly worsen
 
 ### Validation macro F1 of the frozen winners
 
-| Model | m8-v5 winner | m8-v5 | m8-v6 winner | m8-v6 |
+| Model | m8-v5 winner | m8-v5 | m8-v7 winner | m8-v7 |
 |---|---|---:|---|---:|
 | Logistic Regression | baseline | 0.4545 | longest | 0.4707 |
 | Decision Tree | deepest | 0.7725 | deepest | 0.7494 |
@@ -116,7 +116,7 @@ The ANN was already well calibrated on this data, so calibration slightly worsen
 
 **Logistic Regression**
 
-| Class | Support | m8-v5 P / R / F1 | m8-v6 P / R / F1 |
+| Class | Support | m8-v5 P / R / F1 | m8-v7 P / R / F1 |
 |---|---:|---|---|
 | normal | 74027 | 0.997 / 0.851 / 0.918 | 0.990 / 0.957 / 0.973 |
 | code_injection | 180 | 0.579 / 0.061 / 0.111 | 0.345 / 0.217 / 0.266 |
@@ -130,7 +130,7 @@ The ANN was already well calibrated on this data, so calibration slightly worsen
 
 **Decision Tree**
 
-| Class | Support | m8-v5 P / R / F1 | m8-v6 P / R / F1 |
+| Class | Support | m8-v5 P / R / F1 | m8-v7 P / R / F1 |
 |---|---:|---|---|
 | normal | 74027 | 0.998 / 0.991 / 0.995 | 0.999 / 0.993 / 0.996 |
 | code_injection | 180 | 0.655 / 0.739 / 0.695 | 0.599 / 0.789 / 0.681 |
@@ -144,7 +144,7 @@ The ANN was already well calibrated on this data, so calibration slightly worsen
 
 **ANN**
 
-| Class | Support | m8-v5 P / R / F1 | m8-v6 P / R / F1 |
+| Class | Support | m8-v5 P / R / F1 | m8-v7 P / R / F1 |
 |---|---:|---|---|
 | normal | 74027 | 0.999 / 0.997 / 0.998 | 0.998 / 0.997 / 0.998 |
 | code_injection | 180 | 0.601 / 0.678 / 0.637 | 0.653 / 0.689 / 0.670 |
@@ -156,7 +156,7 @@ The ANN was already well calibrated on this data, so calibration slightly worsen
 | server_side_template_injection | 284 | 0.611 / 0.532 / 0.569 | 0.538 / 0.644 / 0.587 |
 | sql_injection | 21913 | 0.981 / 0.992 / 0.986 | 0.978 / 0.994 / 0.986 |
 
-### Confusion matrices, m8-v6 held-out (rows actual, columns predicted)
+### Confusion matrices, m8-v7 held-out (rows actual, columns predicted)
 
 **Logistic Regression**
 

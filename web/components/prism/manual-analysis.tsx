@@ -78,6 +78,7 @@ export function PredictionPanel({ prediction, previous }: { prediction: ManualPr
           <dt>Model confidence estimate</dt>
           <dd>{confidence}</dd>
           <Meter value={prediction.confidence} label="Model confidence estimate" />
+          <small className="tl-unit">How strongly this model favors the class. It does not guarantee the verdict is correct.</small>
         </div>
         <div className="tl-result-stat">
           <dt>Inference duration</dt>
